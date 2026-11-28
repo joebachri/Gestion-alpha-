@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   ChevronDown,
   ChevronUp,
   Edit3,
   ExternalLink,
   Facebook,
+  FileCheck2,
   FileSpreadsheet,
   Globe,
   Images,
@@ -21,6 +23,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { Customer, CustomerCategory, CustomerSummary, Language } from '../types';
@@ -32,6 +35,7 @@ import {
   getCustomerInstagramUrl,
   getCustomerWebsiteUrl,
 } from '../utils/socialLinks';
+import { computeCustomerCreditStats } from '../utils/creditWallet';
 import { buildPurchasesReportExcelBlob } from '../utils/excel';
 import { saveOrShareBlob } from '../utils/download';
 import { getCustomerCategoryLabel } from './CustomerFormModal';
@@ -54,7 +58,7 @@ interface CustomersViewProps {
   onViewCustomer: (
     customer: Customer,
     startAddPurchase?: boolean,
-    initialTab?: 'purchases' | 'gallery'
+    initialTab?: 'purchases' | 'gallery' | 'credit'
   ) => void;
   onDeleteCustomer: (customerId: string) => Promise<void>;
   onPrintCustomersList?: () => void;
@@ -156,10 +160,21 @@ export function CustomersView({
     };
   }, [customers, reportCustomerId, reportStartDate, reportEndDate]);
 
+  const customerCreditAlerts = useMemo(
+    () =>
+      customers
+        .map((c) => ({ customer: c, stats: computeCustomerCreditStats(c) }))
+        .filter((x) => x.stats.status === 'approaching' || x.stats.status === 'exceeded'),
+    [customers]
+  );
+
   const paymentLabel = (method: string) => {
     if (method === 'transfer') return t.paymentTransfer;
     if (method === 'check') return t.paymentCheck;
+    if (method === 'bill_of_exchange') return t.paymentBillOfExchange;
     if (method === 'card') return t.paymentCard;
+    if (method === 'credit') return t.paymentCredit;
+    if (method === 'mixed') return t.posPaymentMixed;
     if (method === 'other') return t.paymentOther;
     return t.paymentCash;
   };
@@ -215,6 +230,40 @@ export function CustomersView({
           </p>
         </div>
       </section>
+
+      {/* Credit Limit Alerts Banner */}
+      {customerCreditAlerts.length > 0 && (
+        <section className="mb-5 rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 sm:p-4 dark:border-amber-700/60 dark:bg-amber-950/35">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                {t.creditAlertClientsBannerTitle} ({formatNumber(customerCreditAlerts.length, lang)})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {customerCreditAlerts.map(({ customer: alertCust, stats: alertStats }) => (
+                  <button
+                    key={alertCust.id}
+                    type="button"
+                    onClick={() => onViewCustomer(alertCust, false, 'credit')}
+                    className={`flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      alertStats.status === 'exceeded'
+                        ? 'border-red-300 bg-red-100/90 text-red-900 hover:bg-red-200/80 dark:border-red-700/60 dark:bg-red-950/60 dark:text-red-200'
+                        : 'border-amber-300 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-amber-200'
+                    }`}
+                  >
+                    <Wallet className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{alertCust.name}</span>
+                    <span className="tabular-nums font-bold">
+                      ({formatNumber(Math.min(999, alertStats.utilizationPct), lang)}%)
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Search & Admin Actions Toolbar */}
       <section className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -584,11 +633,27 @@ export function CustomersView({
                 .sort()
                 .pop() || '';
             const isDeletingThis = pendingDeleteId === customer.id;
+            const creditStats = computeCustomerCreditStats(customer);
+            const showCreditBlock =
+              creditStats.creditEnabled ||
+              creditStats.creditLimitMad > 0 ||
+              creditStats.usedCreditMad > 0 ||
+              creditStats.hasCollateralCheck;
+            const barWidthPct =
+              creditStats.creditLimitMad > 0
+                ? Math.min(100, Math.max(0, creditStats.utilizationPct))
+                : 0;
 
             return (
               <article
                 key={customer.id}
-                className="flex flex-col justify-between overflow-hidden rounded-2xl border border-[#DCE7E0] bg-white transition-colors hover:border-[#115E3B]/40 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:hover:border-[#10B981]/50"
+                className={`flex flex-col justify-between overflow-hidden rounded-2xl border bg-white transition-colors dark:bg-[#0F2119] ${
+                  creditStats.status === 'exceeded'
+                    ? 'border-red-300 hover:border-red-400 dark:border-red-800/70'
+                    : creditStats.status === 'approaching'
+                    ? 'border-amber-300 hover:border-amber-400 dark:border-amber-700/70'
+                    : 'border-[#DCE7E0] hover:border-[#115E3B]/40 dark:border-[#1E3A2D] dark:hover:border-[#10B981]/50'
+                }`}
               >
                 <div>
                   {/* Top Strip: Code + Category */}
@@ -750,6 +815,111 @@ export function CustomersView({
                         )}
                       </div>
                     </div>
+
+                    {/* Credit Wallet & Collateral Check Summary */}
+                    {showCreditBlock && (
+                      <div
+                        onClick={() => onViewCustomer(customer, false, 'credit')}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onViewCustomer(customer, false, 'credit');
+                          }
+                        }}
+                        className={`mt-3 cursor-pointer space-y-2 rounded-xl border p-2.5 text-xs transition-colors ${
+                          creditStats.status === 'exceeded'
+                            ? 'border-red-300 bg-red-50/80 dark:border-red-800/60 dark:bg-red-950/30'
+                            : creditStats.status === 'approaching'
+                            ? 'border-amber-300 bg-amber-50/80 dark:border-amber-700/60 dark:bg-amber-950/30'
+                            : 'border-[#DCE7E0] bg-[#F7FAF8] hover:border-[#115E3B]/40 dark:border-[#1E3A2D] dark:bg-[#0B1913]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                            <Wallet className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                            <span>{t.creditWalletTitle}</span>
+                          </span>
+                          {creditStats.creditLimitMad > 0 && (
+                            <span
+                              className={`tabular-nums text-[11px] font-bold ${
+                                creditStats.status === 'exceeded'
+                                  ? 'text-red-700 dark:text-red-300'
+                                  : creditStats.status === 'approaching'
+                                  ? 'text-amber-800 dark:text-amber-300'
+                                  : 'text-[#115E3B] dark:text-[#34D399]'
+                              }`}
+                            >
+                              {formatNumber(Math.min(999, creditStats.utilizationPct), lang)}%
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="tabular-nums flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#335947] dark:text-[#9EC0AE]">
+                            {t.creditUsedLabel}:{' '}
+                            <strong className="text-[#0B1F16] dark:text-[#F2F9F5]">
+                              {formatCurrency(creditStats.usedCreditMad, currency, lang)}
+                            </strong>
+                          </span>
+                          {creditStats.creditLimitMad > 0 && (
+                            <span className="text-[#335947] dark:text-[#9EC0AE]">
+                              / {formatCurrency(creditStats.creditLimitMad, currency, lang)}
+                            </span>
+                          )}
+                        </div>
+
+                        {creditStats.creditLimitMad > 0 && (
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white dark:bg-[#162E23]">
+                            <div
+                              className={`h-full transition-all ${
+                                creditStats.status === 'exceeded'
+                                  ? 'bg-red-600'
+                                  : creditStats.status === 'approaching'
+                                  ? 'bg-amber-500'
+                                  : 'bg-[#115E3B] dark:bg-[#10B981]'
+                              }`}
+                              style={{ width: `${barWidthPct}%` }}
+                            />
+                          </div>
+                        )}
+
+                        {creditStats.hasCollateralCheck ? (
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                            <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              {t.creditCollateralRegisteredBadge}
+                              {customer.collateralCheckNumber
+                                ? ` · #${customer.collateralCheckNumber}`
+                                : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{t.creditCollateralMissingBadge}</span>
+                          </div>
+                        )}
+
+                        {(creditStats.status === 'approaching' || creditStats.status === 'exceeded') && (
+                          <div
+                            className={`flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-bold ${
+                              creditStats.status === 'exceeded'
+                                ? 'bg-red-100 text-red-900 dark:bg-red-900/50 dark:text-red-200'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                            }`}
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              {creditStats.status === 'exceeded'
+                                ? t.creditAlertBannerExceededTitle
+                                : t.creditAlertBannerApproachingTitle}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -776,12 +946,12 @@ export function CustomersView({
                       </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-6 gap-1.5">
+                    <div className="grid grid-cols-7 gap-1.5">
                       <button
                         type="button"
                         onClick={() => onViewCustomer(customer, false, 'purchases')}
                         title={t.customerHistoryTitle}
-                        className="flex min-h-[42px] items-center justify-center gap-1 rounded-xl bg-[#ECF7F1] px-1.5 text-xs font-semibold text-[#115E3B] hover:bg-[#DCF0E4] dark:bg-[#132B20] dark:text-[#34D399]"
+                        className="flex min-h-[42px] items-center justify-center gap-1 rounded-xl bg-[#ECF7F1] px-1 text-xs font-semibold text-[#115E3B] hover:bg-[#DCF0E4] dark:bg-[#132B20] dark:text-[#34D399]"
                       >
                         <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
                         <span className="tabular-nums truncate">{purchases.length}</span>
@@ -789,10 +959,26 @@ export function CustomersView({
 
                       <button
                         type="button"
+                        onClick={() => onViewCustomer(customer, false, 'credit')}
+                        title={t.creditWalletTitle}
+                        aria-label={t.creditWalletTitle}
+                        className={`flex min-h-[42px] items-center justify-center rounded-xl border px-1 text-xs font-semibold transition-colors ${
+                          creditStats.status === 'exceeded'
+                            ? 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300'
+                            : creditStats.status === 'approaching'
+                            ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-300'
+                            : 'border-[#DCE7E0] bg-white text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0B1913] dark:text-[#34D399]'
+                        }`}
+                      >
+                        <Wallet className="h-3.5 w-3.5 shrink-0" />
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => onViewCustomer(customer, false, 'gallery')}
                         title={t.customerGalleryTitle}
                         aria-label={`${t.customerGalleryTitle}: ${gallery.length}`}
-                        className="flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-[#DCE7E0] bg-white px-1.5 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0B1913] dark:text-[#34D399]"
+                        className="flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-[#DCE7E0] bg-white px-1 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0B1913] dark:text-[#34D399]"
                       >
                         <Images className="h-3.5 w-3.5 shrink-0" />
                         <span className="tabular-nums truncate">{gallery.length}</span>

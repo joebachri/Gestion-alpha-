@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import {
+  AlertTriangle,
   Camera,
   Check,
   CheckCircle2,
@@ -30,6 +31,7 @@ import type {
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
+import { computeCustomerCreditStats } from '../utils/creditWallet';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { saveOrShareBlob } from '../utils/download';
 
@@ -65,7 +67,14 @@ interface BarcodeDetectorLike {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
 }
 
-const PAYMENT_METHODS: PurchasePaymentMethod[] = ['cash', 'transfer', 'check', 'card', 'other'];
+const PAYMENT_METHODS: PurchasePaymentMethod[] = [
+  'cash',
+  'transfer',
+  'check',
+  'card',
+  'credit',
+  'other',
+];
 
 async function getCameraStreamWithFallback(): Promise<MediaStream> {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -486,6 +495,7 @@ export function QrScannerModal({
     if (pm === 'check') return t.paymentCheck;
     if (pm === 'bill_of_exchange') return t.paymentBillOfExchange;
     if (pm === 'card') return t.paymentCard;
+    if (pm === 'credit') return t.paymentCredit;
     if (pm === 'other') return t.paymentOther;
     return t.paymentCash;
   };
@@ -635,6 +645,15 @@ export function QrScannerModal({
     (sum, item) => sum + item.quantity * item.unitPriceDisplay,
     0
   );
+  const activeCustomerObj =
+    lockedCustomer || customers.find((c) => c.id === saleCustomerId) || null;
+  const pendingAdditionalCreditMad =
+    salePaymentMethod === 'credit'
+      ? convertToMad(qrCartTotalDisplay, currency) + (pendingSaleFile ? liveSaleTotalMad : 0)
+      : 0;
+  const qrProjectedCreditStats = activeCustomerObj
+    ? computeCustomerCreditStats(activeCustomerObj, pendingAdditionalCreditMad)
+    : null;
 
   const inputClass =
     'min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]';
@@ -1190,6 +1209,34 @@ export function QrScannerModal({
                   </span>
                 </div>
               </div>
+
+              {activeCustomerObj &&
+                qrProjectedCreditStats &&
+                qrProjectedCreditStats.creditLimitMad > 0 &&
+                (qrProjectedCreditStats.status === 'approaching' ||
+                  qrProjectedCreditStats.status === 'exceeded') && (
+                  <div
+                    className={`space-y-1 rounded-xl border px-3 py-2.5 text-xs ${
+                      qrProjectedCreditStats.status === 'exceeded'
+                        ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200'
+                        : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {qrProjectedCreditStats.status === 'exceeded'
+                          ? t.creditAlertBannerExceededTitle
+                          : t.creditAlertBannerApproachingTitle}
+                      </span>
+                    </div>
+                    <p className="tabular-nums text-[11px] leading-snug">
+                      {pendingAdditionalCreditMad > 0
+                        ? `${t.creditAlertTransactionNotice} ${formatNumber(Math.min(999, qrProjectedCreditStats.utilizationPct), lang)}% (${formatCurrency(qrProjectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(qrProjectedCreditStats.creditLimitMad, currency, lang)}).`
+                        : `${t.creditAlertAlreadyHighNotice} (${formatNumber(Math.min(999, qrProjectedCreditStats.utilizationPct), lang)}% · ${formatCurrency(qrProjectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(qrProjectedCreditStats.creditLimitMad, currency, lang)}).`}
+                    </p>
+                  </div>
+                )}
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button

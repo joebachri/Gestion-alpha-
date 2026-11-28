@@ -381,6 +381,20 @@ db.exec(`
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS customer_credit_transactions (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    tx_type TEXT NOT NULL DEFAULT 'loan',
+    amount REAL NOT NULL DEFAULT 0,
+    tx_date TEXT NOT NULL,
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    reference TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_customer_credit_tx_cust ON customer_credit_transactions(customer_id);
+
   CREATE TABLE IF NOT EXISTS sales_invoices (
     id TEXT PRIMARY KEY,
     invoice_number TEXT UNIQUE NOT NULL,
@@ -613,6 +627,46 @@ if (!customerTableColumns.includes('instagram_url')) {
 if (!customerTableColumns.includes('website_url')) {
   db.exec("ALTER TABLE customers ADD COLUMN website_url TEXT NOT NULL DEFAULT ''");
 }
+if (!customerTableColumns.includes('credit_enabled')) {
+  db.exec('ALTER TABLE customers ADD COLUMN credit_enabled INTEGER NOT NULL DEFAULT 0');
+}
+if (!customerTableColumns.includes('credit_limit_mad')) {
+  db.exec('ALTER TABLE customers ADD COLUMN credit_limit_mad REAL NOT NULL DEFAULT 0');
+}
+if (!customerTableColumns.includes('credit_alert_threshold_pct')) {
+  db.exec('ALTER TABLE customers ADD COLUMN credit_alert_threshold_pct INTEGER NOT NULL DEFAULT 80');
+}
+if (!customerTableColumns.includes('credit_conditions')) {
+  db.exec("ALTER TABLE customers ADD COLUMN credit_conditions TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_check_number')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_check_number TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_bank_name')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_bank_name TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_holder_name')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_holder_name TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_amount_mad')) {
+  db.exec('ALTER TABLE customers ADD COLUMN collateral_amount_mad REAL NOT NULL DEFAULT 0');
+}
+if (!customerTableColumns.includes('collateral_issue_date')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_issue_date TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_due_date')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_due_date TEXT NOT NULL DEFAULT ''");
+}
+if (!customerTableColumns.includes('collateral_notes')) {
+  db.exec("ALTER TABLE customers ADD COLUMN collateral_notes TEXT NOT NULL DEFAULT ''");
+}
+
+const customerPurchaseColumns = (
+  db.prepare('PRAGMA table_info(customer_purchases)').all() as Array<{ name: string }>
+).map((col) => col.name);
+if (!customerPurchaseColumns.includes('credit_amount')) {
+  db.exec('ALTER TABLE customer_purchases ADD COLUMN credit_amount REAL NOT NULL DEFAULT 0');
+}
 
 interface CustomerRow {
   id: string;
@@ -626,6 +680,17 @@ interface CustomerRow {
   facebook_url: string;
   instagram_url: string;
   website_url: string;
+  credit_enabled: number;
+  credit_limit_mad: number;
+  credit_alert_threshold_pct: number;
+  credit_conditions: string;
+  collateral_check_number: string;
+  collateral_bank_name: string;
+  collateral_holder_name: string;
+  collateral_amount_mad: number;
+  collateral_issue_date: string;
+  collateral_due_date: string;
+  collateral_notes: string;
   created_at: string;
   updated_at: string;
 }
@@ -639,6 +704,7 @@ interface CustomerPurchaseRow {
   quantity: number;
   unit_price: number;
   total_price: number;
+  credit_amount: number;
   purchase_date: string;
   payment_method: string;
   notes: string;
@@ -652,6 +718,18 @@ interface CustomerGalleryRow {
   source: string;
   source_url: string;
   image_data: string;
+  created_at: string;
+}
+
+interface CustomerCreditTransactionRow {
+  id: string;
+  customer_id: string;
+  tx_type: string;
+  amount: number;
+  tx_date: string;
+  payment_method: string;
+  reference: string;
+  notes: string;
   created_at: string;
 }
 
@@ -1705,6 +1783,9 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
   const galleryStmt = db.prepare(
     'SELECT * FROM customer_gallery WHERE customer_id = ? ORDER BY created_at DESC'
   );
+  const creditTxStmt = db.prepare(
+    'SELECT * FROM customer_credit_transactions WHERE customer_id = ? ORDER BY tx_date DESC, created_at DESC'
+  );
   return rows.map((row) => {
     const purchases = (purchaseStmt.all(row.id) as CustomerPurchaseRow[]).map((p) => ({
       id: p.id,
@@ -1715,6 +1796,7 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       quantity: p.quantity,
       unitPrice: p.unit_price,
       totalPrice: p.total_price,
+      creditAmount: Number(p.credit_amount) || 0,
       purchaseDate: p.purchase_date,
       paymentMethod: p.payment_method || 'cash',
       notes: p.notes || '',
@@ -1729,6 +1811,19 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       imageData: g.image_data,
       createdAt: g.created_at,
     }));
+    const creditTransactions = (creditTxStmt.all(row.id) as CustomerCreditTransactionRow[]).map((tx) => ({
+      id: tx.id,
+      customerId: tx.customer_id,
+      txType: tx.tx_type === 'repayment' ? 'repayment' : 'loan',
+      amount: Number(tx.amount) || 0,
+      txDate: tx.tx_date,
+      paymentMethod: tx.payment_method || 'cash',
+      reference: tx.reference || '',
+      notes: tx.notes || '',
+      createdAt: tx.created_at,
+    }));
+    const limitMad = Math.max(0, Number(row.credit_limit_mad) || 0);
+    const thresholdPct = Number(row.credit_alert_threshold_pct);
     return {
       id: row.id,
       code: row.code,
@@ -1741,10 +1836,23 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       facebookUrl: row.facebook_url || '',
       instagramUrl: row.instagram_url || '',
       websiteUrl: row.website_url || '',
+      creditEnabled: Boolean(row.credit_enabled) || limitMad > 0,
+      creditLimitMad: limitMad,
+      creditAlertThresholdPct:
+        Number.isFinite(thresholdPct) && thresholdPct >= 50 && thresholdPct <= 99 ? thresholdPct : 80,
+      creditConditions: row.credit_conditions || '',
+      collateralCheckNumber: row.collateral_check_number || '',
+      collateralBankName: row.collateral_bank_name || '',
+      collateralHolderName: row.collateral_holder_name || '',
+      collateralAmountMad: Math.max(0, Number(row.collateral_amount_mad) || 0),
+      collateralIssueDate: row.collateral_issue_date || '',
+      collateralDueDate: row.collateral_due_date || '',
+      collateralNotes: row.collateral_notes || '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       purchases,
       gallery,
+      creditTransactions,
     };
   });
 }
@@ -3117,8 +3225,20 @@ async function startServer() {
         ? cleanBreakdown
         : [{ method: paymentMethod === 'mixed' ? 'cash' : paymentMethod, amount: grandTotalPrice }];
 
+    const creditSplitMad =
+      paymentMethod === 'credit'
+        ? grandTotalPrice
+        : paymentMethod === 'mixed'
+          ? Math.round(
+              finalBreakdown
+                .filter((b) => b.method === 'credit')
+                .reduce((sum, b) => sum + (Number(b.amount) || 0), 0) * 100
+            ) / 100
+          : 0;
+
     const tx = db.transaction(() => {
-      for (const entry of resolvedItems) {
+      let allocatedCreditSoFar = 0;
+      resolvedItems.forEach((entry, entryIdx) => {
         const fresh = db
           .prepare('SELECT quantity FROM products WHERE id = ?')
           .get(entry.productRow.id) as { quantity: number };
@@ -3129,12 +3249,26 @@ async function startServer() {
           entry.productRow.id
         );
 
+        let itemCreditMad = 0;
+        if (creditSplitMad > 0 && grandTotalPrice > 0) {
+          if (entryIdx === resolvedItems.length - 1) {
+            itemCreditMad = Math.max(
+              0,
+              Math.round((creditSplitMad - allocatedCreditSoFar) * 100) / 100
+            );
+          } else {
+            itemCreditMad =
+              Math.round(((entry.totalPrice / grandTotalPrice) * creditSplitMad) * 100) / 100;
+            allocatedCreditSoFar = Math.round((allocatedCreditSoFar + itemCreditMad) * 100) / 100;
+          }
+        }
+
         if (customerId) {
           db.prepare(
             `INSERT INTO customer_purchases (
               id, customer_id, product_id, product_code, product_name,
-              quantity, unit_price, total_price, purchase_date, payment_method, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             crypto.randomUUID(),
             customerId,
@@ -3144,6 +3278,7 @@ async function startServer() {
             entry.quantity,
             entry.unitPrice,
             entry.totalPrice,
+            itemCreditMad,
             saleDate,
             paymentMethod,
             notes ? `${invoiceNumber} · ${notes}` : invoiceNumber,
@@ -3170,7 +3305,7 @@ async function startServer() {
           nextQty,
           now
         );
-      }
+      });
 
       if (customerId) {
         db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customerId);
@@ -4684,6 +4819,17 @@ async function startServer() {
       facebookUrl?: string;
       instagramUrl?: string;
       websiteUrl?: string;
+      creditEnabled?: boolean;
+      creditLimitMad?: number;
+      creditAlertThresholdPct?: number;
+      creditConditions?: string;
+      collateralCheckNumber?: string;
+      collateralBankName?: string;
+      collateralHolderName?: string;
+      collateralAmountMad?: number;
+      collateralIssueDate?: string;
+      collateralDueDate?: string;
+      collateralNotes?: string;
     };
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
     if (!name) {
@@ -4699,11 +4845,25 @@ async function startServer() {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const code = generateNextCustomerCode();
+    const creditLimitMad = Math.max(0, Math.round(toNumber(body.creditLimitMad, 0) * 100) / 100);
+    const creditEnabled = Boolean(body.creditEnabled) || creditLimitMad > 0 ? 1 : 0;
+    const rawThreshold = Math.round(toNumber(body.creditAlertThresholdPct, 80));
+    const creditAlertThresholdPct =
+      Number.isFinite(rawThreshold) && rawThreshold >= 50 && rawThreshold <= 99 ? rawThreshold : 80;
+    const collateralAmountMad = Math.max(
+      0,
+      Math.round(toNumber(body.collateralAmountMad, 0) * 100) / 100
+    );
 
     db.prepare(
       `INSERT INTO customers (
-        id, code, name, phone, address, city, category, notes, facebook_url, instagram_url, website_url, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        id, code, name, phone, address, city, category, notes,
+        facebook_url, instagram_url, website_url,
+        credit_enabled, credit_limit_mad, credit_alert_threshold_pct, credit_conditions,
+        collateral_check_number, collateral_bank_name, collateral_holder_name,
+        collateral_amount_mad, collateral_issue_date, collateral_due_date, collateral_notes,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       code,
@@ -4716,6 +4876,23 @@ async function startServer() {
       typeof body.facebookUrl === 'string' ? body.facebookUrl.trim().slice(0, 240) : '',
       typeof body.instagramUrl === 'string' ? body.instagramUrl.trim().slice(0, 240) : '',
       typeof body.websiteUrl === 'string' ? body.websiteUrl.trim().slice(0, 240) : '',
+      creditEnabled,
+      creditLimitMad,
+      creditAlertThresholdPct,
+      typeof body.creditConditions === 'string' ? body.creditConditions.trim().slice(0, 500) : '',
+      typeof body.collateralCheckNumber === 'string'
+        ? body.collateralCheckNumber.trim().slice(0, 120)
+        : '',
+      typeof body.collateralBankName === 'string'
+        ? body.collateralBankName.trim().slice(0, 140)
+        : '',
+      typeof body.collateralHolderName === 'string'
+        ? body.collateralHolderName.trim().slice(0, 140)
+        : '',
+      collateralAmountMad,
+      typeof body.collateralIssueDate === 'string' ? body.collateralIssueDate.trim().slice(0, 30) : '',
+      typeof body.collateralDueDate === 'string' ? body.collateralDueDate.trim().slice(0, 30) : '',
+      typeof body.collateralNotes === 'string' ? body.collateralNotes.trim().slice(0, 500) : '',
       now,
       now
     );
@@ -4746,6 +4923,17 @@ async function startServer() {
       facebookUrl?: string;
       instagramUrl?: string;
       websiteUrl?: string;
+      creditEnabled?: boolean;
+      creditLimitMad?: number;
+      creditAlertThresholdPct?: number;
+      creditConditions?: string;
+      collateralCheckNumber?: string;
+      collateralBankName?: string;
+      collateralHolderName?: string;
+      collateralAmountMad?: number;
+      collateralIssueDate?: string;
+      collateralDueDate?: string;
+      collateralNotes?: string;
     };
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
     if (!name) {
@@ -4759,10 +4947,35 @@ async function startServer() {
         ? body.category
         : existing.category;
     const now = new Date().toISOString();
+    const creditLimitMad =
+      body.creditLimitMad !== undefined
+        ? Math.max(0, Math.round(toNumber(body.creditLimitMad, 0) * 100) / 100)
+        : Number(existing.credit_limit_mad) || 0;
+    const creditEnabled =
+      body.creditEnabled !== undefined
+        ? Boolean(body.creditEnabled) || creditLimitMad > 0
+          ? 1
+          : 0
+        : existing.credit_enabled || (creditLimitMad > 0 ? 1 : 0);
+    const rawThreshold =
+      body.creditAlertThresholdPct !== undefined
+        ? Math.round(toNumber(body.creditAlertThresholdPct, 80))
+        : Number(existing.credit_alert_threshold_pct) || 80;
+    const creditAlertThresholdPct =
+      Number.isFinite(rawThreshold) && rawThreshold >= 50 && rawThreshold <= 99 ? rawThreshold : 80;
+    const collateralAmountMad =
+      body.collateralAmountMad !== undefined
+        ? Math.max(0, Math.round(toNumber(body.collateralAmountMad, 0) * 100) / 100)
+        : Number(existing.collateral_amount_mad) || 0;
 
     db.prepare(
       `UPDATE customers SET
-        name = ?, phone = ?, address = ?, city = ?, category = ?, notes = ?, facebook_url = ?, instagram_url = ?, website_url = ?, updated_at = ?
+        name = ?, phone = ?, address = ?, city = ?, category = ?, notes = ?,
+        facebook_url = ?, instagram_url = ?, website_url = ?,
+        credit_enabled = ?, credit_limit_mad = ?, credit_alert_threshold_pct = ?, credit_conditions = ?,
+        collateral_check_number = ?, collateral_bank_name = ?, collateral_holder_name = ?,
+        collateral_amount_mad = ?, collateral_issue_date = ?, collateral_due_date = ?, collateral_notes = ?,
+        updated_at = ?
        WHERE id = ?`
     ).run(
       name,
@@ -4774,6 +4987,31 @@ async function startServer() {
       typeof body.facebookUrl === 'string' ? body.facebookUrl.trim().slice(0, 240) : '',
       typeof body.instagramUrl === 'string' ? body.instagramUrl.trim().slice(0, 240) : '',
       typeof body.websiteUrl === 'string' ? body.websiteUrl.trim().slice(0, 240) : '',
+      creditEnabled,
+      creditLimitMad,
+      creditAlertThresholdPct,
+      typeof body.creditConditions === 'string'
+        ? body.creditConditions.trim().slice(0, 500)
+        : existing.credit_conditions || '',
+      typeof body.collateralCheckNumber === 'string'
+        ? body.collateralCheckNumber.trim().slice(0, 120)
+        : existing.collateral_check_number || '',
+      typeof body.collateralBankName === 'string'
+        ? body.collateralBankName.trim().slice(0, 140)
+        : existing.collateral_bank_name || '',
+      typeof body.collateralHolderName === 'string'
+        ? body.collateralHolderName.trim().slice(0, 140)
+        : existing.collateral_holder_name || '',
+      collateralAmountMad,
+      typeof body.collateralIssueDate === 'string'
+        ? body.collateralIssueDate.trim().slice(0, 30)
+        : existing.collateral_issue_date || '',
+      typeof body.collateralDueDate === 'string'
+        ? body.collateralDueDate.trim().slice(0, 30)
+        : existing.collateral_due_date || '',
+      typeof body.collateralNotes === 'string'
+        ? body.collateralNotes.trim().slice(0, 500)
+        : existing.collateral_notes || '',
       now,
       req.params.id
     );
@@ -4811,6 +5049,7 @@ async function startServer() {
       productName?: string;
       quantity?: number;
       unitPrice?: number;
+      creditAmount?: number;
       purchaseDate?: string;
       paymentMethod?: string;
       notes?: string;
@@ -4830,17 +5069,30 @@ async function startServer() {
       typeof body.purchaseDate === 'string' && body.purchaseDate.trim()
         ? body.purchaseDate.trim()
         : now.slice(0, 10);
-    const validPayments = new Set(['cash', 'transfer', 'check', 'bill_of_exchange', 'card', 'other']);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'check',
+      'bill_of_exchange',
+      'card',
+      'credit',
+      'mixed',
+      'other',
+    ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : 'cash';
+    const creditAmount =
+      paymentMethod === 'credit'
+        ? totalPrice
+        : Math.min(totalPrice, Math.max(0, Math.round(toNumber(body.creditAmount, 0) * 100) / 100));
 
     db.prepare(
       `INSERT INTO customer_purchases (
         id, customer_id, product_id, product_code, product_name,
-        quantity, unit_price, total_price, purchase_date, payment_method, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       customer.id,
@@ -4850,6 +5102,7 @@ async function startServer() {
       qty,
       unitPrice,
       totalPrice,
+      creditAmount,
       purchaseDate,
       paymentMethod,
       typeof body.notes === 'string' ? body.notes.trim() : '',
@@ -4882,6 +5135,7 @@ async function startServer() {
       productName?: string;
       quantity?: number;
       unitPrice?: number;
+      creditAmount?: number;
       purchaseDate?: string;
       paymentMethod?: string;
       notes?: string;
@@ -4899,17 +5153,30 @@ async function startServer() {
       typeof body.purchaseDate === 'string' && body.purchaseDate.trim()
         ? body.purchaseDate.trim()
         : existingPurchase.purchase_date;
-    const validPayments = new Set(['cash', 'transfer', 'check', 'bill_of_exchange', 'card', 'other']);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'check',
+      'bill_of_exchange',
+      'card',
+      'credit',
+      'mixed',
+      'other',
+    ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : existingPurchase.payment_method;
+    const creditAmount =
+      paymentMethod === 'credit'
+        ? totalPrice
+        : Math.min(totalPrice, Math.max(0, Math.round(toNumber(body.creditAmount, 0) * 100) / 100));
     const now = new Date().toISOString();
 
     db.prepare(
       `UPDATE customer_purchases SET
         product_id = ?, product_code = ?, product_name = ?,
-        quantity = ?, unit_price = ?, total_price = ?,
+        quantity = ?, unit_price = ?, total_price = ?, credit_amount = ?,
         purchase_date = ?, payment_method = ?, notes = ?
        WHERE id = ? AND customer_id = ?`
     ).run(
@@ -4919,6 +5186,7 @@ async function startServer() {
       qty,
       unitPrice,
       totalPrice,
+      creditAmount,
       purchaseDate,
       paymentMethod,
       typeof body.notes === 'string' ? body.notes.trim() : '',
@@ -4945,6 +5213,97 @@ async function startServer() {
       res.status(404).json({ error: 'Purchase record not found' });
       return;
     }
+
+    const updated = db
+      .prepare('SELECT * FROM customers WHERE id = ?')
+      .get(req.params.id) as CustomerRow;
+    res.json({
+      customer: mapCustomersWithPurchases([updated])[0],
+      summary: getCustomerSummary(),
+    });
+  });
+
+  app.post('/api/customers/:id/credit-transactions', (req: Request, res: Response) => {
+    const customer = db
+      .prepare('SELECT * FROM customers WHERE id = ?')
+      .get(req.params.id) as CustomerRow | undefined;
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found' });
+      return;
+    }
+
+    const body = req.body as {
+      txType?: string;
+      amount?: number;
+      txDate?: string;
+      paymentMethod?: string;
+      reference?: string;
+      notes?: string;
+    };
+    const txType = body?.txType === 'repayment' ? 'repayment' : 'loan';
+    const amount = Math.round(toNumber(body?.amount, 0) * 100) / 100;
+    if (!(amount > 0)) {
+      res.status(400).json({ error: 'Valid amount greater than 0 is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const txDate =
+      typeof body.txDate === 'string' && body.txDate.trim()
+        ? body.txDate.trim().slice(0, 30)
+        : now.slice(0, 10);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'check',
+      'bill_of_exchange',
+      'card',
+      'credit',
+      'other',
+    ]);
+    const paymentMethod =
+      typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
+        ? body.paymentMethod
+        : 'cash';
+
+    db.prepare(
+      `INSERT INTO customer_credit_transactions (
+        id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      crypto.randomUUID(),
+      customer.id,
+      txType,
+      amount,
+      txDate,
+      paymentMethod,
+      typeof body.reference === 'string' ? body.reference.trim().slice(0, 140) : '',
+      typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
+      now
+    );
+
+    db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
+
+    const updated = db
+      .prepare('SELECT * FROM customers WHERE id = ?')
+      .get(customer.id) as CustomerRow;
+    res.status(201).json({
+      customer: mapCustomersWithPurchases([updated])[0],
+      summary: getCustomerSummary(),
+    });
+  });
+
+  app.delete('/api/customers/:id/credit-transactions/:txId', (req: Request, res: Response) => {
+    const result = db
+      .prepare('DELETE FROM customer_credit_transactions WHERE id = ? AND customer_id = ?')
+      .run(req.params.txId, req.params.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Credit transaction not found' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, req.params.id);
 
     const updated = db
       .prepare('SELECT * FROM customers WHERE id = ?')

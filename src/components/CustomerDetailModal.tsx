@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
   Calendar,
   Check,
   Edit3,
   ExternalLink,
   Facebook,
+  FileCheck2,
   FileSpreadsheet,
   Globe,
   Images,
@@ -17,10 +21,12 @@ import {
   QrCode,
   ShoppingBag,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
   Customer,
+  CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
   CustomerPurchase,
   CustomerPurchasePayload,
@@ -32,6 +38,11 @@ import type {
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
+import {
+  computeCustomerCreditStats,
+  formatCreditLimitAlertMessage,
+  getPurchaseCreditMad,
+} from '../utils/creditWallet';
 import { getCustomerWhatsAppUrl, getPhoneTelHref } from '../utils/phone';
 import {
   formatSocialDisplayLabel,
@@ -56,7 +67,7 @@ interface CustomerDetailModalProps {
   currency: string;
   products: Product[];
   initialAddPurchase?: boolean;
-  initialTab?: 'purchases' | 'gallery';
+  initialTab?: 'purchases' | 'gallery' | 'credit';
   onClose: () => void;
   onEditProfile: (customer: Customer) => void;
   onExportCustomerExcel: (customer: Customer) => void;
@@ -68,12 +79,25 @@ interface CustomerDetailModalProps {
   onCreateMultiSale?: (payload: PosSalePayload) => Promise<PosInvoice | null>;
   onPrintInvoice?: (invoice: PosInvoice, isCopy: boolean) => Promise<void>;
   onDeletePurchase: (customerId: string, purchaseId: string) => Promise<void>;
+  onSaveCreditTransaction?: (
+    customerId: string,
+    payload: CustomerCreditTransactionPayload
+  ) => Promise<void>;
+  onDeleteCreditTransaction?: (customerId: string, txId: string) => Promise<void>;
   onSaveGalleryImages: (customerId: string, items: CustomerGalleryPayload[]) => Promise<void>;
   onDeleteGalleryImage: (customerId: string, imageId: string) => Promise<void>;
   onOpenQrSellForCustomer?: (customer: Customer) => void;
+  onNotify?: (message: string, tone?: 'success' | 'warning') => void;
 }
 
-const PAYMENT_METHODS: PurchasePaymentMethod[] = ['cash', 'transfer', 'check', 'card', 'other'];
+const PAYMENT_METHODS: PurchasePaymentMethod[] = [
+  'cash',
+  'transfer',
+  'check',
+  'card',
+  'credit',
+  'other',
+];
 
 export function getPaymentMethodLabel(method: PurchasePaymentMethod, lang: Language): string {
   const t = translations[lang];
@@ -100,12 +124,15 @@ export function CustomerDetailModal({
   onCreateMultiSale,
   onPrintInvoice,
   onDeletePurchase,
+  onSaveCreditTransaction,
+  onDeleteCreditTransaction,
   onSaveGalleryImages,
   onDeleteGalleryImage,
   onOpenQrSellForCustomer,
+  onNotify,
 }: CustomerDetailModalProps) {
   const t = translations[lang];
-  const [activeSection, setActiveSection] = useState<'purchases' | 'gallery'>(initialTab);
+  const [activeSection, setActiveSection] = useState<'purchases' | 'gallery' | 'credit'>(initialTab);
   const [formOpen, setFormOpen] = useState(false);
   const [purchaseMethod, setPurchaseMethod] = useState<'manual' | 'qr'>('manual');
   const [editingPurchase, setEditingPurchase] = useState<CustomerPurchase | null>(null);
@@ -122,6 +149,17 @@ export function CustomerDetailModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [pendingDeletePurchaseId, setPendingDeletePurchaseId] = useState<string | null>(null);
+
+  // Credit Wallet loan / repayment form state
+  const [creditTxType, setCreditTxType] = useState<'loan' | 'repayment'>('loan');
+  const [creditTxAmount, setCreditTxAmount] = useState('');
+  const [creditTxDate, setCreditTxDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [creditTxPaymentMethod, setCreditTxPaymentMethod] = useState<PurchasePaymentMethod>('cash');
+  const [creditTxReference, setCreditTxReference] = useState('');
+  const [creditTxNotes, setCreditTxNotes] = useState('');
+  const [savingCreditTx, setSavingCreditTx] = useState(false);
+  const [creditTxError, setCreditTxError] = useState('');
+  const [pendingDeleteCreditTxId, setPendingDeleteCreditTxId] = useState<string | null>(null);
 
   const resetPurchaseForm = () => {
     setEditingPurchase(null);
@@ -142,11 +180,17 @@ export function CustomerDetailModal({
     if (!customer) {
       setFormOpen(false);
       setPendingDeletePurchaseId(null);
+      setPendingDeleteCreditTxId(null);
       setLastMultiInvoice(null);
       return;
     }
     setPendingDeletePurchaseId(null);
+    setPendingDeleteCreditTxId(null);
     setLastMultiInvoice(null);
+    setCreditTxError('');
+    setCreditTxAmount('');
+    setCreditTxReference('');
+    setCreditTxNotes('');
     resetPurchaseForm();
     const shouldOpenPurchase = Boolean(initialAddPurchase);
     setFormOpen(shouldOpenPurchase);
@@ -157,7 +201,9 @@ export function CustomerDetailModal({
 
   const purchases = customer.purchases || [];
   const gallery = customer.gallery || [];
+  const creditTransactions = customer.creditTransactions || [];
   const totalSpentMad = purchases.reduce((sum, p) => sum + (Number(p.totalPrice) || 0), 0);
+  const creditStats = computeCustomerCreditStats(customer);
 
   const handleSelectInventoryProduct = (prodId: string) => {
     setSelectedProductId(prodId);
@@ -311,6 +357,17 @@ export function CustomerDetailModal({
         });
       }
 
+      if (paymentMethod === 'credit') {
+        const addedCreditMad = itemsToProcess.reduce(
+          (sum, it) => sum + convertToMad(it.quantity * it.unitPriceDisplay, currency),
+          0
+        );
+        const projected = computeCustomerCreditStats(customer, addedCreditMad);
+        if (projected.status === 'approaching' || projected.status === 'exceeded') {
+          onNotify?.(formatCreditLimitAlertMessage(customer, projected, currency, lang), 'warning');
+        }
+      }
+
       resetPurchaseForm();
       setFormOpen(false);
     } catch (err) {
@@ -324,11 +381,58 @@ export function CustomerDetailModal({
     }
   };
 
+  const handleSubmitCreditTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveCreditTransaction || savingCreditTx) return;
+    const displayAmt = Number(creditTxAmount);
+    if (!Number.isFinite(displayAmt) || displayAmt <= 0) {
+      setCreditTxError(t.creditValidationAmountRequired);
+      return;
+    }
+    const amountMad = convertToMad(displayAmt, currency);
+    setSavingCreditTx(true);
+    setCreditTxError('');
+    try {
+      await onSaveCreditTransaction(customer.id, {
+        txType: creditTxType,
+        amount: amountMad,
+        txDate: creditTxDate || new Date().toISOString().slice(0, 10),
+        paymentMethod: creditTxPaymentMethod,
+        reference: creditTxReference.trim(),
+        notes: creditTxNotes.trim(),
+      });
+      if (creditTxType === 'loan') {
+        const projected = computeCustomerCreditStats(customer, amountMad);
+        if (projected.status === 'approaching' || projected.status === 'exceeded') {
+          onNotify?.(formatCreditLimitAlertMessage(customer, projected, currency, lang), 'warning');
+        }
+      }
+      setCreditTxAmount('');
+      setCreditTxReference('');
+      setCreditTxNotes('');
+    } catch {
+      setCreditTxError(t.errorSave);
+    } finally {
+      setSavingCreditTx(false);
+    }
+  };
+
   const liveLineTotalDisplay =
     Math.max(1, Math.floor(Number(quantity) || 1)) * Math.max(0, Number(unitPrice) || 0);
   const draftCartTotalDisplay =
     draftItems.reduce((sum, it) => sum + it.quantity * it.unitPriceDisplay, 0) +
     (productName.trim() ? liveLineTotalDisplay : 0);
+  const activePurchaseTotalDisplay = editingPurchase ? liveLineTotalDisplay : draftCartTotalDisplay;
+  const activePurchaseTotalMad = convertToMad(activePurchaseTotalDisplay, currency);
+  const existingEditCreditMad = editingPurchase ? getPurchaseCreditMad(editingPurchase) : 0;
+  const purchaseDeltaCreditMad =
+    paymentMethod === 'credit'
+      ? Math.max(0, activePurchaseTotalMad - existingEditCreditMad)
+      : 0;
+  const projectedPurchaseCreditStats = computeCustomerCreditStats(customer, purchaseDeltaCreditMad);
+  const loanInputDisplay = Math.max(0, Number(creditTxAmount) || 0);
+  const loanDeltaMad = creditTxType === 'loan' ? convertToMad(loanInputDisplay, currency) : 0;
+  const projectedLoanCreditStats = computeCustomerCreditStats(customer, loanDeltaMad);
 
   return (
     <div
@@ -500,8 +604,55 @@ export function CustomerDetailModal({
               <span className="tabular-nums mt-1 text-xs font-medium text-[#335947] dark:text-[#9EC0AE]">
                 {formatNumber(purchases.length, lang)} {t.customerPurchasesCount}
               </span>
+              {creditStats.creditLimitMad > 0 && (
+                <div className="mt-2 border-t border-[#DCE7E0] pt-2 dark:border-[#1E3A2D]">
+                  <span className="block text-[10px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.creditUsedLabel} / {t.creditLimitLabel}
+                  </span>
+                  <span
+                    className={`tabular-nums text-xs font-bold ${
+                      creditStats.status === 'exceeded'
+                        ? 'text-red-600 dark:text-red-400'
+                        : creditStats.status === 'approaching'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-[#115E3B] dark:text-[#34D399]'
+                    }`}
+                  >
+                    {formatCurrency(creditStats.usedCreditMad, currency, lang)} /{' '}
+                    {formatCurrency(creditStats.creditLimitMad, currency, lang)} (
+                    {formatNumber(creditStats.utilizationPct, lang)}%)
+                  </span>
+                </div>
+              )}
             </div>
           </div>
+
+          {/* Credit Limit Warning Banner (Profile level) */}
+          {(creditStats.status === 'approaching' || creditStats.status === 'exceeded') && (
+            <div
+              className={`flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-xs font-semibold ${
+                creditStats.status === 'exceeded'
+                  ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="font-bold">
+                  {creditStats.status === 'exceeded'
+                    ? t.creditAlertBannerExceededTitle
+                    : t.creditAlertBannerApproachingTitle}{' '}
+                  ({formatNumber(creditStats.utilizationPct, lang)}%)
+                </p>
+                <p className="mt-0.5 opacity-90">
+                  {formatCurrency(creditStats.usedCreditMad, currency, lang)} /{' '}
+                  {formatCurrency(creditStats.creditLimitMad, currency, lang)} ·{' '}
+                  {t.creditRemainingShort}:{' '}
+                  {formatCurrency(creditStats.remainingCreditMad, currency, lang)}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Action Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,33 +697,49 @@ export function CustomerDetailModal({
             </button>
           </div>
 
-          {/* Section Switcher: Purchases vs Client Gallery */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
+          {/* Section Switcher: Purchases vs Credit Wallet vs Client Gallery */}
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
             <button
               type="button"
               onClick={() => setActiveSection('purchases')}
-              className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
                 activeSection === 'purchases'
                   ? 'bg-[#115E3B] text-white shadow-xs dark:bg-[#10B981] dark:text-[#052E1C]'
                   : 'text-[#335947] hover:bg-white/70 dark:text-[#9EC0AE] dark:hover:bg-[#132B20]'
               }`}
             >
               <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
-              <span>
+              <span className="truncate">
                 {t.customerTabPurchases} ({formatNumber(purchases.length, lang)})
               </span>
             </button>
             <button
               type="button"
+              onClick={() => setActiveSection('credit')}
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
+                activeSection === 'credit'
+                  ? 'bg-[#115E3B] text-white shadow-xs dark:bg-[#10B981] dark:text-[#052E1C]'
+                  : creditStats.status === 'exceeded'
+                  ? 'text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/30'
+                  : creditStats.status === 'approaching'
+                  ? 'text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30'
+                  : 'text-[#335947] hover:bg-white/70 dark:text-[#9EC0AE] dark:hover:bg-[#132B20]'
+              }`}
+            >
+              <Wallet className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.creditWalletTab}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSection('gallery')}
-              className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold transition-colors ${
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
                 activeSection === 'gallery'
                   ? 'bg-[#115E3B] text-white shadow-xs dark:bg-[#10B981] dark:text-[#052E1C]'
                   : 'text-[#335947] hover:bg-white/70 dark:text-[#9EC0AE] dark:hover:bg-[#132B20]'
               }`}
             >
               <Images className="h-3.5 w-3.5 shrink-0" />
-              <span>
+              <span className="truncate">
                 {t.customerTabGallery} ({formatNumber(gallery.length, lang)})
               </span>
             </button>
@@ -585,6 +752,505 @@ export function CustomerDetailModal({
               onSaveGalleryImages={onSaveGalleryImages}
               onDeleteGalleryImage={onDeleteGalleryImage}
             />
+          ) : activeSection === 'credit' ? (
+            <div className="space-y-4">
+              {/* Credit Wallet Overview */}
+              <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                    <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {t.creditWalletTitle}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onEditProfile(customer)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    <span>{t.creditConfigureButton}</span>
+                  </button>
+                </div>
+
+                {creditStats.creditLimitMad <= 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-200">
+                    {t.creditConditionNoLimitWarn}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditLimitLabel}
+                    </span>
+                    <span className="tabular-nums mt-0.5 block font-display text-base font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {formatCurrency(creditStats.creditLimitMad, currency, lang)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditUsedLabel}
+                    </span>
+                    <span
+                      className={`tabular-nums mt-0.5 block font-display text-base font-bold ${
+                        creditStats.status === 'exceeded'
+                          ? 'text-red-600 dark:text-red-400'
+                          : creditStats.status === 'approaching'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-[#115E3B] dark:text-[#34D399]'
+                      }`}
+                    >
+                      {formatCurrency(creditStats.usedCreditMad, currency, lang)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditRemainingLabel}
+                    </span>
+                    <span className="tabular-nums mt-0.5 block font-display text-base font-bold text-[#115E3B] dark:text-[#34D399]">
+                      {formatCurrency(creditStats.remainingCreditMad, currency, lang)}
+                    </span>
+                  </div>
+                </div>
+
+                {creditStats.creditLimitMad > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                      <span>
+                        {t.creditUtilizationLabel} ({t.creditThresholdLabel}: {creditStats.alertThresholdPct}%)
+                      </span>
+                      <span className="tabular-nums font-bold">
+                        {formatNumber(creditStats.utilizationPct, lang)}%
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full overflow-hidden rounded-lg bg-[#DCE7E0] dark:bg-[#1E3A2D]">
+                      <div
+                        className={`h-full transition-all ${
+                          creditStats.status === 'exceeded'
+                            ? 'bg-red-600 dark:bg-red-500'
+                            : creditStats.status === 'approaching'
+                            ? 'bg-amber-500 dark:bg-amber-400'
+                            : 'bg-[#115E3B] dark:bg-[#10B981]'
+                        }`}
+                        style={{ width: `${Math.min(100, Math.max(0, creditStats.utilizationPct))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                  <div className="rounded-lg border border-[#DCE7E0] bg-white px-2.5 py-2 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditFromPurchasesLabel}
+                    </span>
+                    <span className="tabular-nums font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {formatCurrency(creditStats.creditPurchasesMad, currency, lang)}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-[#DCE7E0] bg-white px-2.5 py-2 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditFromLoansLabel}
+                    </span>
+                    <span className="tabular-nums font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {formatCurrency(creditStats.manualLoansMad, currency, lang)}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-[#DCE7E0] bg-white px-2.5 py-2 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                    <span className="block text-[#335947] dark:text-[#9EC0AE]">
+                      {t.creditRepaidLabel}
+                    </span>
+                    <span className="tabular-nums font-bold text-[#115E3B] dark:text-[#34D399]">
+                      {formatCurrency(creditStats.repaymentsMad, currency, lang)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Collateral Check Registration Summary */}
+              <div className="space-y-2 rounded-2xl border border-[#DCE7E0] bg-white p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileCheck2 className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                    <h4 className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {t.creditCollateralSectionTitle}
+                    </h4>
+                  </div>
+                  <span
+                    className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                      creditStats.hasCollateralCheck
+                        ? 'bg-[#ECF7F1] text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]'
+                        : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                    }`}
+                  >
+                    {creditStats.hasCollateralCheck
+                      ? t.creditCollateralRegisteredBadge
+                      : t.creditCollateralMissingBadge}
+                  </span>
+                </div>
+
+                {customer.creditConditions && (
+                  <p className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 py-2 text-xs text-[#335947] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]">
+                    <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {t.creditConditionsLabel}:{' '}
+                    </span>
+                    {customer.creditConditions}
+                  </p>
+                )}
+
+                {creditStats.hasCollateralCheck ? (
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                    {customer.collateralCheckNumber && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralCheckNumberLabel}
+                        </span>
+                        <span className="font-mono-code font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralCheckNumber}
+                        </span>
+                      </div>
+                    )}
+                    {customer.collateralBankName && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralBankLabel}
+                        </span>
+                        <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralBankName}
+                        </span>
+                      </div>
+                    )}
+                    {customer.collateralHolderName && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralHolderLabel}
+                        </span>
+                        <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralHolderName}
+                        </span>
+                      </div>
+                    )}
+                    {(Number(customer.collateralAmountMad) || 0) > 0 && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralAmountLabel}
+                        </span>
+                        <span className="tabular-nums font-bold text-[#115E3B] dark:text-[#34D399]">
+                          {formatCurrency(Number(customer.collateralAmountMad) || 0, currency, lang)}
+                        </span>
+                      </div>
+                    )}
+                    {customer.collateralIssueDate && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralIssueDateLabel}
+                        </span>
+                        <span className="tabular-nums font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralIssueDate}
+                        </span>
+                      </div>
+                    )}
+                    {customer.collateralDueDate && (
+                      <div className="rounded-xl bg-[#F7FAF8] p-2.5 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralDueDateLabel}
+                        </span>
+                        <span className="tabular-nums font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralDueDate}
+                        </span>
+                      </div>
+                    )}
+                    {customer.collateralNotes && (
+                      <div className="col-span-2 rounded-xl bg-[#F7FAF8] p-2.5 sm:col-span-3 dark:bg-[#0F2119]">
+                        <span className="block text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.creditCollateralNotesLabel}
+                        </span>
+                        <span className="text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {customer.collateralNotes}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-amber-800 dark:text-amber-300">
+                    {t.creditConditionNoCollateralWarn}
+                  </p>
+                )}
+              </div>
+
+              {/* Grant Loan or Record Repayment Form */}
+              {onSaveCreditTransaction && (
+                <form
+                  onSubmit={(e) => void handleSubmitCreditTx(e)}
+                  className="space-y-3 rounded-2xl border border-[#115E3B]/30 bg-[#ECF7F1]/55 p-4 dark:border-[#10B981]/30 dark:bg-[#132B20]/45"
+                >
+                  <p className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    {t.creditNewTxTitle}
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreditTxType('loan')}
+                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition-colors ${
+                        creditTxType === 'loan'
+                          ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                          : 'border-[#DCE7E0] bg-white text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]'
+                      }`}
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      <span>{t.creditTxTypeLoan}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreditTxType('repayment')}
+                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition-colors ${
+                        creditTxType === 'repayment'
+                          ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                          : 'border-[#DCE7E0] bg-white text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]'
+                      }`}
+                    >
+                      <ArrowDownLeft className="h-3.5 w-3.5" />
+                      <span>{t.creditTxTypeRepayment}</span>
+                    </button>
+                  </div>
+
+                  {creditTxType === 'loan' && !creditStats.hasCollateralCheck && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                      {t.creditConditionNoCollateralWarn}
+                    </div>
+                  )}
+
+                  {creditTxType === 'loan' &&
+                    loanDeltaMad > 0 &&
+                    (projectedLoanCreditStats.status === 'approaching' ||
+                      projectedLoanCreditStats.status === 'exceeded') && (
+                      <div
+                        className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold ${
+                          projectedLoanCreditStats.status === 'exceeded'
+                            ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/45 dark:text-red-200'
+                            : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/45 dark:text-amber-200'
+                        }`}
+                      >
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>
+                          {t.creditAlertTransactionNotice}{' '}
+                          {formatNumber(projectedLoanCreditStats.utilizationPct, lang)}% (
+                          {formatCurrency(projectedLoanCreditStats.projectedUsedMad, currency, lang)} /{' '}
+                          {formatCurrency(projectedLoanCreditStats.creditLimitMad, currency, lang)})
+                        </span>
+                      </div>
+                    )}
+
+                  {creditTxError && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                      {creditTxError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.creditTxAmountLabel} ({currency}) *
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        required
+                        value={creditTxAmount}
+                        onChange={(e) => setCreditTxAmount(e.target.value)}
+                        placeholder="0.00"
+                        className="tabular-nums min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.creditTxDateLabel}
+                      </label>
+                      <input
+                        type="date"
+                        value={creditTxDate}
+                        onChange={(e) => setCreditTxDate(e.target.value)}
+                        className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.creditTxPaymentMethodLabel}
+                      </label>
+                      <select
+                        value={creditTxPaymentMethod}
+                        onChange={(e) =>
+                          setCreditTxPaymentMethod(e.target.value as PurchasePaymentMethod)
+                        }
+                        className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      >
+                        {(['cash', 'check', 'transfer', 'card', 'other'] as PurchasePaymentMethod[]).map(
+                          (pm) => (
+                            <option key={pm} value={pm}>
+                              {getPaymentMethodLabel(pm, lang)}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.creditTxReferenceLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={creditTxReference}
+                        onChange={(e) => setCreditTxReference(e.target.value)}
+                        placeholder={t.creditTxReferencePlaceholder}
+                        className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.creditTxNotesLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={creditTxNotes}
+                        onChange={(e) => setCreditTxNotes(e.target.value)}
+                        placeholder={t.purchaseNotesPlaceholder}
+                        className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingCreditTx}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#115E3B] text-xs font-bold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                  >
+                    <Check className="h-4 w-4" />
+                    <span>
+                      {savingCreditTx
+                        ? t.saving
+                        : creditTxType === 'loan'
+                        ? t.creditTxConfirmLoan
+                        : t.creditTxConfirmRepayment}
+                    </span>
+                  </button>
+                </form>
+              )}
+
+              {/* Credit Wallet Transaction History */}
+              <div className="space-y-2.5">
+                <h4 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                  <Wallet className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                  <span>
+                    {t.creditTxHistoryTitle} ({formatNumber(creditTransactions.length, lang)})
+                  </span>
+                </h4>
+
+                {creditTransactions.length === 0 ? (
+                  <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] px-4 py-6 text-center text-xs text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]">
+                    {t.creditTxEmpty}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {creditTransactions.map((tx) => {
+                      const isLoan = tx.txType === 'loan';
+                      const isDeletingTx = pendingDeleteCreditTxId === tx.id;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="rounded-2xl border border-[#DCE7E0] bg-white p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                                    isLoan
+                                      ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                                      : 'bg-[#ECF7F1] text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]'
+                                  }`}
+                                >
+                                  {isLoan ? (
+                                    <ArrowUpRight className="h-3 w-3" />
+                                  ) : (
+                                    <ArrowDownLeft className="h-3 w-3" />
+                                  )}
+                                  {isLoan ? t.creditTxTypeLoan : t.creditTxTypeRepayment}
+                                </span>
+                                {tx.reference && (
+                                  <span className="font-mono-code text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                                    {tx.reference}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="tabular-nums mt-1 flex flex-wrap items-center gap-2 text-xs text-[#335947] dark:text-[#9EC0AE]">
+                                <span>{tx.txDate}</span>
+                                <span>·</span>
+                                <span>{getPaymentMethodLabel(tx.paymentMethod, lang)}</span>
+                              </div>
+                              {tx.notes && (
+                                <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
+                                  {tx.notes}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`tabular-nums font-display text-sm font-bold ${
+                                  isLoan
+                                    ? 'text-amber-700 dark:text-amber-300'
+                                    : 'text-[#115E3B] dark:text-[#34D399]'
+                                }`}
+                              >
+                                {isLoan ? '+' : '-'}
+                                {formatCurrency(tx.amount, currency, lang)}
+                              </span>
+                              {onDeleteCreditTransaction && !isDeletingTx && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteCreditTxId(tx.id)}
+                                  aria-label={t.delete}
+                                  className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isDeletingTx && onDeleteCreditTransaction && (
+                            <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-2 dark:border-red-900/60 dark:bg-red-950/40">
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteCreditTxId(null)}
+                                className="min-h-[34px] flex-1 rounded-lg bg-white text-xs font-semibold text-[#0B1F16] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                              >
+                                {t.cancel}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingDeleteCreditTxId(null);
+                                  void onDeleteCreditTransaction(customer.id, tx.id);
+                                }}
+                                className="min-h-[34px] flex-1 rounded-lg bg-red-600 text-xs font-semibold text-white"
+                              >
+                                {t.delete}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
             <>
               {/* Add / Edit Purchase Section with Two Selling Methods */}
@@ -864,6 +1530,47 @@ export function CustomerDetailModal({
                   </span>
                 </div>
               </div>
+
+                      {paymentMethod === 'credit' &&
+                      (projectedPurchaseCreditStats.status === 'approaching' ||
+                        projectedPurchaseCreditStats.status === 'exceeded') ? (
+                        <div
+                          className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold ${
+                            projectedPurchaseCreditStats.status === 'exceeded'
+                              ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/45 dark:text-red-200'
+                              : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/45 dark:text-amber-200'
+                          }`}
+                        >
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                          <span>
+                            {t.creditAlertTransactionNotice}{' '}
+                            {formatNumber(projectedPurchaseCreditStats.utilizationPct, lang)}% (
+                            {formatCurrency(
+                              projectedPurchaseCreditStats.projectedUsedMad,
+                              currency,
+                              lang
+                            )}{' '}
+                            /{' '}
+                            {formatCurrency(
+                              projectedPurchaseCreditStats.creditLimitMad,
+                              currency,
+                              lang
+                            )}
+                            )
+                          </span>
+                        </div>
+                      ) : (
+                        (creditStats.status === 'approaching' ||
+                          creditStats.status === 'exceeded') && (
+                          <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                            <span>
+                              {t.creditAlertAlreadyHighNotice} (
+                              {formatNumber(creditStats.utilizationPct, lang)}%)
+                            </span>
+                          </div>
+                        )
+                      )}
 
                       <button
                         type="submit"

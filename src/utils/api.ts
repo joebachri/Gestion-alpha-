@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import type {
   Customer,
+  CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
   CustomerPayload,
   CustomerPurchasePayload,
@@ -32,6 +33,7 @@ import type {
   WarehousePayload,
 } from '../types';
 import {
+  localAddCustomerCreditTransaction,
   localAddCustomerGalleryImages,
   localAddPurchase,
   localAddSupplierGalleryImages,
@@ -39,6 +41,7 @@ import {
   localConvertBlToInvoice,
   localCreateAdjustment,
   localCreateCustomer,
+  localDeleteCustomerCreditTransaction,
   localCreatePaymentInstrument,
   localCreatePosSale,
   localCreateProduct,
@@ -424,6 +427,38 @@ export async function deleteCustomerPurchaseApi(
     method: 'DELETE',
   });
   if (!res.ok) throw new Error('Purchase delete failed');
+  const data = (await res.json()) as { customer: Customer };
+  return data.customer;
+}
+
+export async function saveCustomerCreditTransactionApi(
+  customerId: string,
+  payload: CustomerCreditTransactionPayload
+): Promise<Customer> {
+  if (isNative()) {
+    return localAddCustomerCreditTransaction(customerId, payload);
+  }
+  const res = await fetch(`/api/customers/${customerId}/credit-transactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Credit transaction save failed');
+  const data = (await res.json()) as { customer: Customer };
+  return data.customer;
+}
+
+export async function deleteCustomerCreditTransactionApi(
+  customerId: string,
+  txId: string
+): Promise<Customer> {
+  if (isNative()) {
+    return localDeleteCustomerCreditTransaction(customerId, txId);
+  }
+  const res = await fetch(`/api/customers/${customerId}/credit-transactions/${txId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Credit transaction delete failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }

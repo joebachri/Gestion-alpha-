@@ -393,6 +393,29 @@ export interface CustomerGalleryPayload {
   imageUrl?: string;
 }
 
+export type CustomerCreditTransactionType = 'loan' | 'repayment';
+
+export interface CustomerCreditTransaction {
+  id: string;
+  customerId: string;
+  txType: CustomerCreditTransactionType;
+  amount: number;
+  txDate: string;
+  paymentMethod: PurchasePaymentMethod;
+  reference: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface CustomerCreditTransactionPayload {
+  txType: CustomerCreditTransactionType;
+  amount: number;
+  txDate?: string;
+  paymentMethod?: PurchasePaymentMethod;
+  reference?: string;
+  notes?: string;
+}
+
 export interface CustomerPurchase {
   id: string;
   customerId: string;
@@ -402,6 +425,7 @@ export interface CustomerPurchase {
   quantity: number;
   unitPrice: number;
   totalPrice: number;
+  creditAmount?: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
   notes: string;
@@ -420,10 +444,22 @@ export interface Customer {
   facebookUrl?: string;
   instagramUrl?: string;
   websiteUrl?: string;
+  creditEnabled?: boolean;
+  creditLimitMad?: number;
+  creditAlertThresholdPct?: number;
+  creditConditions?: string;
+  collateralCheckNumber?: string;
+  collateralBankName?: string;
+  collateralHolderName?: string;
+  collateralAmountMad?: number;
+  collateralIssueDate?: string;
+  collateralDueDate?: string;
+  collateralNotes?: string;
   createdAt: string;
   updatedAt: string;
   purchases: CustomerPurchase[];
   gallery: CustomerGalleryImage[];
+  creditTransactions?: CustomerCreditTransaction[];
 }
 
 export interface CustomerSummary {
@@ -442,6 +478,17 @@ export interface CustomerPayload {
   facebookUrl?: string;
   instagramUrl?: string;
   websiteUrl?: string;
+  creditEnabled?: boolean;
+  creditLimitMad?: number;
+  creditAlertThresholdPct?: number;
+  creditConditions?: string;
+  collateralCheckNumber?: string;
+  collateralBankName?: string;
+  collateralHolderName?: string;
+  collateralAmountMad?: number;
+  collateralIssueDate?: string;
+  collateralDueDate?: string;
+  collateralNotes?: string;
 }
 
 export interface CustomerPurchasePayload {
@@ -450,6 +497,7 @@ export interface CustomerPurchasePayload {
   productName: string;
   quantity: number;
   unitPrice: number;
+  creditAmount?: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
   notes: string;

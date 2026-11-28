@@ -2,6 +2,8 @@ import type {
   AdjustmentType,
   Customer,
   CustomerCategory,
+  CustomerCreditTransaction,
+  CustomerCreditTransactionPayload,
   CustomerGalleryImage,
   CustomerGalleryPayload,
   CustomerImageSource,
@@ -1153,7 +1155,11 @@ export async function localListCustomers(
   });
 
   return {
-    customers: filtered.map((c) => ({ ...c, gallery: c.gallery || [] })),
+    customers: filtered.map((c) => ({
+      ...c,
+      gallery: c.gallery || [],
+      creditTransactions: c.creditTransactions || [],
+    })),
     summary: computeCustomerSummary(all),
   };
 }
@@ -1163,6 +1169,10 @@ export async function localCreateCustomer(payload: CustomerPayload): Promise<Cus
   const all = await getAllFromStore<Customer>(db, STORE_CUSTOMERS);
   const now = new Date().toISOString();
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  const creditLimitMad = Math.max(0, Math.round((Number(payload.creditLimitMad) || 0) * 100) / 100);
+  const rawThreshold = Math.round(Number(payload.creditAlertThresholdPct) || 80);
+  const creditAlertThresholdPct =
+    Number.isFinite(rawThreshold) && rawThreshold >= 50 && rawThreshold <= 99 ? rawThreshold : 80;
   const customer: Customer = {
     id,
     code: computeNextCustomerCode(all),
@@ -1175,10 +1185,22 @@ export async function localCreateCustomer(payload: CustomerPayload): Promise<Cus
     facebookUrl: (payload.facebookUrl || '').trim(),
     instagramUrl: (payload.instagramUrl || '').trim(),
     websiteUrl: (payload.websiteUrl || '').trim(),
+    creditEnabled: Boolean(payload.creditEnabled) || creditLimitMad > 0,
+    creditLimitMad,
+    creditAlertThresholdPct,
+    creditConditions: (payload.creditConditions || '').trim(),
+    collateralCheckNumber: (payload.collateralCheckNumber || '').trim(),
+    collateralBankName: (payload.collateralBankName || '').trim(),
+    collateralHolderName: (payload.collateralHolderName || '').trim(),
+    collateralAmountMad: Math.max(0, Math.round((Number(payload.collateralAmountMad) || 0) * 100) / 100),
+    collateralIssueDate: (payload.collateralIssueDate || '').trim(),
+    collateralDueDate: (payload.collateralDueDate || '').trim(),
+    collateralNotes: (payload.collateralNotes || '').trim(),
     createdAt: now,
     updatedAt: now,
     purchases: [],
     gallery: [],
+    creditTransactions: [],
   };
   await putInStore(db, STORE_CUSTOMERS, customer);
   return customer;
@@ -1188,6 +1210,16 @@ export async function localUpdateCustomer(id: string, payload: CustomerPayload):
   const db = await openDb();
   const existing = await getFromStore<Customer>(db, STORE_CUSTOMERS, id);
   if (!existing) throw new Error('Customer not found');
+  const creditLimitMad =
+    payload.creditLimitMad !== undefined
+      ? Math.max(0, Math.round((Number(payload.creditLimitMad) || 0) * 100) / 100)
+      : Number(existing.creditLimitMad) || 0;
+  const rawThreshold =
+    payload.creditAlertThresholdPct !== undefined
+      ? Math.round(Number(payload.creditAlertThresholdPct) || 80)
+      : Number(existing.creditAlertThresholdPct) || 80;
+  const creditAlertThresholdPct =
+    Number.isFinite(rawThreshold) && rawThreshold >= 50 && rawThreshold <= 99 ? rawThreshold : 80;
   const updated: Customer = {
     ...existing,
     name: payload.name.trim(),
@@ -1199,6 +1231,44 @@ export async function localUpdateCustomer(id: string, payload: CustomerPayload):
     facebookUrl: (payload.facebookUrl || '').trim(),
     instagramUrl: (payload.instagramUrl || '').trim(),
     websiteUrl: (payload.websiteUrl || '').trim(),
+    creditEnabled:
+      payload.creditEnabled !== undefined
+        ? Boolean(payload.creditEnabled) || creditLimitMad > 0
+        : existing.creditEnabled || creditLimitMad > 0,
+    creditLimitMad,
+    creditAlertThresholdPct,
+    creditConditions:
+      payload.creditConditions !== undefined
+        ? payload.creditConditions.trim()
+        : existing.creditConditions || '',
+    collateralCheckNumber:
+      payload.collateralCheckNumber !== undefined
+        ? payload.collateralCheckNumber.trim()
+        : existing.collateralCheckNumber || '',
+    collateralBankName:
+      payload.collateralBankName !== undefined
+        ? payload.collateralBankName.trim()
+        : existing.collateralBankName || '',
+    collateralHolderName:
+      payload.collateralHolderName !== undefined
+        ? payload.collateralHolderName.trim()
+        : existing.collateralHolderName || '',
+    collateralAmountMad:
+      payload.collateralAmountMad !== undefined
+        ? Math.max(0, Math.round((Number(payload.collateralAmountMad) || 0) * 100) / 100)
+        : Number(existing.collateralAmountMad) || 0,
+    collateralIssueDate:
+      payload.collateralIssueDate !== undefined
+        ? payload.collateralIssueDate.trim()
+        : existing.collateralIssueDate || '',
+    collateralDueDate:
+      payload.collateralDueDate !== undefined
+        ? payload.collateralDueDate.trim()
+        : existing.collateralDueDate || '',
+    collateralNotes:
+      payload.collateralNotes !== undefined
+        ? payload.collateralNotes.trim()
+        : existing.collateralNotes || '',
     updatedAt: new Date().toISOString(),
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
@@ -1220,6 +1290,12 @@ export async function localAddPurchase(
   const now = new Date().toISOString();
   const qty = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitPrice = Math.max(0, Number(payload.unitPrice) || 0);
+  const totalPrice = Math.round(qty * unitPrice * 100) / 100;
+  const paymentMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
+  const creditAmount =
+    paymentMethod === 'credit'
+      ? totalPrice
+      : Math.min(totalPrice, Math.max(0, Math.round((Number(payload.creditAmount) || 0) * 100) / 100));
   const purchase: CustomerPurchase = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
     customerId,
@@ -1228,9 +1304,10 @@ export async function localAddPurchase(
     productName: payload.productName.trim(),
     quantity: qty,
     unitPrice,
-    totalPrice: Math.round(qty * unitPrice * 100) / 100,
+    totalPrice,
+    creditAmount,
     purchaseDate: payload.purchaseDate || now.slice(0, 10),
-    paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+    paymentMethod,
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -1254,6 +1331,12 @@ export async function localUpdatePurchase(
   const now = new Date().toISOString();
   const qty = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitPrice = Math.max(0, Number(payload.unitPrice) || 0);
+  const totalPrice = Math.round(qty * unitPrice * 100) / 100;
+  const paymentMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
+  const creditAmount =
+    paymentMethod === 'credit'
+      ? totalPrice
+      : Math.min(totalPrice, Math.max(0, Math.round((Number(payload.creditAmount) || 0) * 100) / 100));
   const purchases = (existing.purchases || []).map((p) =>
     p.id === purchaseId
       ? {
@@ -1263,9 +1346,10 @@ export async function localUpdatePurchase(
           productName: payload.productName.trim(),
           quantity: qty,
           unitPrice,
-          totalPrice: Math.round(qty * unitPrice * 100) / 100,
+          totalPrice,
+          creditAmount,
           purchaseDate: payload.purchaseDate || p.purchaseDate,
-          paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+          paymentMethod,
           notes: payload.notes.trim(),
         }
       : p
@@ -1291,6 +1375,52 @@ export async function localDeletePurchase(
     updatedAt: new Date().toISOString(),
     purchases: (existing.purchases || []).filter((p) => p.id !== purchaseId),
     gallery: existing.gallery || [],
+  };
+  await putInStore(db, STORE_CUSTOMERS, updated);
+  return updated;
+}
+
+export async function localAddCustomerCreditTransaction(
+  customerId: string,
+  payload: CustomerCreditTransactionPayload
+): Promise<Customer> {
+  const db = await openDb();
+  const existing = await getFromStore<Customer>(db, STORE_CUSTOMERS, customerId);
+  if (!existing) throw new Error('Customer not found');
+  const now = new Date().toISOString();
+  const amount = Math.round((Number(payload.amount) || 0) * 100) / 100;
+  if (!(amount > 0)) throw new Error('Valid amount is required');
+  const tx: CustomerCreditTransaction = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+    customerId,
+    txType: payload.txType === 'repayment' ? 'repayment' : 'loan',
+    amount,
+    txDate: (payload.txDate || '').trim() || now.slice(0, 10),
+    paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+    reference: (payload.reference || '').trim(),
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  const updated: Customer = {
+    ...existing,
+    updatedAt: now,
+    creditTransactions: [tx, ...(existing.creditTransactions || [])],
+  };
+  await putInStore(db, STORE_CUSTOMERS, updated);
+  return updated;
+}
+
+export async function localDeleteCustomerCreditTransaction(
+  customerId: string,
+  txId: string
+): Promise<Customer> {
+  const db = await openDb();
+  const existing = await getFromStore<Customer>(db, STORE_CUSTOMERS, customerId);
+  if (!existing) throw new Error('Customer not found');
+  const updated: Customer = {
+    ...existing,
+    updatedAt: new Date().toISOString(),
+    creditTransactions: (existing.creditTransactions || []).filter((tx) => tx.id !== txId),
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
   return updated;
@@ -1709,8 +1839,25 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
 
   const updatedProductsMap = new Map<string, Product>();
   const newCustomerPurchases: CustomerPurchase[] = [];
+  const payMethodForPurchases = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
+  const cleanBreakdownForCredit = Array.isArray(payload.paymentBreakdown)
+    ? payload.paymentBreakdown.filter((b) => Number(b.amount) > 0)
+    : [];
+  const totalSaleMad = Math.round(resolved.reduce((s, r) => s + r.totalPrice, 0) * 100) / 100;
+  const creditSplitMad =
+    payMethodForPurchases === 'credit'
+      ? totalSaleMad
+      : payMethodForPurchases === 'mixed'
+        ? Math.round(
+            cleanBreakdownForCredit
+              .filter((b) => b.method === 'credit')
+              .reduce((s, b) => s + (Number(b.amount) || 0), 0) * 100
+          ) / 100
+        : 0;
+  let allocatedCreditSoFar = 0;
 
-  for (const entry of resolved) {
+  for (let entryIdx = 0; entryIdx < resolved.length; entryIdx++) {
+    const entry = resolved[entryIdx];
     const baseProd = updatedProductsMap.get(entry.product.id) || entry.product;
     const nextQty = Math.max(0, baseProd.quantity - entry.quantity);
     const updatedProduct: Product = {
@@ -1719,6 +1866,20 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
       updatedAt: now,
     };
     updatedProductsMap.set(entry.product.id, updatedProduct);
+
+    let itemCreditMad = 0;
+    if (creditSplitMad > 0 && totalSaleMad > 0) {
+      if (entryIdx === resolved.length - 1) {
+        itemCreditMad = Math.max(
+          0,
+          Math.round((creditSplitMad - allocatedCreditSoFar) * 100) / 100
+        );
+      } else {
+        itemCreditMad =
+          Math.round(((entry.totalPrice / totalSaleMad) * creditSplitMad) * 100) / 100;
+        allocatedCreditSoFar = Math.round((allocatedCreditSoFar + itemCreditMad) * 100) / 100;
+      }
+    }
 
     if (customerRecord) {
       newCustomerPurchases.push({
@@ -1730,8 +1891,9 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
         quantity: entry.quantity,
         unitPrice: entry.unitPrice,
         totalPrice: entry.totalPrice,
+        creditAmount: itemCreditMad,
         purchaseDate: payload.saleDate || now.slice(0, 10),
-        paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+        paymentMethod: payMethodForPurchases,
         notes: payload.notes ? `${invoiceNumber} · ${payload.notes}` : invoiceNumber,
         createdAt: now,
       });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   BarChart3,
   Check,
@@ -49,6 +50,7 @@ import type {
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
+import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from '../utils/creditWallet';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { buildSalesReportExcelBlob } from '../utils/excel';
 import { saveOrShareBlob } from '../utils/download';
@@ -95,7 +97,7 @@ interface PosSalesModalProps {
   }) => void;
   onOpenPortfolio?: () => void;
   onPortfolioChanged?: () => void;
-  onNotify?: (message: string) => void;
+  onNotify?: (message: string, tone?: 'success' | 'warning') => void;
 }
 
 interface CartLineItem {
@@ -724,6 +726,22 @@ export function PosSalesModal({
   const cartGrandTotalDisplay =
     Math.round(cartItems.reduce((sum, item) => sum + calcLineTotalDisplay(item), 0) * 100) / 100;
 
+  const selectedCustomer = customers.find((c) => c.id === customerId) || null;
+  const selectedCustomerCreditStats = selectedCustomer
+    ? computeCustomerCreditStats(selectedCustomer)
+    : null;
+  const pendingCreditDisplay =
+    paymentMode === 'single'
+      ? singlePaymentMethod === 'credit'
+        ? cartGrandTotalDisplay
+        : 0
+      : Math.max(0, Number(splitAmounts.credit) || 0);
+  const pendingCreditMad =
+    pendingCreditDisplay > 0 ? convertToMad(pendingCreditDisplay, currency) : 0;
+  const projectedCreditStats = selectedCustomer
+    ? computeCustomerCreditStats(selectedCustomer, pendingCreditMad)
+    : null;
+
   const paymentLabel = (method: string) => {
     if (method === 'transfer') return t.paymentTransfer;
     if (method === 'check') return t.paymentCheck;
@@ -973,6 +991,12 @@ export function PosSalesModal({
         unitPrice: convertToMad(item.unitPriceDisplay, currency),
         discountPercent: item.discountPercent || 0,
       }));
+      const alertCustomer = selectedCustomer;
+      const alertStatsAfterSale =
+        alertCustomer && pendingCreditMad > 0
+          ? computeCustomerCreditStats(alertCustomer, pendingCreditMad)
+          : null;
+
       const created = await onCreateSale({
         items: payloadItems,
         productId: payloadItems[0].productId,
@@ -1011,6 +1035,17 @@ export function PosSalesModal({
         setPaymentModalOpen(false);
         setPriceEditMode(false);
         onPortfolioChanged?.();
+
+        if (
+          alertCustomer &&
+          alertStatsAfterSale &&
+          (alertStatsAfterSale.status === 'approaching' || alertStatsAfterSale.status === 'exceeded')
+        ) {
+          onNotify?.(
+            formatCreditLimitAlertMessage(alertCustomer, alertStatsAfterSale, currency, lang),
+            'warning'
+          );
+        }
 
         // Open drawer + auto print BL ticket
         await openCashDrawer();
@@ -1607,6 +1642,48 @@ export function PosSalesModal({
                     </div>
                   </div>
                 </div>
+
+                {/* Selected Customer Credit Wallet & Limit Alert Strip */}
+                {selectedCustomer &&
+                  selectedCustomerCreditStats &&
+                  (selectedCustomerCreditStats.creditLimitMad > 0 ||
+                    selectedCustomerCreditStats.usedCreditMad > 0) && (
+                    <div
+                      className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                        selectedCustomerCreditStats.status === 'exceeded'
+                          ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200'
+                          : selectedCustomerCreditStats.status === 'approaching'
+                          ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
+                          : 'border-[#DCE7E0] bg-white text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        {selectedCustomerCreditStats.status === 'exceeded' ||
+                        selectedCustomerCreditStats.status === 'approaching' ? (
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <Wallet className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                        )}
+                        <span className="font-bold">
+                          {selectedCustomer.name} · {t.creditWalletTitle}:
+                        </span>
+                        <span className="tabular-nums">
+                          {formatCurrency(selectedCustomerCreditStats.usedCreditMad, currency, lang)}
+                          {selectedCustomerCreditStats.creditLimitMad > 0
+                            ? ` / ${formatCurrency(selectedCustomerCreditStats.creditLimitMad, currency, lang)} (${formatNumber(Math.min(999, selectedCustomerCreditStats.utilizationPct), lang)}%)`
+                            : ''}
+                        </span>
+                      </div>
+                      {(selectedCustomerCreditStats.status === 'exceeded' ||
+                        selectedCustomerCreditStats.status === 'approaching') && (
+                        <span className="font-extrabold">
+                          {selectedCustomerCreditStats.status === 'exceeded'
+                            ? t.creditAlertBannerExceededTitle
+                            : t.creditAlertBannerApproachingTitle}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                 {/* Bottom 6-Action Row (Items 9-14) */}
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -2698,35 +2775,74 @@ export function PosSalesModal({
                     {t.posNoMatchingCustomer}
                   </p>
                 ) : (
-                  filteredCustomers.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setCustomerId(c.id);
-                        setCustomerName(c.name);
-                        setCustomerPhone(c.phone);
-                        setCustomerModalOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-xs hover:bg-[#ECF7F1] dark:hover:bg-[#132B20] ${
-                        customerId === c.id ? 'bg-[#ECF7F1] dark:bg-[#132B20]' : ''
-                      }`}
-                    >
-                      <div>
-                        <span className="font-mono-code font-bold text-[#115E3B] dark:text-[#34D399]">
-                          {c.code}
-                        </span>{' '}
-                        <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                          {c.name}
-                        </span>
-                      </div>
-                      {c.phone && (
-                        <span className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                          {c.phone}
-                        </span>
-                      )}
-                    </button>
-                  ))
+                  filteredCustomers.map((c) => {
+                    const cStats = computeCustomerCreditStats(c);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setCustomerId(c.id);
+                          setCustomerName(c.name);
+                          setCustomerPhone(c.phone);
+                          setCustomerModalOpen(false);
+                          if (cStats.status === 'approaching' || cStats.status === 'exceeded') {
+                            onNotify?.(
+                              formatCreditLimitAlertMessage(c, cStats, currency, lang),
+                              'warning'
+                            );
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-xs hover:bg-[#ECF7F1] dark:hover:bg-[#132B20] ${
+                          customerId === c.id ? 'bg-[#ECF7F1] dark:bg-[#132B20]' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div>
+                            <span className="font-mono-code font-bold text-[#115E3B] dark:text-[#34D399]">
+                              {c.code}
+                            </span>{' '}
+                            <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                              {c.name}
+                            </span>
+                          </div>
+                          {cStats.creditLimitMad > 0 && (
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`tabular-nums font-semibold ${
+                                  cStats.status === 'exceeded'
+                                    ? 'text-red-700 dark:text-red-300'
+                                    : cStats.status === 'approaching'
+                                    ? 'text-amber-800 dark:text-amber-300'
+                                    : 'text-[#335947] dark:text-[#9EC0AE]'
+                                }`}
+                              >
+                                {t.creditWalletTab}: {formatCurrency(cStats.usedCreditMad, currency, lang)} /{' '}
+                                {formatCurrency(cStats.creditLimitMad, currency, lang)} (
+                                {formatNumber(Math.min(999, cStats.utilizationPct), lang)}%)
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {(cStats.status === 'approaching' || cStats.status === 'exceeded') && (
+                            <AlertTriangle
+                              className={`h-4 w-4 shrink-0 ${
+                                cStats.status === 'exceeded'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-amber-600 dark:text-amber-300'
+                              }`}
+                            />
+                          )}
+                          {c.phone && (
+                            <span className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                              {c.phone}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -2888,6 +3004,40 @@ export function PosSalesModal({
                   </div>
                 </div>
               )}
+
+              {/* Live Credit Limit Alert Banner during Transaction / Checkout */}
+              {selectedCustomer &&
+                projectedCreditStats &&
+                projectedCreditStats.creditLimitMad > 0 &&
+                (projectedCreditStats.status === 'approaching' ||
+                  projectedCreditStats.status === 'exceeded') && (
+                  <div
+                    className={`space-y-1 rounded-2xl border p-3.5 text-xs ${
+                      projectedCreditStats.status === 'exceeded'
+                        ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200'
+                        : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>
+                        {projectedCreditStats.status === 'exceeded'
+                          ? t.creditAlertBannerExceededTitle
+                          : t.creditAlertBannerApproachingTitle}
+                      </span>
+                    </div>
+                    <p className="tabular-nums leading-relaxed">
+                      {pendingCreditMad > 0
+                        ? `${t.creditAlertTransactionNotice} ${formatNumber(Math.min(999, projectedCreditStats.utilizationPct), lang)}% (${formatCurrency(projectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(projectedCreditStats.creditLimitMad, currency, lang)}).`
+                        : `${t.creditAlertAlreadyHighNotice} (${formatNumber(Math.min(999, projectedCreditStats.utilizationPct), lang)}% · ${formatCurrency(projectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(projectedCreditStats.creditLimitMad, currency, lang)}).`}
+                    </p>
+                    {!projectedCreditStats.hasCollateralCheck && (
+                      <p className="text-[11px] font-semibold opacity-90">
+                        {t.creditConditionNoCollateralWarn}
+                      </p>
+                    )}
+                  </div>
+                )}
 
               {/* Required Check / Bill of Exchange / Card Portfolio Capture */}
               {activeInstrumentTypes.map(({ type: instType, amountDisplay }) => {

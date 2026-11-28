@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BarChart3,
@@ -30,6 +31,7 @@ import {
 import type {
   Customer,
   CustomerCategory,
+  CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
   CustomerPayload,
   CustomerPurchasePayload,
@@ -74,6 +76,7 @@ import {
   createPosSaleApi,
   deleteAdjustmentApi,
   deleteCustomerApi,
+  deleteCustomerCreditTransactionApi,
   deleteCustomerGalleryImageApi,
   deleteCustomerPurchaseApi,
   deletePaymentInstrumentApi,
@@ -98,6 +101,7 @@ import {
   lookupProductByQrApi,
   markInvoicePrintedApi,
   saveCustomerApi,
+  saveCustomerCreditTransactionApi,
   saveCustomerGalleryImagesApi,
   saveCustomerPurchaseApi,
   saveProductApi,
@@ -109,6 +113,7 @@ import {
   setNextBlSequenceApi,
   updatePaymentInstrumentApi,
 } from './utils/api';
+import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from './utils/creditWallet';
 import { saveOrShareBlob } from './utils/download';
 import { isVideoMedia } from './utils/image';
 import { localizeProduct, localizeWarehouse } from './utils/productTranslation';
@@ -243,6 +248,7 @@ export default function App() {
   const [exporting, setExporting] = useState(false);
   const [, setRatesVersion] = useState(0);
   const [toastMessage, setToastMessage] = useState('');
+  const [toastTone, setToastTone] = useState<'success' | 'warning'>('success');
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Module Navigation & Customers / Suppliers / Warehouses / Adjustments / Reports state
@@ -260,7 +266,7 @@ export default function App() {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [detailCustomer, setDetailCustomer] = useState<Customer | null>(null);
   const [detailStartAddPurchase, setDetailStartAddPurchase] = useState(false);
-  const [detailInitialTab, setDetailInitialTab] = useState<'purchases' | 'gallery'>('purchases');
+  const [detailInitialTab, setDetailInitialTab] = useState<'purchases' | 'gallery' | 'credit'>('purchases');
   const [exportingCustomers, setExportingCustomers] = useState(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -304,15 +310,16 @@ export default function App() {
   });
   const [portfolioModalOpen, setPortfolioModalOpen] = useState(false);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, tone: 'success' | 'warning' = 'success') => {
     if (!message) return;
+    setToastTone(tone);
     setToastMessage(message);
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = setTimeout(() => {
       setToastMessage('');
-    }, 5500);
+    }, tone === 'warning' ? 7500 : 5500);
   }, []);
 
   const t = translations[lang];
@@ -731,7 +738,15 @@ export default function App() {
     if (detailCustomer?.id === saved.id) {
       setDetailCustomer(saved);
     }
-    showToast(t.customerSavedToast);
+    const creditStats = computeCustomerCreditStats(saved);
+    if (creditStats.status === 'approaching' || creditStats.status === 'exceeded') {
+      showToast(
+        formatCreditLimitAlertMessage(saved, creditStats, settings.currency, lang),
+        'warning'
+      );
+    } else {
+      showToast(t.customerSavedToast);
+    }
     await fetchCustomers(customerSearch, customerCategory);
   };
 
@@ -835,13 +850,52 @@ export default function App() {
       editingPurchaseId
     );
     setDetailCustomer(updatedCustomer);
-    showToast(t.purchaseSavedToast);
+    const creditStats = computeCustomerCreditStats(updatedCustomer);
+    if (
+      (payload.paymentMethod === 'credit' || (Number(payload.creditAmount) || 0) > 0) &&
+      (creditStats.status === 'approaching' || creditStats.status === 'exceeded')
+    ) {
+      showToast(
+        formatCreditLimitAlertMessage(updatedCustomer, creditStats, settings.currency, lang),
+        'warning'
+      );
+    } else {
+      showToast(t.purchaseSavedToast);
+    }
     await fetchCustomers(customerSearch, customerCategory);
   };
 
   const handleDeletePurchase = async (customerId: string, purchaseId: string) => {
     const updatedCustomer = await deleteCustomerPurchaseApi(customerId, purchaseId);
     setDetailCustomer(updatedCustomer);
+    await fetchCustomers(customerSearch, customerCategory);
+  };
+
+  const handleSaveCreditTransaction = async (
+    customerId: string,
+    payload: CustomerCreditTransactionPayload
+  ) => {
+    const updatedCustomer = await saveCustomerCreditTransactionApi(customerId, payload);
+    setDetailCustomer(updatedCustomer);
+    const creditStats = computeCustomerCreditStats(updatedCustomer);
+    if (
+      payload.txType === 'loan' &&
+      (creditStats.status === 'approaching' || creditStats.status === 'exceeded')
+    ) {
+      showToast(
+        formatCreditLimitAlertMessage(updatedCustomer, creditStats, settings.currency, lang),
+        'warning'
+      );
+    } else {
+      showToast(t.creditTxSavedToast);
+    }
+    await fetchCustomers(customerSearch, customerCategory);
+  };
+
+  const handleDeleteCreditTransaction = async (customerId: string, txId: string) => {
+    const updatedCustomer = await deleteCustomerCreditTransactionApi(customerId, txId);
+    setDetailCustomer(updatedCustomer);
+    showToast(t.creditTxDeletedToast);
     await fetchCustomers(customerSearch, customerCategory);
   };
 
@@ -965,6 +1019,33 @@ export default function App() {
     [showToast, t.qrScannerNotFound]
   );
 
+  const notifyCreditLimitOnSale = useCallback(
+    (payload: PosSalePayload, invoiceTotalMad: number) => {
+      if (!payload.customerId) return;
+      const creditUsedMad =
+        payload.paymentMethod === 'credit'
+          ? invoiceTotalMad
+          : payload.paymentMethod === 'mixed' && payload.paymentBreakdown
+          ? payload.paymentBreakdown
+              .filter((s) => s.method === 'credit')
+              .reduce((sum, s) => sum + Math.max(0, Number(s.amount) || 0), 0)
+          : 0;
+      if (creditUsedMad <= 0) return false;
+      const targetCust = customers.find((c) => c.id === payload.customerId);
+      if (!targetCust) return false;
+      const projected = computeCustomerCreditStats(targetCust, creditUsedMad);
+      if (projected.status === 'approaching' || projected.status === 'exceeded') {
+        showToast(
+          formatCreditLimitAlertMessage(targetCust, projected, settings.currency, lang),
+          'warning'
+        );
+        return true;
+      }
+      return false;
+    },
+    [customers, lang, settings.currency, showToast]
+  );
+
   const handleRecordPosSale = useCallback(
     async (payload: PosSalePayload): Promise<PosInvoice | null> => {
       const result = await createPosSaleApi(payload);
@@ -981,7 +1062,10 @@ export default function App() {
       if (matchedOpenProduct) {
         setDigitalFileData(result.digitalFile);
       }
-      showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
+      const warned = notifyCreditLimitOnSale(payload, result.invoice.totalPrice);
+      if (!warned) {
+        showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
+      }
       return result.invoice;
     },
     [
@@ -993,6 +1077,7 @@ export default function App() {
       customerSearch,
       customerCategory,
       digitalFileData?.product.id,
+      notifyCreditLimitOnSale,
       showToast,
       t.qrScannerSoldSuccess,
     ]
@@ -1017,7 +1102,10 @@ export default function App() {
       if (matchedOpenProduct) {
         setDigitalFileData(result.digitalFile);
       }
-      showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
+      const warned = notifyCreditLimitOnSale(payload, result.invoice.totalPrice);
+      if (!warned) {
+        showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
+      }
       return {
         invoice: result.invoice,
         digitalFile: result.digitalFile,
@@ -1032,6 +1120,7 @@ export default function App() {
       customerSearch,
       customerCategory,
       digitalFileData?.product.id,
+      notifyCreditLimitOnSale,
       showToast,
       t.qrScannerSoldSuccess,
     ]
@@ -2466,6 +2555,7 @@ export default function App() {
       <CustomerFormModal
         isOpen={customerFormOpen}
         lang={lang}
+        currency={settings.currency}
         editingCustomer={editingCustomer}
         onClose={() => {
           setCustomerFormOpen(false);
@@ -2495,6 +2585,9 @@ export default function App() {
         onCreateMultiSale={handleRecordPosSale}
         onPrintInvoice={handlePrintInvoice}
         onDeletePurchase={handleDeletePurchase}
+        onSaveCreditTransaction={handleSaveCreditTransaction}
+        onDeleteCreditTransaction={handleDeleteCreditTransaction}
+        onNotify={showToast}
         onSaveGalleryImages={handleSaveGalleryImages}
         onDeleteGalleryImage={handleDeleteGalleryImage}
         onOpenQrSellForCustomer={(cust) => {
@@ -2779,16 +2872,24 @@ export default function App() {
         onNotify={showToast}
       />
 
-      {/* Global Confirmation Toast */}
+      {/* Global Confirmation & Credit Alert Toast */}
       {toastMessage && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-[90] flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl border border-[#10B981]/40 bg-[#115E3B] px-4 py-3 text-xs font-semibold text-white shadow-xl sm:bottom-6 dark:border-[#34D399]/40 dark:bg-[#10B981] dark:text-[#052E1C]"
+          role={toastTone === 'warning' ? 'alert' : 'status'}
+          aria-live={toastTone === 'warning' ? 'assertive' : 'polite'}
+          className={`fixed bottom-20 left-1/2 z-[90] flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold shadow-xl sm:bottom-6 ${
+            toastTone === 'warning'
+              ? 'border-amber-400 bg-amber-600 text-white dark:border-amber-500/60 dark:bg-amber-600 dark:text-white'
+              : 'border-[#10B981]/40 bg-[#115E3B] text-white dark:border-[#34D399]/40 dark:bg-[#10B981] dark:text-[#052E1C]'
+          }`}
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {toastTone === 'warning' ? (
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            )}
             <span className="leading-snug">{toastMessage}</span>
           </div>
           <button
