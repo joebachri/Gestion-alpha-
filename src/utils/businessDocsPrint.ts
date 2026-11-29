@@ -128,7 +128,7 @@ function renderCustomHtmlShell(params: {
         }
         .totals-row:last-child { border-bottom: 0; background: #ECF7F1; font-weight: 800; font-size: 12px; color: #115E3B; }
         .signature-box {
-          margin-top: 18px; display: flex; justify-content: flex-end;
+          margin-top: 30mm; display: flex; justify-content: flex-end;
         }
         .signature-card {
           width: 230px; min-height: 76px; border: 1px dashed #6B8A79; border-radius: 8px;
@@ -175,7 +175,18 @@ export async function printPurchaseOrderDocument(
   const sName = storeTitle(settings, lang);
   const footerLines = buildCompanyFooterLines(settings, sName, lang);
   const title = `BON DE COMMANDE ${po.bcNumber}`;
-  const subtotalLines = (po.items || []).reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
+  const subtotalLines =
+    Math.round(
+      (po.items || []).reduce((s, it) => s + (Number(it.totalPrice) || 0), 0) * 100
+    ) / 100;
+  const taxExtra = Math.max(0, Number(po.taxExtra) || 0);
+  const shippingHandling = Math.max(0, Number(po.shippingHandling) || 0);
+  const otherAmount = Math.max(0, Number(po.otherAmount) || 0);
+  const tvaRate = Number.isFinite(Number(po.tvaRate)) ? Number(po.tvaRate) : 20;
+  const computedTotalTtc =
+    Math.round((subtotalLines + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+  const computedTva = Math.round(computedTotalTtc * (tvaRate / 100) * 100) / 100;
+  const computedTotalHt = Math.round((computedTotalTtc - computedTva) * 100) / 100;
 
   const rowsHtml = (po.items || [])
     .map(
@@ -195,8 +206,7 @@ export async function printPurchaseOrderDocument(
     <div class="header">
       <div>
         <div class="store">${escapeHtml(sName)}</div>
-        <h1 class="doc-title">BON DE COMMANDE (BC)</h1>
-        <div class="doc-sub">N° BC : ${escapeHtml(po.bcNumber)}</div>
+        <h1 class="doc-title">${escapeHtml(title)}</h1>
       </div>
       <div style="text-align:${isAr ? 'left' : 'right'};font-weight:700;color:#335947;">
         <div>Date : ${escapeHtml(po.orderDate)}</div>
@@ -224,12 +234,12 @@ export async function printPurchaseOrderDocument(
     <div class="totals-box">
       <div class="totals-inner">
         <div class="totals-row"><span>SOUS-TOTAL</span><span>${escapeHtml(formatCurrency(subtotalLines, currency, lang))}</span></div>
-        <div class="totals-row"><span>TAXE</span><span>${escapeHtml(formatCurrency(po.taxExtra || 0, currency, lang))}</span></div>
-        <div class="totals-row"><span>PORT &amp; MANUTENTION</span><span>${escapeHtml(formatCurrency(po.shippingHandling || 0, currency, lang))}</span></div>
-        <div class="totals-row"><span>AUTRE</span><span>${escapeHtml(formatCurrency(po.otherAmount || 0, currency, lang))}</span></div>
-        <div class="totals-row"><span>TOTAL H.T</span><span>${escapeHtml(formatCurrency(po.totalHt, currency, lang))}</span></div>
-        <div class="totals-row"><span>TVA 20%</span><span>${escapeHtml(formatCurrency(po.tvaAmount, currency, lang))}</span></div>
-        <div class="totals-row"><span>TOTAL T.T.C</span><span>${escapeHtml(formatCurrency(po.totalTtc, currency, lang))}</span></div>
+        ${taxExtra > 0 ? `<div class="totals-row"><span>TAXE</span><span>${escapeHtml(formatCurrency(taxExtra, currency, lang))}</span></div>` : ''}
+        ${shippingHandling > 0 ? `<div class="totals-row"><span>PORT &amp; MANUTENTION</span><span>${escapeHtml(formatCurrency(shippingHandling, currency, lang))}</span></div>` : ''}
+        ${otherAmount > 0 ? `<div class="totals-row"><span>AUTRE</span><span>${escapeHtml(formatCurrency(otherAmount, currency, lang))}</span></div>` : ''}
+        <div class="totals-row"><span>TOTAL H.T</span><span>${escapeHtml(formatCurrency(computedTotalHt, currency, lang))}</span></div>
+        <div class="totals-row"><span>TVA 20%</span><span>${escapeHtml(formatCurrency(computedTva, currency, lang))}</span></div>
+        <div class="totals-row"><span>TOTAL T.T.C</span><span>${escapeHtml(formatCurrency(computedTotalTtc, currency, lang))}</span></div>
       </div>
     </div>
     <div class="signature-box">
@@ -244,21 +254,16 @@ export async function printPurchaseOrderDocument(
 
   const spec: PrintableReportSpec = {
     title,
-    subtitle: po.orderDate,
+    subtitle: '',
     storeName: sName,
     generatedDate: po.orderDate,
     metaPairs: [
       { label: 'Nom du fournisseur', value: po.supplierName || '—' },
       { label: 'Devis numéro', value: po.devisNumber || '—' },
-      { label: 'N° BC', value: po.bcNumber },
       { label: 'Expédié à', value: po.shippedTo || '—' },
       { label: 'Règlement', value: paymentMethodLabel(po.paymentMethod, lang) },
     ],
-    kpis: [
-      { label: 'TOTAL H.T', value: formatCurrency(po.totalHt, currency, lang) },
-      { label: 'TVA 20%', value: formatCurrency(po.tvaAmount, currency, lang) },
-      { label: 'TOTAL T.T.C', value: formatCurrency(po.totalTtc, currency, lang) },
-    ],
+    kpis: [],
     tables: [
       {
         columns: [
@@ -281,14 +286,17 @@ export async function printPurchaseOrderDocument(
     ],
     paymentSummaryLines: [
       `SOUS-TOTAL = ${formatCurrency(subtotalLines, currency, lang)}`,
-      ...(po.taxExtra ? [`TAXE = ${formatCurrency(po.taxExtra, currency, lang)}`] : []),
-      ...(po.shippingHandling ? [`PORT & MANUTENTION = ${formatCurrency(po.shippingHandling, currency, lang)}`] : []),
-      ...(po.otherAmount ? [`AUTRE = ${formatCurrency(po.otherAmount, currency, lang)}`] : []),
-      `TOTAL H.T = ${formatCurrency(po.totalHt, currency, lang)}`,
-      `TVA 20% = ${formatCurrency(po.tvaAmount, currency, lang)}`,
-      `TOTAL T.T.C = ${formatCurrency(po.totalTtc, currency, lang)}`,
-      'Signature & Cachet : ________________________',
+      ...(taxExtra > 0 ? [`TAXE = ${formatCurrency(taxExtra, currency, lang)}`] : []),
+      ...(shippingHandling > 0
+        ? [`PORT & MANUTENTION = ${formatCurrency(shippingHandling, currency, lang)}`]
+        : []),
+      ...(otherAmount > 0 ? [`AUTRE = ${formatCurrency(otherAmount, currency, lang)}`] : []),
+      `TOTAL H.T = ${formatCurrency(computedTotalHt, currency, lang)}`,
+      `TVA 20% = ${formatCurrency(computedTva, currency, lang)}`,
+      `TOTAL T.T.C = ${formatCurrency(computedTotalTtc, currency, lang)}`,
     ],
+    signatureLine: 'Signature & Cachet : ________________________',
+    signatureOffsetMm: 32,
     companyFooterLines: footerLines,
     footerNote: `BON DE COMMANDE ${po.bcNumber}`,
   };

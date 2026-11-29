@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   EntrySlip,
+  EntrySlipPayload,
   Language,
   PosSaleInstrumentInput,
   Product,
@@ -43,7 +44,9 @@ interface PurchasesModalProps {
   onClose: () => void;
   onCreatePurchaseOrder: (payload: PurchaseOrderPayload) => Promise<PurchaseOrder>;
   onDeletePurchaseOrder: (id: string) => Promise<void>;
+  onCreateEntrySlip: (payload: EntrySlipPayload) => Promise<EntrySlip>;
   onDeleteEntrySlip: (id: string) => Promise<void>;
+  onOpenNewArticle?: () => void;
   onNotify?: (msg: string, tone?: 'success' | 'warning') => void;
 }
 
@@ -70,7 +73,9 @@ export function PurchasesModal({
   onClose,
   onCreatePurchaseOrder,
   onDeletePurchaseOrder,
+  onCreateEntrySlip,
   onDeleteEntrySlip,
+  onOpenNewArticle,
   onNotify,
 }: PurchasesModalProps) {
   const t = translations[lang];
@@ -79,6 +84,7 @@ export function PurchasesModal({
 
   const [tab, setTab] = useState<'bc' | 'be'>('bc');
   const [creating, setCreating] = useState(false);
+  const [creatingBe, setCreatingBe] = useState(false);
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -113,6 +119,22 @@ export function PurchasesModal({
     },
   ]);
 
+  // BE Form State
+  const [beDate, setBeDate] = useState(today);
+  const [beSelectedBcId, setBeSelectedBcId] = useState('');
+  const [beBcNumber, setBeBcNumber] = useState('');
+  const [beDevisNumber, setBeDevisNumber] = useState('');
+  const [beSupplierId, setBeSupplierId] = useState('');
+  const [beSupplierName, setBeSupplierName] = useState('');
+  const [beWarehouseId, setBeWarehouseId] = useState('');
+  const [beProductId, setBeProductId] = useState('');
+  const [beProductCode, setBeProductCode] = useState('');
+  const [beProductName, setBeProductName] = useState('');
+  const [beQuantity, setBeQuantity] = useState('1');
+  const [beUnitCost, setBeUnitCost] = useState('0');
+  const [beIncrementStock, setBeIncrementStock] = useState(true);
+  const [beNotes, setBeNotes] = useState('');
+
   const nextBcNumber = useMemo(
     () =>
       generateMonthlyDocNumber(
@@ -121,6 +143,16 @@ export function PurchasesModal({
         orderDate
       ),
     [purchaseOrders, orderDate]
+  );
+
+  const nextBeNumber = useMemo(
+    () =>
+      generateMonthlyDocNumber(
+        'BE',
+        entrySlips.map((e) => e.beNumber),
+        beDate
+      ),
+    [entrySlips, beDate]
   );
 
   const filteredPos = useMemo(() => {
@@ -159,14 +191,14 @@ export function PurchasesModal({
   const taxDisplay = Math.max(0, Number(taxExtra) || 0);
   const shipDisplay = Math.max(0, Number(shippingHandling) || 0);
   const otherDisplay = Math.max(0, Number(otherAmount) || 0);
-  const totalHtDisplay = subtotalLinesDisplay + taxDisplay + shipDisplay + otherDisplay;
-  const tva20Display = Math.round(totalHtDisplay * 0.2 * 100) / 100;
-  const totalTtcDisplay = Math.round((totalHtDisplay + tva20Display) * 100) / 100;
+  const totalTtcDisplay = Math.round((subtotalLinesDisplay + taxDisplay + shipDisplay + otherDisplay) * 100) / 100;
+  const tva20Display = Math.round(totalTtcDisplay * 0.2 * 100) / 100;
+  const totalHtDisplay = Math.round((totalTtcDisplay - tva20Display) * 100) / 100;
 
   if (!isOpen) return null;
 
   const inputClass =
-    'min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 py-2 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:border-[#10B981]';
+    'min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 py-2 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]';
 
   const resetForm = () => {
     setOrderDate(today);
@@ -195,6 +227,70 @@ export function PurchasesModal({
       },
     ]);
     setErrorMsg('');
+  };
+
+  const resetBeForm = () => {
+    setBeDate(today);
+    setBeSelectedBcId('');
+    setBeBcNumber('');
+    setBeDevisNumber('');
+    setBeSupplierId('');
+    setBeSupplierName('');
+    setBeWarehouseId(warehouses.find((w) => w.isDefault)?.id || warehouses[0]?.id || '');
+    setBeProductId('');
+    setBeProductCode('');
+    setBeProductName('');
+    setBeQuantity('1');
+    setBeUnitCost('0');
+    setBeIncrementStock(true);
+    setBeNotes('');
+    setErrorMsg('');
+  };
+
+  const handleSaveBe = async (andPrint: boolean) => {
+    const cleanProductName = beProductName.trim();
+    if (!cleanProductName) {
+      setErrorMsg(isAr ? 'أدخل اسم المنتج أو اختره من القائمة.' : 'Saisissez ou sélectionnez un produit.');
+      return;
+    }
+    const qty = Math.floor(Number(beQuantity) || 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setErrorMsg(isAr ? 'أدخل كمية صالحة أكبر من صفر.' : 'Saisissez une quantité valide (> 0).');
+      return;
+    }
+
+    const selectedWh = warehouses.find((w) => w.id === beWarehouseId);
+    const unitCostMad = convertToMad(Math.max(0, Number(beUnitCost) || 0), currency);
+
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const created = await onCreateEntrySlip({
+        entryDate: beDate,
+        supplierId: beSupplierId || undefined,
+        supplierName: beSupplierName.trim() || undefined,
+        devisNumber: beDevisNumber.trim() || undefined,
+        bcNumber: beBcNumber.trim() || undefined,
+        warehouseId: beWarehouseId || undefined,
+        warehouseName: selectedWh?.name || undefined,
+        productId: beProductId || undefined,
+        productCode: beProductCode.trim() || undefined,
+        productName: cleanProductName,
+        quantity: qty,
+        unitCost: unitCostMad,
+        notes: beNotes.trim() || undefined,
+        incrementStock: Boolean(beProductId && beIncrementStock),
+      });
+      if (andPrint) {
+        await printEntrySlipDocument(created, shopSettings, currency, lang);
+      }
+      resetBeForm();
+      setCreatingBe(false);
+    } catch {
+      setErrorMsg(t.errorSave);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveBc = async (andPrint: boolean) => {
@@ -322,6 +418,8 @@ export function PurchasesModal({
                 onClick={() => {
                   setTab('bc');
                   setCreating(false);
+                  setCreatingBe(false);
+                  setErrorMsg('');
                 }}
                 className={`min-h-[44px] rounded-xl px-4 text-xs font-bold transition-colors ${
                   tab === 'bc'
@@ -336,6 +434,8 @@ export function PurchasesModal({
                 onClick={() => {
                   setTab('be');
                   setCreating(false);
+                  setCreatingBe(false);
+                  setErrorMsg('');
                 }}
                 className={`min-h-[44px] rounded-xl px-4 text-xs font-bold transition-colors ${
                   tab === 'be'
@@ -359,6 +459,32 @@ export function PurchasesModal({
                 <Plus className="h-4 w-4" />
                 <span>{t.bcNewButton}</span>
               </button>
+            )}
+
+            {tab === 'be' && !creatingBe && (
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenNewArticle && (
+                  <button
+                    type="button"
+                    onClick={onOpenNewArticle}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3.5 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#34D399]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{t.beOpenNewArticleBtn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetBeForm();
+                    setCreatingBe(true);
+                  }}
+                  className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{t.beNewButton}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -797,6 +923,314 @@ export function PurchasesModal({
                 </button>
               </div>
             </div>
+          ) : tab === 'be' && creatingBe ? (
+            <div className="space-y-4 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8]/60 p-4 dark:border-[#1E3A2D] dark:bg-[#091611]/60">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                  {t.beNewButton} · <span className="tabular-nums text-[#115E3B] dark:text-[#34D399]">{nextBeNumber}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setCreatingBe(false)}
+                  className="min-h-[36px] rounded-lg px-3 text-xs font-semibold text-[#335947] hover:bg-white dark:text-[#9EC0AE] dark:hover:bg-[#0F2119]"
+                >
+                  {t.cancel}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.beEntryDateLabel}
+                  </label>
+                  <input
+                    type="date"
+                    value={beDate}
+                    onChange={(e) => setBeDate(e.target.value)}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.beDevisNumLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={beDevisNumber}
+                    onChange={(e) => setBeDevisNumber(e.target.value)}
+                    placeholder="D-..."
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.beNumberLabel}
+                  </label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={nextBeNumber}
+                    className={`${inputClass} tabular-nums font-bold`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {isAr ? 'ربط بأمر شراء (BC)' : 'Associer un BC existant'}
+                  </label>
+                  <select
+                    value={beSelectedBcId}
+                    onChange={(e) => {
+                      const nextPoId = e.target.value;
+                      setBeSelectedBcId(nextPoId);
+                      const po = purchaseOrders.find((p) => p.id === nextPoId);
+                      if (po) {
+                        setBeBcNumber(po.bcNumber);
+                        if (po.devisNumber) setBeDevisNumber(po.devisNumber);
+                        if (po.supplierId) setBeSupplierId(po.supplierId);
+                        if (po.supplierName) setBeSupplierName(po.supplierName);
+                        const matchedWh = warehouses.find(
+                          (w) => w.name.toLowerCase() === (po.shippedTo || '').trim().toLowerCase()
+                        );
+                        if (matchedWh) setBeWarehouseId(matchedWh.id);
+                        const firstItem = po.items[0];
+                        if (firstItem) {
+                          setBeProductId(firstItem.productId || '');
+                          setBeProductCode(firstItem.productCode || firstItem.supplierCode || '');
+                          setBeProductName(firstItem.productName || '');
+                          setBeQuantity(String(firstItem.quantity || 1));
+                          setBeUnitCost(String(convertFromMad(firstItem.unitPrice || 0, currency)));
+                        }
+                      }
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">{isAr ? '— اختياري —' : '— Saisie manuelle —'}</option>
+                    {purchaseOrders.map((po) => (
+                      <option key={po.id} value={po.id}>
+                        {po.bcNumber} · {po.supplierName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.beBcNumLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={beBcNumber}
+                    onChange={(e) => setBeBcNumber(e.target.value)}
+                    placeholder="BC26110001"
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.supplierSelectLabel}
+                  </label>
+                  <select
+                    value={beSupplierId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setBeSupplierId(nextId);
+                      const sup = suppliers.find((s) => s.id === nextId);
+                      if (sup) setBeSupplierName(sup.name);
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">{t.supplierNoSupplierOption}</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} — {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.bcSupplierNameLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={beSupplierName}
+                    onChange={(e) => {
+                      setBeSupplierName(e.target.value);
+                      if (beSupplierId) setBeSupplierId('');
+                    }}
+                    placeholder={t.supplierPlaceholder}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.warehousesTitle}
+                  </label>
+                  <select
+                    value={beWarehouseId}
+                    onChange={(e) => setBeWarehouseId(e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">{isAr ? '— بدون مستودع —' : '— Aucun —'}</option>
+                    {warehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#DCE7E0] bg-white p-3.5 sm:grid-cols-12 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                <div className="sm:col-span-4">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.adjustmentProductLabel}
+                  </label>
+                  <select
+                    value={beProductId}
+                    onChange={(e) => {
+                      const pId = e.target.value;
+                      setBeProductId(pId);
+                      const prod = products.find((p) => p.id === pId);
+                      if (prod) {
+                        setBeProductCode(prod.code);
+                        setBeProductName(prod.name);
+                        setBeUnitCost(String(convertFromMad(prod.referencePrice || 0, currency)));
+                        if (!beWarehouseId && prod.warehouseId) {
+                          setBeWarehouseId(prod.warehouseId);
+                        }
+                      } else {
+                        setBeProductCode('');
+                      }
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">{isAr ? '— منتج مخصص / إدخال حر —' : '— Saisie libre —'}</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.code} · {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {isAr ? 'الرمز' : 'Code'}
+                  </label>
+                  <input
+                    type="text"
+                    value={beProductCode}
+                    onChange={(e) => setBeProductCode(e.target.value)}
+                    placeholder="L0001"
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {isAr ? 'اسم المنتج *' : 'Désignation *'}
+                  </label>
+                  <input
+                    type="text"
+                    value={beProductName}
+                    onChange={(e) => setBeProductName(e.target.value)}
+                    placeholder={isAr ? 'اسم المنتج...' : 'Nom de l’article...'}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {isAr ? 'الكمية *' : 'Qté *'}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={beQuantity}
+                    onChange={(e) => setBeQuantity(e.target.value)}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {isAr ? `السعر (${currency})` : `Coût (${currency})`}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={beUnitCost}
+                    onChange={(e) => setBeUnitCost(e.target.value)}
+                    className={`${inputClass} tabular-nums`}
+                  />
+                </div>
+              </div>
+
+              {beProductId && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-[#115E3B]/25 bg-[#ECF7F1]/60 px-3.5 py-2.5 text-xs font-semibold text-[#0B1F16] dark:border-[#10B981]/30 dark:bg-[#132B20]/60 dark:text-[#F2F9F5]">
+                  <input
+                    type="checkbox"
+                    checked={beIncrementStock}
+                    onChange={(e) => setBeIncrementStock(e.target.checked)}
+                    className="h-4 w-4 accent-[#115E3B] dark:accent-[#10B981]"
+                  />
+                  <span>{t.beAddToStockLabel}</span>
+                </label>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.warehouseNotesLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={beNotes}
+                    onChange={(e) => setBeNotes(e.target.value)}
+                    placeholder={isAr ? 'ملاحظات اختيارية...' : 'Remarques éventuelles...'}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-xl border border-[#115E3B]/30 bg-white px-3.5 py-2.5 text-xs tabular-nums dark:border-[#10B981]/30 dark:bg-[#0F2119]">
+                  <span className="font-semibold text-[#335947] dark:text-[#9EC0AE]">Total</span>
+                  <span className="text-sm font-extrabold text-[#115E3B] dark:text-[#34D399]">
+                    {formatCurrency(
+                      convertToMad(
+                        Math.max(0, Number(beQuantity) || 0) * Math.max(0, Number(beUnitCost) || 0),
+                        currency
+                      ),
+                      currency,
+                      lang
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveBe(false)}
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl border border-[#115E3B] px-4 text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#10B981] dark:text-[#34D399]"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{saving ? t.saving : t.save}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveBe(true)}
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>{t.beSaveAndPrint}</span>
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               <div className="relative">
@@ -817,7 +1251,20 @@ export function PurchasesModal({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {filteredPos.map((po) => (
+                    {filteredPos.map((po) => {
+                      const lineSum = (po.items || []).reduce(
+                        (s, it) => s + (Number(it.totalPrice) || 0),
+                        0
+                      );
+                      const displayTtc =
+                        Math.round(
+                          (lineSum +
+                            (po.taxExtra || 0) +
+                            (po.shippingHandling || 0) +
+                            (po.otherAmount || 0)) *
+                            100
+                        ) / 100;
+                      return (
                       <div
                         key={po.id}
                         className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]"
@@ -829,7 +1276,7 @@ export function PurchasesModal({
                           <div className="text-xs text-[#335947] dark:text-[#9EC0AE] tabular-nums">
                             {po.orderDate} · {po.items.length} art. · TTC:{' '}
                             <strong className="text-[#115E3B] dark:text-[#34D399]">
-                              {formatCurrency(po.totalTtc, currency, lang)}
+                              {formatCurrency(displayTtc, currency, lang)}
                             </strong>
                           </div>
                         </div>
@@ -852,7 +1299,8 @@ export function PurchasesModal({
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )
               ) : filteredBes.length === 0 ? (

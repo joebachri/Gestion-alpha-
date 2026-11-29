@@ -785,6 +785,7 @@ export interface EntrySlipPayload {
   quantity: number;
   unitCost?: number;
   notes?: string;
+  incrementStock?: boolean;
 }
 
 export interface ExitSlipLineItem {

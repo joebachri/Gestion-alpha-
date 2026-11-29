@@ -3195,13 +3195,14 @@ export async function localCreatePurchaseOrder(
       totalPrice: Math.round(qty * unitPrice * 100) / 100,
     };
   });
-  const totalHt = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+  const subtotalLines = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
   const tvaRate = Number.isFinite(Number(payload.tvaRate)) ? Number(payload.tvaRate) : 20;
-  const tvaAmount = Math.round(totalHt * (tvaRate / 100) * 100) / 100;
   const taxExtra = Math.max(0, Math.round((Number(payload.taxExtra) || 0) * 100) / 100);
   const shippingHandling = Math.max(0, Math.round((Number(payload.shippingHandling) || 0) * 100) / 100);
   const otherAmount = Math.max(0, Math.round((Number(payload.otherAmount) || 0) * 100) / 100);
-  const totalTtc = Math.round((totalHt + tvaAmount + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+  const totalTtc = Math.round((subtotalLines + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+  const tvaAmount = Math.round(totalTtc * (tvaRate / 100) * 100) / 100;
+  const totalHt = Math.round((totalTtc - tvaAmount) * 100) / 100;
 
   let bcNumber = (payload.bcNumber || '').trim().toUpperCase();
   if (!bcNumber || existing.some((o) => o.bcNumber === bcNumber)) {
@@ -3292,6 +3293,25 @@ export async function localCreateEntrySlip(
   }
   const quantity = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitCost = Math.max(0, Math.round((Number(payload.unitCost) || 0) * 100) / 100);
+  const productId = (payload.productId || '').trim();
+  let productCode = (payload.productCode || '').trim();
+  let productName = (payload.productName || '').trim();
+  if (productId) {
+    const allProds = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+    const matched = allProds.find((p) => p.id === productId);
+    if (matched) {
+      if (!productCode) productCode = matched.code;
+      if (!productName) productName = matched.name;
+      if (payload.incrementStock) {
+        const nextQty = Math.max(0, matched.quantity + quantity);
+        await putInStore(db, STORE_PRODUCTS, {
+          ...matched,
+          quantity: nextQty,
+          updatedAt: now,
+        });
+      }
+    }
+  }
   const entrySlip: EntrySlip = {
     id: crypto.randomUUID ? crypto.randomUUID() : `be-${Date.now()}`,
     beNumber,
@@ -3302,9 +3322,9 @@ export async function localCreateEntrySlip(
     bcNumber: (payload.bcNumber || '').trim(),
     warehouseId: (payload.warehouseId || '').trim(),
     warehouseName: (payload.warehouseName || '').trim(),
-    productId: (payload.productId || '').trim(),
-    productCode: (payload.productCode || '').trim(),
-    productName: (payload.productName || '').trim(),
+    productId,
+    productCode,
+    productName,
     quantity,
     unitCost,
     totalCost: Math.round(quantity * unitCost * 100) / 100,

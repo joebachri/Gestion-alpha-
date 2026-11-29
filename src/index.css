@@ -45,6 +45,13 @@
     caret-color: #34D399;
   }
 
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+  html.dark textarea:focus,
+  html.dark select:focus {
+    background-color: #0D1E16;
+    color: #F2F9F5;
+  }
+
   html.dark input::placeholder,
   html.dark textarea::placeholder {
     color: #8FB39E;

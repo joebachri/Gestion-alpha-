@@ -42,6 +42,7 @@ import type {
   CustomerPurchasePayload,
   CustomerSummary,
   EntrySlip,
+  EntrySlipPayload,
   ExcelImportMode,
   ExitSlip,
   ExitSlipPayload,
@@ -90,6 +91,7 @@ import {
   createAdjustmentApi,
   createCashVoucherApi,
   createCreditSlipApi,
+  createEntrySlipApi,
   createExitSlipApi,
   createPaymentInstrumentApi,
   createPosSaleApi,
@@ -964,6 +966,19 @@ export default function App() {
       await Promise.all([fetchPurchaseOrders(), fetchPortfolio()]);
     },
     [fetchPurchaseOrders, fetchPortfolio]
+  );
+
+  const handleCreateEntrySlip = useCallback(
+    async (payload: EntrySlipPayload): Promise<EntrySlip> => {
+      const res = await createEntrySlipApi(payload);
+      await Promise.all([
+        fetchEntrySlips(),
+        ...(payload.incrementStock ? [fetchProducts(searchQuery)] : []),
+      ]);
+      showToast(`${t.beSavedToast} ${res.entrySlip.beNumber}`);
+      return res.entrySlip;
+    },
+    [fetchEntrySlips, fetchProducts, searchQuery, showToast, t.beSavedToast]
   );
 
   const handleDeleteEntrySlip = useCallback(
@@ -3409,7 +3424,13 @@ export default function App() {
         onClose={() => setPurchasesModalOpen(false)}
         onCreatePurchaseOrder={handleCreatePurchaseOrder}
         onDeletePurchaseOrder={handleDeletePurchaseOrder}
+        onCreateEntrySlip={handleCreateEntrySlip}
         onDeleteEntrySlip={handleDeleteEntrySlip}
+        onOpenNewArticle={() => {
+          setPurchasesModalOpen(false);
+          setEditingProduct(null);
+          setFormOpen(true);
+        }}
         onNotify={showToast}
       />
 

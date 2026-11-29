@@ -40,6 +40,8 @@ export interface PrintableReportSpec {
   tables: PrintableTable[];
   paymentSummaryLine?: string;
   paymentSummaryLines?: string[];
+  signatureLine?: string;
+  signatureOffsetMm?: number;
   companyFooterLines?: string[];
   footerNote?: string;
 }
@@ -1372,6 +1374,11 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
           .map((line) => `<div>${escapeHtml(line)}</div>`)
           .join('')}</div></div>`;
       })()}
+      ${
+        spec.signatureLine
+          ? `<div style="display:flex;justify-content:flex-end;margin-top:${Math.max(10, spec.signatureOffsetMm ?? 30)}mm;margin-bottom:8mm;"><div style="font-weight:700;font-size:11px;color:#0B1F16;text-align:${alignEnd};">${escapeHtml(spec.signatureLine)}</div></div>`
+          : ''
+      }
       <div class="footer">
         <span>${escapeHtml(spec.footerNote || spec.storeName)}</span>
         ${spec.generatedDate ? `<span>${escapeHtml(spec.generatedDate)}</span>` : '<span></span>'}
@@ -1732,6 +1739,17 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
       );
     });
     y += 14 + pdfPayLines.length * 25;
+  }
+
+  if (spec.signatureLine) {
+    const offsetPx = Math.round(Math.max(10, spec.signatureOffsetMm ?? 30) * 5.9);
+    ensureSpace(offsetPx + 36);
+    y += offsetPx;
+    ctx.fillStyle = '#0B1F16';
+    ctx.font = 'bold 17px system-ui, sans-serif';
+    ctx.textAlign = isAr ? 'left' : 'right';
+    ctx.fillText(spec.signatureLine, isAr ? marginX + 8 : pageW - marginX - 8, y);
+    y += 30;
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });

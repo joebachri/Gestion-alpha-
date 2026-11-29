@@ -7957,13 +7957,14 @@ async function startServer() {
       }
     }
 
-    const totalHt = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+    const subtotalLines = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
     const tvaRate = toNumber(body?.tvaRate, 20);
-    const tvaAmount = Math.round(totalHt * (tvaRate / 100) * 100) / 100;
     const taxExtra = Math.max(0, Math.round(toNumber(body?.taxExtra, 0) * 100) / 100);
     const shippingHandling = Math.max(0, Math.round(toNumber(body?.shippingHandling, 0) * 100) / 100);
     const otherAmount = Math.max(0, Math.round(toNumber(body?.otherAmount, 0) * 100) / 100);
-    const totalTtc = Math.round((totalHt + tvaAmount + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+    const totalTtc = Math.round((subtotalLines + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+    const tvaAmount = Math.round(totalTtc * (tvaRate / 100) * 100) / 100;
+    const totalHt = Math.round((totalTtc - tvaAmount) * 100) / 100;
     const paymentMethod = typeof body?.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'cash';
 
     let bcNumber =
@@ -8076,6 +8077,7 @@ async function startServer() {
       quantity?: number;
       unitCost?: number;
       notes?: string;
+      incrementStock?: boolean;
     };
 
     const now = new Date().toISOString();
@@ -8092,32 +8094,77 @@ async function startServer() {
     const quantity = Math.max(1, toInt(body?.quantity, 1));
     const unitCost = Math.max(0, Math.round(toNumber(body?.unitCost, 0) * 100) / 100);
     const totalCost = Math.round(quantity * unitCost * 100) / 100;
+    const productId = typeof body?.productId === 'string' ? body.productId.trim() : '';
+    let productCode = typeof body?.productCode === 'string' ? body.productCode.trim() : '';
+    let productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
+    const warehouseId = typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : '';
+    const warehouseName = typeof body?.warehouseName === 'string' ? body.warehouseName.trim() : '';
     const id = crypto.randomUUID();
-    db.prepare(
-      `INSERT INTO entry_slips (
-        id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
-        warehouse_id, warehouse_name, product_id, product_code, product_name,
-        quantity, unit_cost, total_cost, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      beNumber,
-      entryDate,
-      typeof body?.supplierId === 'string' ? body.supplierId.trim() : '',
-      typeof body?.supplierName === 'string' ? body.supplierName.trim() : '',
-      typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
-      typeof body?.bcNumber === 'string' ? body.bcNumber.trim() : '',
-      typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : '',
-      typeof body?.warehouseName === 'string' ? body.warehouseName.trim() : '',
-      typeof body?.productId === 'string' ? body.productId.trim() : '',
-      typeof body?.productCode === 'string' ? body.productCode.trim() : '',
-      typeof body?.productName === 'string' ? body.productName.trim() : '',
-      quantity,
-      unitCost,
-      totalCost,
-      typeof body?.notes === 'string' ? body.notes.trim() : '',
-      now
-    );
+
+    const tx = db.transaction(() => {
+      if (productId) {
+        const prod = db
+          .prepare('SELECT id, code, name, quantity, warehouse_id, warehouse_name FROM products WHERE id = ?')
+          .get(productId) as
+          | {
+              id: string;
+              code: string;
+              name: string;
+              quantity: number;
+              warehouse_id: string;
+              warehouse_name: string;
+            }
+          | undefined;
+        if (prod) {
+          if (!productCode) productCode = prod.code;
+          if (!productName) productName = prod.name;
+          if (body?.incrementStock) {
+            const nextQty = Math.max(0, (Number(prod.quantity) || 0) + quantity);
+            db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(
+              nextQty,
+              now,
+              prod.id
+            );
+            logProductHistory(
+              prod.id,
+              'restocked',
+              `Entrée ${beNumber} (+${quantity})`,
+              [warehouseName || prod.warehouse_name, body?.supplierName].filter(Boolean).join(' · '),
+              quantity,
+              nextQty,
+              now
+            );
+          }
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO entry_slips (
+          id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
+          warehouse_id, warehouse_name, product_id, product_code, product_name,
+          quantity, unit_cost, total_cost, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        beNumber,
+        entryDate,
+        typeof body?.supplierId === 'string' ? body.supplierId.trim() : '',
+        typeof body?.supplierName === 'string' ? body.supplierName.trim() : '',
+        typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
+        typeof body?.bcNumber === 'string' ? body.bcNumber.trim() : '',
+        warehouseId,
+        warehouseName,
+        productId,
+        productCode,
+        productName,
+        quantity,
+        unitCost,
+        totalCost,
+        typeof body?.notes === 'string' ? body.notes.trim() : '',
+        now
+      );
+    });
+    tx();
 
     const created = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(id) as EntrySlipRow;
     res.status(201).json({ entrySlip: mapEntrySlipRow(created) });

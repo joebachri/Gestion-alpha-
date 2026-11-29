@@ -509,7 +509,7 @@ export function CustomerFormModal({
                         value={collateralCheckNumber}
                         onChange={(e) => setCollateralCheckNumber(e.target.value)}
                         placeholder={t.creditCollateralCheckNumberPlaceholder}
-                        className="font-mono-code min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E]"
+                        className="font-mono-code min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
                       />
                     </div>
                     <div>
@@ -521,7 +521,7 @@ export function CustomerFormModal({
                         value={collateralBankName}
                         onChange={(e) => setCollateralBankName(e.target.value)}
                         placeholder={t.creditCollateralBankPlaceholder}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E]"
+                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
                       />
                     </div>
                     <div>
@@ -533,7 +533,7 @@ export function CustomerFormModal({
                         value={collateralHolderName}
                         onChange={(e) => setCollateralHolderName(e.target.value)}
                         placeholder={name.trim() || t.creditCollateralHolderPlaceholder}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E]"
+                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
                       />
                     </div>
                     <div>
@@ -547,7 +547,7 @@ export function CustomerFormModal({
                         value={collateralAmountDisplay}
                         onChange={(e) => setCollateralAmountDisplay(e.target.value)}
                         placeholder="0.00"
-                        className="tabular-nums min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E]"
+                        className="tabular-nums min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
                       />
                     </div>
                     <div>
@@ -558,7 +558,7 @@ export function CustomerFormModal({
                         type="date"
                         value={collateralIssueDate}
                         onChange={(e) => setCollateralIssueDate(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16]"
                       />
                     </div>
                     <div>
@@ -569,7 +569,7 @@ export function CustomerFormModal({
                         type="date"
                         value={collateralDueDate}
                         onChange={(e) => setCollateralDueDate(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16]"
                       />
                     </div>
                   </div>
@@ -583,7 +583,7 @@ export function CustomerFormModal({
                       value={collateralNotes}
                       onChange={(e) => setCollateralNotes(e.target.value)}
                       placeholder={t.creditCollateralNotesPlaceholder}
-                      className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E]"
+                      className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
                     />
                   </div>
                 </div>
