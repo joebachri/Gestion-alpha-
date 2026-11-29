@@ -315,21 +315,17 @@ export async function printEntrySlipDocument(
   const sName = storeTitle(settings, lang);
   const spec: PrintableReportSpec = {
     title: `BON D'ENTRÉE ${be.beNumber}`,
-    subtitle: be.entryDate,
+    subtitle: '',
     storeName: sName,
     generatedDate: be.entryDate,
     metaPairs: [
-      { label: 'Date', value: be.entryDate },
       { label: 'Nom du fournisseur', value: be.supplierName || '—' },
       { label: 'Devis numéro', value: be.devisNumber || '—' },
       { label: 'N° de bon de commande', value: be.bcNumber || '—' },
       { label: "N° de bon d'ENTRÉE", value: be.beNumber },
       { label: 'Entrepôts', value: be.warehouseName || '—' },
     ],
-    kpis: [
-      { label: 'Quantité', value: formatNumber(be.quantity, lang) },
-      { label: 'Coût unitaire', value: formatCurrency(be.unitCost, currency, lang) },
-    ],
+    kpis: [],
     tables: [
       {
         columns: [
