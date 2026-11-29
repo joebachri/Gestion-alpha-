@@ -86,6 +86,7 @@ import {
   deleteSupplierGalleryImageApi,
   deleteSupplierPurchaseApi,
   deleteWarehouseApi,
+  exportFullBackupZipApi,
   fetchAdjustmentsApi,
   fetchCustomersApi,
   fetchExchangeRatesApi,
@@ -100,6 +101,7 @@ import {
   importProductsExcelApi,
   lookupProductByQrApi,
   markInvoicePrintedApi,
+  restoreFullBackupZipApi,
   saveCustomerApi,
   saveCustomerCreditTransactionApi,
   saveCustomerGalleryImagesApi,
@@ -114,7 +116,8 @@ import {
   updatePaymentInstrumentApi,
 } from './utils/api';
 import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from './utils/creditWallet';
-import { saveOrShareBlob } from './utils/download';
+import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
+import { normalizeBackupTime } from './utils/backup';
 import { isVideoMedia } from './utils/image';
 import { localizeProduct, localizeWarehouse } from './utils/productTranslation';
 import { extractQrParamFromLocation, extractSnapshotExtrasFromQrInput } from './utils/qr';
@@ -185,7 +188,11 @@ export default function App() {
     savedPrinters: [],
     activePrinterId: '',
     publicAppUrl: '',
+    autoBackupEnabled: true,
+    autoBackupTime: '23:00',
+    lastAutoBackupAt: '',
   });
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [metaStatus, setMetaStatus] = useState<MetaAuthStatus>({
     configured: false,
     callbackUrl: `${typeof window !== 'undefined' ? window.location.origin : ''}/auth/meta/callback`,
@@ -246,6 +253,9 @@ export default function App() {
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportingBackupZip, setExportingBackupZip] = useState(false);
+  const [restoringBackupZip, setRestoringBackupZip] = useState(false);
+  const autoBackupInFlightRef = useRef(false);
   const [, setRatesVersion] = useState(0);
   const [toastMessage, setToastMessage] = useState('');
   const [toastTone, setToastTone] = useState<'success' | 'warning'>('success');
@@ -345,6 +355,8 @@ export default function App() {
       setSettings(data);
     } catch {
       // keep defaults
+    } finally {
+      setSettingsLoaded(true);
     }
   }, []);
 
@@ -1174,6 +1186,165 @@ export default function App() {
     const updated = await saveSettingsApi(nextSettings);
     setSettings(updated);
   };
+
+  const handleDownloadBackupZip = useCallback(
+    async (isAuto = false) => {
+      if (isAuto) {
+        if (autoBackupInFlightRef.current) return;
+        autoBackupInFlightRef.current = true;
+      } else if (exportingBackupZip) {
+        return;
+      } else {
+        setExportingBackupZip(true);
+      }
+
+      try {
+        const { blob, filename, settings: localUpdatedSettings } = await exportFullBackupZipApi({
+          lang,
+          theme: isDark ? 'dark' : 'light',
+          isAuto,
+        });
+        await downloadZipToDownloads(blob, filename, {
+          shareTitle: t.downloadFileButton,
+          silentAuto: isAuto,
+        });
+
+        if (isAuto) {
+          const nowIso = new Date().toISOString();
+          const nowDate = new Date();
+          const todayKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+          localStorage.setItem('babsaida_last_auto_backup_date', todayKey);
+          localStorage.setItem('babsaida_last_auto_backup_at', nowIso);
+          if (localUpdatedSettings) {
+            setSettings(localUpdatedSettings);
+          } else {
+            setSettings((prev) => ({ ...prev, lastAutoBackupAt: nowIso }));
+          }
+          showToast(t.backupAutoDownloadedToast);
+        } else {
+          showToast(t.backupDownloadedToast);
+        }
+      } finally {
+        if (isAuto) {
+          autoBackupInFlightRef.current = false;
+        } else {
+          setExportingBackupZip(false);
+        }
+      }
+    },
+    [
+      exportingBackupZip,
+      isDark,
+      lang,
+      showToast,
+      t.backupAutoDownloadedToast,
+      t.backupDownloadedToast,
+      t.downloadFileButton,
+    ]
+  );
+
+  const handleRestoreBackupZip = useCallback(
+    async (file: File) => {
+      setRestoringBackupZip(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const restored = await restoreFullBackupZipApi(buffer);
+
+        if (restored.uiPreferences?.lang === 'ar' || restored.uiPreferences?.lang === 'fr') {
+          setLang(restored.uiPreferences.lang);
+        }
+        if (restored.uiPreferences?.theme === 'dark' || restored.uiPreferences?.theme === 'light') {
+          setIsDark(restored.uiPreferences.theme === 'dark');
+        }
+
+        setDetailProduct(null);
+        setDetailCustomer(null);
+        setDetailSupplier(null);
+        setDigitalFileData(null);
+        setSettings(restored.settings);
+
+        await Promise.all([
+          fetchSettings(),
+          fetchProducts(searchQuery),
+          fetchCustomers(customerSearch, customerCategory),
+          fetchSuppliers(supplierSearch, supplierCategory),
+          fetchWarehouses(),
+          fetchPosSales(),
+          fetchAdjustments(),
+          fetchPortfolio(),
+        ]);
+
+        showToast(t.backupRestoredToast);
+      } finally {
+        setRestoringBackupZip(false);
+      }
+    },
+    [
+      customerCategory,
+      customerSearch,
+      fetchAdjustments,
+      fetchCustomers,
+      fetchPortfolio,
+      fetchPosSales,
+      fetchProducts,
+      fetchSettings,
+      fetchSuppliers,
+      fetchWarehouses,
+      searchQuery,
+      showToast,
+      supplierCategory,
+      supplierSearch,
+      t.backupRestoredToast,
+    ]
+  );
+
+  // Automatic 24-hour full ZIP backup scheduler (saves to Downloads at configured local time)
+  useEffect(() => {
+    if (!settingsLoaded || clientPortalMode) return;
+    if (settings.autoBackupEnabled === false) return;
+
+    const toLocalDateKey = (d: Date) => {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+
+    const checkAndRunAutoBackup = () => {
+      if (autoBackupInFlightRef.current) return;
+      const now = new Date();
+      const targetTime = normalizeBackupTime(settings.autoBackupTime);
+      const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      if (nowHHMM < targetTime) return;
+
+      const todayKey = toLocalDateKey(now);
+      const storedDateKey = localStorage.getItem('babsaida_last_auto_backup_date') || '';
+      const lastIso = settings.lastAutoBackupAt || localStorage.getItem('babsaida_last_auto_backup_at') || '';
+      const lastDateKey = lastIso
+        ? (() => {
+            const parsed = new Date(lastIso);
+            return Number.isNaN(parsed.getTime()) ? '' : toLocalDateKey(parsed);
+          })()
+        : '';
+
+      if (storedDateKey === todayKey || lastDateKey === todayKey) {
+        return;
+      }
+
+      void handleDownloadBackupZip(true);
+    };
+
+    checkAndRunAutoBackup();
+    const timer = setInterval(checkAndRunAutoBackup, 30_000);
+    return () => clearInterval(timer);
+  }, [
+    clientPortalMode,
+    handleDownloadBackupZip,
+    settings.autoBackupEnabled,
+    settings.autoBackupTime,
+    settings.lastAutoBackupAt,
+    settingsLoaded,
+  ]);
 
   const handleExportExcel = async () => {
     if (exporting) return;
@@ -2498,15 +2669,19 @@ export default function App() {
         savedPrinters={settings.savedPrinters || []}
         activePrinterId={settings.activePrinterId || ''}
         publicAppUrl={settings.publicAppUrl}
+        autoBackupEnabled={settings.autoBackupEnabled !== false}
+        autoBackupTime={settings.autoBackupTime || '23:00'}
+        lastAutoBackupAt={settings.lastAutoBackupAt || ''}
         metaStatus={metaStatus}
         onRefreshMetaStatus={refreshMetaStatus}
         onNotify={showToast}
         onOpenGuide={() => setGuideOpen(true)}
         onToggleLanguage={() => handleChangeLang(lang === 'fr' ? 'ar' : 'fr')}
         onToggleTheme={() => setIsDark((d) => !d)}
-        exportingExcel={exporting}
-        onOpenImportExcel={() => setImportExcelOpen(true)}
-        onExportExcel={() => void handleExportExcel()}
+        exportingBackupZip={exportingBackupZip}
+        restoringBackupZip={restoringBackupZip}
+        onDownloadBackupZip={() => handleDownloadBackupZip(false)}
+        onRestoreBackupZip={handleRestoreBackupZip}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
       />

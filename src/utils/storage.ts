@@ -1,5 +1,7 @@
 import type {
   AdjustmentType,
+  AppFullBackupManifest,
+  AppFullBackupPayload,
   Customer,
   CustomerCategory,
   CustomerCreditTransaction,
@@ -16,6 +18,7 @@ import type {
   InventoryAdjustment,
   InventoryAdjustmentPayload,
   InventorySummary,
+  Language,
   PaymentInstrument,
   PaymentInstrumentPayload,
   PaymentInstrumentStatus,
@@ -46,6 +49,13 @@ import type {
   Warehouse,
   WarehousePayload,
 } from '../types';
+import {
+  buildBackupFilename,
+  createBackupManifest,
+  generateBackupZipBlob,
+  normalizeBackupTime,
+  parseBackupZip,
+} from './backup';
 import { extractPrefixLetter } from './image';
 import { populateBilingualProductFields } from './productTranslation';
 import lanternImg from '../assets/images/antique_copper_lantern_1794787509666.jpg';
@@ -939,6 +949,21 @@ export async function localGetSettings(): Promise<ShopSettings> {
     STORE_SETTINGS,
     'activePrinterId'
   );
+  const autoBackupEnabled = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'autoBackupEnabled'
+  );
+  const autoBackupTime = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'autoBackupTime'
+  );
+  const lastAutoBackupAt = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'lastAutoBackupAt'
+  );
   let savedPrinters: SavedPrinterProfile[] = [];
   if (savedPrintersRaw?.value) {
     try {
@@ -970,6 +995,9 @@ export async function localGetSettings(): Promise<ShopSettings> {
     savedPrinters,
     activePrinterId: activePrinterId?.value ?? '',
     publicAppUrl: publicAppUrl?.value ?? '',
+    autoBackupEnabled: autoBackupEnabled?.value !== '0',
+    autoBackupTime: normalizeBackupTime(autoBackupTime?.value),
+    lastAutoBackupAt: lastAutoBackupAt?.value ?? '',
   };
 }
 
@@ -1089,6 +1117,24 @@ export async function localSaveSettings(settings: ShopSettings): Promise<ShopSet
     await putInStore(db, STORE_SETTINGS, {
       key: 'publicAppUrl',
       value: settings.publicAppUrl.trim().replace(/\/+$/, '').slice(0, 240),
+    });
+  }
+  if (typeof settings.autoBackupEnabled === 'boolean') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'autoBackupEnabled',
+      value: settings.autoBackupEnabled ? '1' : '0',
+    });
+  }
+  if (typeof settings.autoBackupTime === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'autoBackupTime',
+      value: normalizeBackupTime(settings.autoBackupTime),
+    });
+  }
+  if (typeof settings.lastAutoBackupAt === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'lastAutoBackupAt',
+      value: settings.lastAutoBackupAt.trim().slice(0, 64),
     });
   }
   return localGetSettings();
@@ -2776,6 +2822,200 @@ export async function localCreateAdjustment(
 export async function localDeleteAdjustment(id: string): Promise<void> {
   const db = await openDb();
   await deleteFromStore(db, STORE_ADJUSTMENTS, id);
+}
+
+export async function localExportFullBackupZip(options?: {
+  lang?: Language;
+  theme?: 'light' | 'dark';
+  isAuto?: boolean;
+}): Promise<{ blob: Blob; filename: string; settings: ShopSettings }> {
+  const db = await openDb();
+  await ensureSeeded(db);
+
+  if (options?.isAuto) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'lastAutoBackupAt',
+      value: new Date().toISOString(),
+    });
+  }
+
+  const [
+    products,
+    productHistory,
+    warehouses,
+    suppliers,
+    customers,
+    salesInvoices,
+    paymentInstruments,
+    inventoryAdjustments,
+    rawShopSettings,
+    settings,
+  ] = await Promise.all([
+    getAllFromStore<Product>(db, STORE_PRODUCTS),
+    getAllFromStore<ProductHistoryEvent>(db, STORE_HISTORY),
+    getAllFromStore<Warehouse>(db, STORE_WAREHOUSES),
+    getAllFromStore<Supplier>(db, STORE_SUPPLIERS),
+    getAllFromStore<Customer>(db, STORE_CUSTOMERS),
+    getAllFromStore<PosInvoice>(db, STORE_INVOICES),
+    getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS),
+    getAllFromStore<InventoryAdjustment>(db, STORE_ADJUSTMENTS),
+    getAllFromStore<{ key: string; value: string }>(db, STORE_SETTINGS),
+    localGetSettings(),
+  ]);
+
+  const normalizedProducts = products.map(normalizeProductRecord);
+  const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
+    products: normalizedProducts,
+    productHistory,
+    warehouses,
+    suppliers,
+    customers,
+    salesInvoices,
+    paymentInstruments,
+    inventoryAdjustments,
+    settings,
+    rawShopSettings,
+    uiPreferences:
+      options?.lang || options?.theme
+        ? { lang: options.lang, theme: options.theme }
+        : undefined,
+  };
+
+  const payload: AppFullBackupPayload = {
+    manifest: createBackupManifest(baseData),
+    ...baseData,
+  };
+
+  const blob = await generateBackupZipBlob(payload);
+  return {
+    blob,
+    filename: buildBackupFilename(),
+    settings,
+  };
+}
+
+export async function localRestoreFullBackupZip(
+  bytes: ArrayBuffer | Uint8Array
+): Promise<{
+  ok: true;
+  manifest: AppFullBackupManifest;
+  settings: ShopSettings;
+  uiPreferences?: { lang?: Language; theme?: 'light' | 'dark' };
+}> {
+  const payload = await parseBackupZip(bytes);
+  const db = await openDb();
+
+  const storeNames = [
+    STORE_PRODUCTS,
+    STORE_HISTORY,
+    STORE_WAREHOUSES,
+    STORE_SUPPLIERS,
+    STORE_CUSTOMERS,
+    STORE_INVOICES,
+    STORE_PAYMENT_INSTRUMENTS,
+    STORE_ADJUSTMENTS,
+    STORE_SETTINGS,
+  ];
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(storeNames, 'readwrite');
+    for (const storeName of storeNames) {
+      tx.objectStore(storeName).clear();
+    }
+
+    const productsStore = tx.objectStore(STORE_PRODUCTS);
+    for (const p of payload.products || []) {
+      productsStore.put(normalizeProductRecord(p));
+    }
+
+    const historyStore = tx.objectStore(STORE_HISTORY);
+    for (const h of payload.productHistory || []) {
+      historyStore.put(h);
+    }
+
+    const warehousesStore = tx.objectStore(STORE_WAREHOUSES);
+    for (const w of payload.warehouses || []) {
+      warehousesStore.put(w);
+    }
+
+    const suppliersStore = tx.objectStore(STORE_SUPPLIERS);
+    for (const sup of payload.suppliers || []) {
+      suppliersStore.put(sup);
+    }
+
+    const customersStore = tx.objectStore(STORE_CUSTOMERS);
+    for (const cust of payload.customers || []) {
+      customersStore.put(cust);
+    }
+
+    const invoicesStore = tx.objectStore(STORE_INVOICES);
+    for (const inv of payload.salesInvoices || []) {
+      invoicesStore.put(inv);
+    }
+
+    const portfolioStore = tx.objectStore(STORE_PAYMENT_INSTRUMENTS);
+    for (const inst of payload.paymentInstruments || []) {
+      portfolioStore.put(inst);
+    }
+
+    const adjustmentsStore = tx.objectStore(STORE_ADJUSTMENTS);
+    for (const adj of payload.inventoryAdjustments || []) {
+      adjustmentsStore.put(adj);
+    }
+
+    const settingsStore = tx.objectStore(STORE_SETTINGS);
+    for (const entry of payload.rawShopSettings || []) {
+      settingsStore.put({ key: entry.key, value: entry.value ?? '' });
+    }
+    const s = payload.settings;
+    if (s) {
+      settingsStore.put({ key: 'customLogo', value: s.customLogo ?? '' });
+      settingsStore.put({ key: 'storeName', value: s.storeName ?? '' });
+      settingsStore.put({ key: 'currency', value: s.currency || 'MAD' });
+      settingsStore.put({ key: 'facebookHandle', value: s.facebookHandle ?? '' });
+      settingsStore.put({ key: 'instagramHandle', value: s.instagramHandle ?? '' });
+      settingsStore.put({ key: 'whatsappPhone', value: s.whatsappPhone ?? '' });
+      settingsStore.put({ key: 'companyAddress', value: s.companyAddress ?? '' });
+      settingsStore.put({ key: 'companyMobile', value: s.companyMobile ?? '' });
+      settingsStore.put({ key: 'companyPhone', value: s.companyPhone ?? '' });
+      settingsStore.put({ key: 'companyWebsite', value: s.companyWebsite ?? '' });
+      settingsStore.put({ key: 'companyRc', value: s.companyRc ?? '' });
+      settingsStore.put({ key: 'companyIce', value: s.companyIce ?? '' });
+      settingsStore.put({ key: 'companyIf', value: s.companyIf ?? '' });
+      settingsStore.put({ key: 'companyCnss', value: s.companyCnss ?? '' });
+      settingsStore.put({ key: 'printerMode', value: s.printerMode || 'pdf_system' });
+      settingsStore.put({ key: 'printerPaper', value: s.printerPaper || 'a4' });
+      settingsStore.put({ key: 'printerName', value: s.printerName ?? '' });
+      settingsStore.put({ key: 'printerLinked', value: s.printerLinked ? '1' : '0' });
+      settingsStore.put({ key: 'savedPrinters', value: JSON.stringify(s.savedPrinters || []) });
+      settingsStore.put({ key: 'activePrinterId', value: s.activePrinterId ?? '' });
+      settingsStore.put({ key: 'publicAppUrl', value: s.publicAppUrl ?? '' });
+      settingsStore.put({
+        key: 'autoBackupEnabled',
+        value: s.autoBackupEnabled !== false ? '1' : '0',
+      });
+      settingsStore.put({
+        key: 'autoBackupTime',
+        value: normalizeBackupTime(s.autoBackupTime),
+      });
+      settingsStore.put({
+        key: 'lastAutoBackupAt',
+        value: s.lastAutoBackupAt ?? '',
+      });
+    }
+    settingsStore.put({ key: 'seeded', value: '1' });
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Restore failed'));
+  });
+
+  const restoredSettings = await localGetSettings();
+  return {
+    ok: true,
+    manifest: payload.manifest,
+    settings: restoredSettings,
+    uiPreferences: payload.uiPreferences,
+  };
 }
 
 

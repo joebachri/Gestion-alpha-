@@ -84,6 +84,9 @@ export interface ShopSettings {
   savedPrinters?: SavedPrinterProfile[];
   activePrinterId?: string;
   publicAppUrl?: string;
+  autoBackupEnabled?: boolean;
+  autoBackupTime?: string;
+  lastAutoBackupAt?: string;
 }
 
 export interface ProductPayload {
@@ -686,5 +689,56 @@ export interface ReportFilters {
   supplierId?: string;
   invoiceId?: string;
   isCopy?: boolean;
+}
+
+export interface AppFullBackupManifest {
+  format: 'gestion-antiquites-full-backup';
+  version: number;
+  exportedAt: string;
+  appName: string;
+  counts: {
+    products: number;
+    productHistory: number;
+    warehouses: number;
+    suppliers: number;
+    supplierPurchases: number;
+    customers: number;
+    customerPurchases: number;
+    customerCreditTransactions: number;
+    salesInvoices: number;
+    paymentInstruments: number;
+    inventoryAdjustments: number;
+  };
+}
+
+export interface BackupMetaConnectionRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  userPicture: string;
+  userAccessToken: string;
+  pagesJson: string;
+  selectedPageId: string;
+  selectedIgId: string;
+  updatedAt: string;
+}
+
+export interface AppFullBackupPayload {
+  manifest: AppFullBackupManifest;
+  products: Product[];
+  productHistory: ProductHistoryEvent[];
+  warehouses: Warehouse[];
+  suppliers: Supplier[];
+  customers: Customer[];
+  salesInvoices: PosInvoice[];
+  paymentInstruments: PaymentInstrument[];
+  inventoryAdjustments: InventoryAdjustment[];
+  settings: ShopSettings;
+  rawShopSettings: Array<{ key: string; value: string }>;
+  metaConnections?: BackupMetaConnectionRecord[];
+  uiPreferences?: {
+    lang?: Language;
+    theme?: 'light' | 'dark';
+  };
 }
 

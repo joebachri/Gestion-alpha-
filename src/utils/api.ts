@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import type {
+  AppFullBackupManifest,
   Customer,
   CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
@@ -13,6 +14,7 @@ import type {
   InventoryAdjustment,
   InventoryAdjustmentPayload,
   InventorySummary,
+  Language,
   MetaAuthStatus,
   PaymentInstrument,
   PaymentInstrumentPayload,
@@ -58,9 +60,11 @@ import {
   localDeleteSupplierGalleryImage,
   localDeleteSupplierPurchase,
   localDeleteWarehouse,
+  localExportFullBackupZip,
   localGetProductDigitalFile,
   localGetProductDigitalFileByQr,
   localGetSettings,
+  localRestoreFullBackupZip,
   localImportProducts,
   localListAdjustments,
   localListCustomers,
@@ -915,4 +919,80 @@ export async function deletePaymentInstrumentApi(
   return (await res.json()) as { summary: PaymentPortfolioSummary };
 }
 
+export async function exportFullBackupZipApi(options?: {
+  lang?: Language;
+  theme?: 'light' | 'dark';
+  isAuto?: boolean;
+}): Promise<{ blob: Blob; filename: string; settings?: ShopSettings }> {
+  if (isNative()) {
+    return localExportFullBackupZip(options);
+  }
+  try {
+    const params = new URLSearchParams();
+    if (options?.lang) params.set('lang', options.lang);
+    if (options?.theme) params.set('theme', options.theme);
+    if (options?.isAuto) params.set('auto', '1');
+    const res = await fetch(`/api/backup/export-zip?${params.toString()}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error('Backup export failed');
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+      throw new Error('Invalid ZIP payload');
+    }
+    const disposition = res.headers.get('content-disposition') || '';
+    const match = /filename="?([^";\n]+)"?/i.exec(disposition);
+    const filename = match?.[1] || `sauvegarde-gestion-antiquites-${new Date().toISOString().slice(0, 10)}.zip`;
+    return {
+      blob: new Blob([buf], { type: 'application/zip' }),
+      filename,
+    };
+  } catch {
+    return localExportFullBackupZip(options);
+  }
+}
+
+export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
+  ok: true;
+  manifest: AppFullBackupManifest;
+  settings: ShopSettings;
+  uiPreferences?: { lang?: Language; theme?: 'light' | 'dark' };
+}> {
+  if (isNative()) {
+    return localRestoreFullBackupZip(fileBytes);
+  }
+  let res: globalThis.Response;
+  try {
+    res = await fetch('/api/backup/restore-zip', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/zip',
+      },
+      body: fileBytes,
+    });
+  } catch {
+    return localRestoreFullBackupZip(fileBytes);
+  }
+
+  if (res.status === 400) {
+    throw new Error('INVALID_BACKUP_ARCHIVE');
+  }
+  if (!res.ok) {
+    throw new Error('BACKUP_RESTORE_FAILED');
+  }
+  const data = (await res.json()) as {
+    ok: true;
+    manifest: AppFullBackupManifest;
+    settings: ShopSettings;
+    uiPreferences?: { lang?: Language; theme?: 'light' | 'dark' };
+  };
+  try {
+    await localRestoreFullBackupZip(fileBytes);
+  } catch {
+    // IndexedDB mirror is best-effort when online
+  }
+  return data;
+}
 

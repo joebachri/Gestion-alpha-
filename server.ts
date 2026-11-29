@@ -8,6 +8,14 @@ import type { Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import * as XLSX from 'xlsx';
 import { localizeProduct, populateBilingualProductFields } from './src/utils/productTranslation.ts';
+import type { AppFullBackupPayload } from './src/types.ts';
+import {
+  buildBackupFilename,
+  createBackupManifest,
+  generateBackupZipUint8Array,
+  normalizeBackupTime,
+  parseBackupZip,
+} from './src/utils/backup.ts';
 
 interface ProductRow {
   id: string;
@@ -3808,6 +3816,9 @@ async function startServer() {
       savedPrinters: parseSavedPrinters(map.get('saved_printers_json')),
       activePrinterId: map.get('active_printer_id') ?? '',
       publicAppUrl: map.get('public_app_url') ?? '',
+      autoBackupEnabled: map.get('auto_backup_enabled') !== '0',
+      autoBackupTime: normalizeBackupTime(map.get('auto_backup_time')),
+      lastAutoBackupAt: map.get('last_auto_backup_at') ?? '',
     };
   };
 
@@ -3844,6 +3855,9 @@ async function startServer() {
       }>;
       activePrinterId?: string;
       publicAppUrl?: string;
+      autoBackupEnabled?: boolean;
+      autoBackupTime?: string;
+      lastAutoBackupAt?: string;
     };
     if (typeof body.customLogo === 'string') {
       db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('custom_logo', ?)").run(body.customLogo);
@@ -3962,8 +3976,615 @@ async function startServer() {
         body.publicAppUrl.trim().replace(/\/+$/, '').slice(0, 240)
       );
     }
+    if (typeof body.autoBackupEnabled === 'boolean') {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('auto_backup_enabled', ?)").run(
+        body.autoBackupEnabled ? '1' : '0'
+      );
+    }
+    if (typeof body.autoBackupTime === 'string') {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('auto_backup_time', ?)").run(
+        normalizeBackupTime(body.autoBackupTime)
+      );
+    }
+    if (typeof body.lastAutoBackupAt === 'string') {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('last_auto_backup_at', ?)").run(
+        body.lastAutoBackupAt.trim().slice(0, 64)
+      );
+    }
     res.json(buildSettingsPayload());
   });
+
+  const collectFullBackupPayload = (uiPreferences?: {
+    lang?: 'fr' | 'ar';
+    theme?: 'light' | 'dark';
+  }): AppFullBackupPayload => {
+    const productRows = db
+      .prepare('SELECT * FROM products ORDER BY created_at ASC')
+      .all() as ProductRow[];
+    const products = mapProductsWithPhotos(productRows) as AppFullBackupPayload['products'];
+    const productHistory = (
+      db
+        .prepare('SELECT * FROM product_history ORDER BY created_at ASC')
+        .all() as ProductHistoryRow[]
+    ).map(mapProductHistoryRow) as AppFullBackupPayload['productHistory'];
+    const warehouses = (
+      db
+        .prepare('SELECT * FROM warehouses ORDER BY is_default DESC, created_at ASC')
+        .all() as WarehouseRow[]
+    ).map(mapWarehouseRow);
+    const suppliers = mapSuppliersWithPurchases(
+      db.prepare('SELECT * FROM suppliers ORDER BY created_at ASC').all() as SupplierRow[]
+    ) as AppFullBackupPayload['suppliers'];
+    const customers = mapCustomersWithPurchases(
+      db.prepare('SELECT * FROM customers ORDER BY created_at ASC').all() as CustomerRow[]
+    ) as AppFullBackupPayload['customers'];
+    const salesInvoices = (
+      db.prepare('SELECT * FROM sales_invoices ORDER BY created_at ASC').all() as SalesInvoiceRow[]
+    ).map(mapSalesInvoiceRow) as AppFullBackupPayload['salesInvoices'];
+    const paymentInstruments = (
+      db
+        .prepare('SELECT * FROM payment_instruments ORDER BY created_at ASC')
+        .all() as PaymentInstrumentRow[]
+    ).map(mapPaymentInstrumentRow);
+    const inventoryAdjustments = (
+      db
+        .prepare('SELECT * FROM inventory_adjustments ORDER BY created_at ASC')
+        .all() as InventoryAdjustmentRow[]
+    ).map(mapAdjustmentRow) as AppFullBackupPayload['inventoryAdjustments'];
+    const settingsPayload = buildSettingsPayload() as AppFullBackupPayload['settings'];
+    const rawShopSettings = db
+      .prepare('SELECT key, value FROM shop_settings ORDER BY key ASC')
+      .all() as Array<{ key: string; value: string }>;
+    const metaConnections = (
+      db.prepare('SELECT * FROM meta_connections').all() as MetaConnectionRow[]
+    ).map((m) => ({
+      id: m.id,
+      userId: m.user_id,
+      userName: m.user_name || '',
+      userPicture: m.user_picture || '',
+      userAccessToken: m.user_access_token,
+      pagesJson: m.pages_json || '[]',
+      selectedPageId: m.selected_page_id || '',
+      selectedIgId: m.selected_ig_id || '',
+      updatedAt: m.updated_at || '',
+    }));
+
+    const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
+      products,
+      productHistory,
+      warehouses,
+      suppliers,
+      customers,
+      salesInvoices,
+      paymentInstruments,
+      inventoryAdjustments,
+      settings: settingsPayload,
+      rawShopSettings,
+      metaConnections,
+      uiPreferences,
+    };
+
+    return {
+      manifest: createBackupManifest(baseData),
+      ...baseData,
+    };
+  };
+
+  const restoreFullBackupToSqlite = (payload: AppFullBackupPayload) => {
+    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM product_photos').run();
+      db.prepare('DELETE FROM product_history').run();
+      db.prepare('DELETE FROM customer_purchases').run();
+      db.prepare('DELETE FROM customer_gallery').run();
+      db.prepare('DELETE FROM customer_credit_transactions').run();
+      db.prepare('DELETE FROM supplier_purchases').run();
+      db.prepare('DELETE FROM supplier_gallery').run();
+      db.prepare('DELETE FROM inventory_adjustments').run();
+      db.prepare('DELETE FROM payment_instruments').run();
+      db.prepare('DELETE FROM sales_invoices').run();
+      db.prepare('DELETE FROM products').run();
+      db.prepare('DELETE FROM customers').run();
+      db.prepare('DELETE FROM suppliers').run();
+      db.prepare('DELETE FROM warehouses').run();
+      db.prepare('DELETE FROM shop_settings').run();
+      db.prepare('DELETE FROM meta_connections').run();
+
+      const insertWarehouse = db.prepare(
+        `INSERT INTO warehouses (id, code, name, location, address, phone, manager_name, notes, is_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const w of payload.warehouses || []) {
+        insertWarehouse.run(
+          w.id,
+          w.code || `WH-${w.id.slice(0, 6)}`,
+          w.name || 'Magasin Principal',
+          w.location || '',
+          w.address || '',
+          w.phone || '',
+          w.managerName || '',
+          w.notes || '',
+          w.isDefault ? 1 : 0,
+          w.createdAt || now,
+          w.updatedAt || now
+        );
+      }
+
+      const insertSupplier = db.prepare(
+        `INSERT INTO suppliers (id, code, name, phone, address, city, category, notes, facebook_url, instagram_url, website_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertSupplierPurchase = db.prepare(
+        `INSERT INTO supplier_purchases (id, supplier_id, product_id, product_code, product_name, category, warehouse_id, warehouse_name, quantity, unit_cost, total_cost, purchase_date, payment_method, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertSupplierGallery = db.prepare(
+        `INSERT INTO supplier_gallery (id, supplier_id, title, source, source_url, image_data, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of payload.suppliers || []) {
+        insertSupplier.run(
+          s.id,
+          s.code || `FR-${s.id.slice(0, 6)}`,
+          s.name || '',
+          s.phone || '',
+          s.address || '',
+          s.city || '',
+          s.category || 'artisan',
+          s.notes || '',
+          s.facebookUrl || '',
+          s.instagramUrl || '',
+          s.websiteUrl || '',
+          s.createdAt || now,
+          s.updatedAt || now
+        );
+        for (const sp of s.purchases || []) {
+          insertSupplierPurchase.run(
+            sp.id,
+            s.id,
+            sp.productId || '',
+            sp.productCode || '',
+            sp.productName || '',
+            sp.category || '',
+            sp.warehouseId || '',
+            sp.warehouseName || '',
+            Number(sp.quantity) || 1,
+            Number(sp.unitCost) || 0,
+            Number(sp.totalCost) || 0,
+            sp.purchaseDate || now.slice(0, 10),
+            sp.paymentMethod || 'cash',
+            sp.notes || '',
+            sp.createdAt || now
+          );
+        }
+        for (const sg of s.gallery || []) {
+          insertSupplierGallery.run(
+            sg.id,
+            s.id,
+            sg.title || '',
+            sg.source || 'upload',
+            sg.sourceUrl || '',
+            sg.imageData || '',
+            sg.createdAt || now
+          );
+        }
+      }
+
+      const insertCustomer = db.prepare(
+        `INSERT INTO customers (
+          id, code, name, phone, address, city, category, notes,
+          facebook_url, instagram_url, website_url,
+          credit_enabled, credit_limit_mad, credit_alert_threshold_pct, credit_conditions,
+          collateral_check_number, collateral_bank_name, collateral_holder_name,
+          collateral_amount_mad, collateral_issue_date, collateral_due_date, collateral_notes,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertCustomerPurchase = db.prepare(
+        `INSERT INTO customer_purchases (
+          id, customer_id, product_id, product_code, product_name,
+          quantity, unit_price, total_price, credit_amount, purchase_date,
+          payment_method, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertCustomerGallery = db.prepare(
+        `INSERT INTO customer_gallery (id, customer_id, title, source, source_url, image_data, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertCustomerCreditTx = db.prepare(
+        `INSERT INTO customer_credit_transactions (id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const c of payload.customers || []) {
+        insertCustomer.run(
+          c.id,
+          c.code || `CL-${c.id.slice(0, 6)}`,
+          c.name || '',
+          c.phone || '',
+          c.address || '',
+          c.city || '',
+          c.category || 'regular',
+          c.notes || '',
+          c.facebookUrl || '',
+          c.instagramUrl || '',
+          c.websiteUrl || '',
+          c.creditEnabled ? 1 : 0,
+          Number(c.creditLimitMad) || 0,
+          Number(c.creditAlertThresholdPct) || 80,
+          c.creditConditions || '',
+          c.collateralCheckNumber || '',
+          c.collateralBankName || '',
+          c.collateralHolderName || '',
+          Number(c.collateralAmountMad) || 0,
+          c.collateralIssueDate || '',
+          c.collateralDueDate || '',
+          c.collateralNotes || '',
+          c.createdAt || now,
+          c.updatedAt || now
+        );
+        for (const cp of c.purchases || []) {
+          insertCustomerPurchase.run(
+            cp.id,
+            c.id,
+            cp.productId || '',
+            cp.productCode || '',
+            cp.productName || '',
+            Number(cp.quantity) || 1,
+            Number(cp.unitPrice) || 0,
+            Number(cp.totalPrice) || 0,
+            Number(cp.creditAmount) || 0,
+            cp.purchaseDate || now.slice(0, 10),
+            cp.paymentMethod || 'cash',
+            cp.notes || '',
+            cp.createdAt || now
+          );
+        }
+        for (const cg of c.gallery || []) {
+          insertCustomerGallery.run(
+            cg.id,
+            c.id,
+            cg.title || '',
+            cg.source || 'upload',
+            cg.sourceUrl || '',
+            cg.imageData || '',
+            cg.createdAt || now
+          );
+        }
+        for (const txRow of c.creditTransactions || []) {
+          insertCustomerCreditTx.run(
+            txRow.id,
+            c.id,
+            txRow.txType === 'repayment' ? 'repayment' : 'loan',
+            Number(txRow.amount) || 0,
+            txRow.txDate || now.slice(0, 10),
+            txRow.paymentMethod || 'cash',
+            txRow.reference || '',
+            txRow.notes || '',
+            txRow.createdAt || now
+          );
+        }
+      }
+
+      const insertProduct = db.prepare(
+        `INSERT INTO products (
+          id, code, qr_token, name, name_fr, name_ar,
+          description, description_fr, description_ar,
+          category, category_fr, category_ar,
+          color, color_fr, color_ar,
+          warehouse_id, warehouse_name, supplier_id, supplier,
+          length_cm, width_cm, height_cm, thickness_cm, pieces_count,
+          quantity, reference_price, expenses, selling_price,
+          added_date, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      const insertProductPhoto = db.prepare(
+        `INSERT INTO product_photos (id, product_id, photo_code, image_data, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      );
+      const productIdSet = new Set<string>();
+      for (const p of payload.products || []) {
+        productIdSet.add(p.id);
+        insertProduct.run(
+          p.id,
+          p.code,
+          p.qrToken || `GA-QR-${p.code}`,
+          p.name || '',
+          p.nameFr || '',
+          p.nameAr || '',
+          p.description || '',
+          p.descriptionFr || '',
+          p.descriptionAr || '',
+          p.category || '',
+          p.categoryFr || '',
+          p.categoryAr || '',
+          p.color || '',
+          p.colorFr || '',
+          p.colorAr || '',
+          p.warehouseId || '',
+          p.warehouseName || '',
+          p.supplierId || '',
+          p.supplier || '',
+          Number(p.lengthCm) || 0,
+          Number(p.widthCm) || 0,
+          Number(p.heightCm) || 0,
+          Number(p.thicknessCm) || 0,
+          Number(p.piecesCount) || 1,
+          Number(p.quantity) || 0,
+          Number(p.referencePrice) || 0,
+          Number(p.expenses) || 0,
+          Number(p.sellingPrice) || 0,
+          p.addedDate || now.slice(0, 10),
+          p.createdAt || now,
+          p.updatedAt || now
+        );
+        const photos = p.photos || [];
+        for (let idx = 0; idx < photos.length; idx += 1) {
+          const ph = photos[idx];
+          insertProductPhoto.run(
+            ph.id || crypto.randomUUID(),
+            p.id,
+            ph.photoCode || buildPhotoCode(p.code, idx),
+            ph.imageData || '',
+            Number.isFinite(ph.sortOrder) ? ph.sortOrder : idx,
+            ph.createdAt || now
+          );
+        }
+      }
+
+      const insertHistory = db.prepare(
+        `INSERT INTO product_history (id, product_id, event_type, summary, details, quantity_delta, quantity_after, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const h of payload.productHistory || []) {
+        if (!productIdSet.has(h.productId)) continue;
+        insertHistory.run(
+          h.id,
+          h.productId,
+          h.eventType || 'updated',
+          h.summary || '',
+          h.details || '',
+          Number(h.quantityDelta) || 0,
+          Number(h.quantityAfter) || 0,
+          h.createdAt || now
+        );
+      }
+
+      const insertInvoice = db.prepare(
+        `INSERT INTO sales_invoices (
+          id, invoice_number, document_type, bl_number,
+          product_id, product_code, product_name, category,
+          warehouse_id, warehouse_name, items_json,
+          customer_id, customer_name, customer_phone,
+          quantity, unit_price, total_price, purchase_price,
+          payment_method, payment_breakdown_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const inv of payload.salesInvoices || []) {
+        insertInvoice.run(
+          inv.id,
+          inv.invoiceNumber,
+          inv.documentType === 'bl' ? 'bl' : 'facture',
+          inv.blNumber || '',
+          inv.productId || '',
+          inv.productCode || '',
+          inv.productName || '',
+          inv.category || '',
+          inv.warehouseId || '',
+          inv.warehouseName || '',
+          JSON.stringify(Array.isArray(inv.items) ? inv.items : []),
+          inv.customerId || '',
+          inv.customerName || '',
+          inv.customerPhone || '',
+          Number(inv.quantity) || 1,
+          Number(inv.unitPrice) || 0,
+          Number(inv.totalPrice) || 0,
+          Number(inv.purchasePrice) || 0,
+          inv.paymentMethod || 'cash',
+          JSON.stringify(Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : []),
+          inv.saleDate || now.slice(0, 10),
+          inv.notes || '',
+          Number(inv.printCount) || 0,
+          inv.createdAt || now
+        );
+      }
+
+      const insertInstrument = db.prepare(
+        `INSERT INTO payment_instruments (
+          id, instrument_type, invoice_id, invoice_number, bl_number,
+          customer_id, customer_name, customer_phone,
+          holder_name, bank_name, instrument_number, amount,
+          receipt_date, due_date, status, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const inst of payload.paymentInstruments || []) {
+        insertInstrument.run(
+          inst.id,
+          inst.instrumentType || 'check',
+          inst.invoiceId || '',
+          inst.invoiceNumber || '',
+          inst.blNumber || '',
+          inst.customerId || '',
+          inst.customerName || '',
+          inst.customerPhone || '',
+          inst.holderName || '',
+          inst.bankName || '',
+          inst.instrumentNumber || '',
+          Number(inst.amount) || 0,
+          inst.receiptDate || '',
+          inst.dueDate || '',
+          inst.status || 'pending',
+          inst.notes || '',
+          inst.createdAt || now,
+          inst.updatedAt || now
+        );
+      }
+
+      const insertAdjustment = db.prepare(
+        `INSERT INTO inventory_adjustments (
+          id, reference_number, adjustment_type,
+          warehouse_id, warehouse_name, target_warehouse_id, target_warehouse_name,
+          product_id, product_code, product_name, category, color,
+          supplier_id, supplier_name,
+          quantity_before, quantity_delta, quantity_after, unit_cost, total_value,
+          reason, notes, adjustment_date, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const adj of payload.inventoryAdjustments || []) {
+        insertAdjustment.run(
+          adj.id,
+          adj.referenceNumber,
+          adj.adjustmentType || 'deduction',
+          adj.warehouseId || '',
+          adj.warehouseName || '',
+          adj.targetWarehouseId || '',
+          adj.targetWarehouseName || '',
+          adj.productId || '',
+          adj.productCode || '',
+          adj.productName || '',
+          adj.category || '',
+          adj.color || '',
+          adj.supplierId || '',
+          adj.supplierName || '',
+          Number(adj.quantityBefore) || 0,
+          Number(adj.quantityDelta) || 0,
+          Number(adj.quantityAfter) || 0,
+          Number(adj.unitCost) || 0,
+          Number(adj.totalValue) || 0,
+          adj.reason || '',
+          adj.notes || '',
+          adj.adjustmentDate || now.slice(0, 10),
+          adj.createdAt || now
+        );
+      }
+
+      const insertSetting = db.prepare(
+        'INSERT OR REPLACE INTO shop_settings (key, value) VALUES (?, ?)'
+      );
+      for (const entry of payload.rawShopSettings || []) {
+        insertSetting.run(entry.key, entry.value ?? '');
+      }
+      const s = payload.settings;
+      if (s) {
+        insertSetting.run('custom_logo', s.customLogo ?? '');
+        insertSetting.run('store_name', s.storeName ?? '');
+        insertSetting.run('currency', s.currency || 'MAD');
+        insertSetting.run('facebook_handle', s.facebookHandle ?? '');
+        insertSetting.run('instagram_handle', s.instagramHandle ?? '');
+        insertSetting.run('whatsapp_phone', s.whatsappPhone ?? '');
+        insertSetting.run('company_address', s.companyAddress ?? '');
+        insertSetting.run('company_mobile', s.companyMobile ?? '');
+        insertSetting.run('company_phone', s.companyPhone ?? '');
+        insertSetting.run('company_website', s.companyWebsite ?? '');
+        insertSetting.run('company_rc', s.companyRc ?? '');
+        insertSetting.run('company_ice', s.companyIce ?? '');
+        insertSetting.run('company_if', s.companyIf ?? '');
+        insertSetting.run('company_cnss', s.companyCnss ?? '');
+        insertSetting.run('printer_mode', s.printerMode || 'pdf_system');
+        insertSetting.run('printer_paper', s.printerPaper || 'a4');
+        insertSetting.run('printer_name', s.printerName ?? '');
+        insertSetting.run('printer_linked', s.printerLinked ? '1' : '0');
+        insertSetting.run('saved_printers_json', JSON.stringify(s.savedPrinters || []));
+        insertSetting.run('active_printer_id', s.activePrinterId ?? '');
+        insertSetting.run('public_app_url', s.publicAppUrl ?? '');
+        insertSetting.run('auto_backup_enabled', s.autoBackupEnabled !== false ? '1' : '0');
+        insertSetting.run('auto_backup_time', normalizeBackupTime(s.autoBackupTime));
+        insertSetting.run('last_auto_backup_at', s.lastAutoBackupAt ?? '');
+      }
+      insertSetting.run('seeded', '1');
+
+      const insertMeta = db.prepare(
+        `INSERT OR REPLACE INTO meta_connections (id, user_id, user_name, user_picture, user_access_token, pages_json, selected_page_id, selected_ig_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const m of payload.metaConnections || []) {
+        insertMeta.run(
+          m.id || 'primary',
+          m.userId || '',
+          m.userName || '',
+          m.userPicture || '',
+          m.userAccessToken || '',
+          m.pagesJson || '[]',
+          m.selectedPageId || '',
+          m.selectedIgId || '',
+          m.updatedAt || now
+        );
+      }
+    });
+    tx();
+  };
+
+  app.get('/api/backup/export-zip', async (req: Request, res: Response) => {
+    try {
+      const langParam = req.query.lang === 'ar' ? 'ar' : req.query.lang === 'fr' ? 'fr' : undefined;
+      const themeParam =
+        req.query.theme === 'dark' ? 'dark' : req.query.theme === 'light' ? 'light' : undefined;
+      const isAuto = req.query.auto === '1';
+
+      if (isAuto) {
+        db.prepare(
+          "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('last_auto_backup_at', ?)"
+        ).run(new Date().toISOString());
+      }
+
+      const payload = collectFullBackupPayload(
+        langParam || themeParam ? { lang: langParam, theme: themeParam } : undefined
+      );
+      const zipBytes = await generateBackupZipUint8Array(payload);
+      const filename = buildBackupFilename();
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(Buffer.from(zipBytes));
+    } catch (err) {
+      console.error('Failed to generate ZIP backup:', err);
+      res.status(500).json({ error: 'Failed to generate ZIP backup' });
+    }
+  });
+
+  app.post(
+    '/api/backup/restore-zip',
+    express.raw({
+      type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
+      limit: '250mb',
+    }),
+    async (req: Request, res: Response) => {
+      try {
+        let zipBytes: Uint8Array | null = null;
+        if (Buffer.isBuffer(req.body)) {
+          zipBytes = new Uint8Array(req.body);
+        } else if (
+          req.body &&
+          typeof req.body === 'object' &&
+          typeof (req.body as { archiveBase64?: unknown }).archiveBase64 === 'string'
+        ) {
+          zipBytes = new Uint8Array(
+            Buffer.from((req.body as { archiveBase64: string }).archiveBase64, 'base64')
+          );
+        }
+        if (!zipBytes || zipBytes.byteLength < 22) {
+          res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+          return;
+        }
+        const payload = await parseBackupZip(zipBytes);
+        restoreFullBackupToSqlite(payload);
+        res.json({
+          ok: true,
+          manifest: payload.manifest,
+          settings: buildSettingsPayload(),
+          uiPreferences: payload.uiPreferences || null,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'INVALID_BACKUP_ARCHIVE') {
+          res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+          return;
+        }
+        console.error('Failed to restore ZIP backup:', err);
+        res.status(500).json({ error: 'Failed to restore ZIP backup' });
+      }
+    }
+  );
 
   // Meta (Facebook & Instagram) OAuth + Graph API Publishing
   app.get('/api/auth/meta/status', (req: Request, res: Response) => {
@@ -6539,6 +7160,79 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  let serverAutoBackupInFlight = false;
+
+  const toLocalDateStr = (d: Date) => {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
+  const runServerAutoBackupIfDue = async () => {
+    if (serverAutoBackupInFlight) return;
+    try {
+      const enabledRow = db
+        .prepare("SELECT value FROM shop_settings WHERE key = 'auto_backup_enabled'")
+        .get() as { value: string } | undefined;
+      if (enabledRow?.value === '0') return;
+
+      const timeRow = db
+        .prepare("SELECT value FROM shop_settings WHERE key = 'auto_backup_time'")
+        .get() as { value: string } | undefined;
+      const targetTime = normalizeBackupTime(timeRow?.value);
+
+      const now = new Date();
+      const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      if (nowHHMM < targetTime) return;
+
+      const lastRow = db
+        .prepare("SELECT value FROM shop_settings WHERE key = 'server_last_auto_backup_at'")
+        .get() as { value: string } | undefined;
+      const todayKey = toLocalDateStr(now);
+      if (lastRow?.value) {
+        const lastDate = new Date(lastRow.value);
+        if (!Number.isNaN(lastDate.getTime()) && toLocalDateStr(lastDate) === todayKey) {
+          return;
+        }
+      }
+
+      serverAutoBackupInFlight = true;
+      const payload = collectFullBackupPayload();
+      const zipBytes = await generateBackupZipUint8Array(payload);
+      const filename = buildBackupFilename(now, 'sauvegarde-auto');
+      fs.writeFileSync(path.join(BACKUPS_DIR, filename), Buffer.from(zipBytes));
+      db.prepare(
+        "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('server_last_auto_backup_at', ?)"
+      ).run(now.toISOString());
+
+      // Keep only the most recent 14 automatic server archives
+      const archiveFiles = fs
+        .readdirSync(BACKUPS_DIR)
+        .filter((f) => f.endsWith('.zip'))
+        .sort();
+      while (archiveFiles.length > 14) {
+        const oldest = archiveFiles.shift();
+        if (oldest) {
+          fs.unlinkSync(path.join(BACKUPS_DIR, oldest));
+        }
+      }
+    } catch (err) {
+      console.error('Automatic server backup check failed:', err);
+    } finally {
+      serverAutoBackupInFlight = false;
+    }
+  };
+
+  setInterval(() => {
+    void runServerAutoBackupIfDue();
+  }, 60_000);
+  setTimeout(() => {
+    void runServerAutoBackupIfDue();
+  }, 5000);
 
   const port = Number(process.env.PORT) || 3000;
   const host = process.env.HOST?.trim() || '0.0.0.0';

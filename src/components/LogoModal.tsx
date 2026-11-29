@@ -1,5 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Camera, Check, FileSpreadsheet, Languages, Moon, RotateCcw, Store, Sun, Upload, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Archive,
+  BookOpen,
+  Camera,
+  Check,
+  Clock,
+  Download,
+  Languages,
+  Moon,
+  RotateCcw,
+  Store,
+  Sun,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   Language,
   MetaAuthStatus,
@@ -11,6 +26,7 @@ import type {
 import { formatNumber, translations } from '../i18n';
 import { compressImageBlob } from '../utils/image';
 import { convertFromMad, SUPPORTED_CURRENCIES } from '../utils/currency';
+import { normalizeBackupTime } from '../utils/backup';
 import { CameraModal } from './CameraModal';
 import { MetaAccountCard } from './MetaAccountCard';
 import { PrinterSettingsCard } from './PrinterSettingsCard';
@@ -40,15 +56,19 @@ interface LogoModalProps {
   savedPrinters?: SavedPrinterProfile[];
   activePrinterId?: string;
   publicAppUrl?: string;
+  autoBackupEnabled?: boolean;
+  autoBackupTime?: string;
+  lastAutoBackupAt?: string;
   metaStatus: MetaAuthStatus;
   onRefreshMetaStatus: () => Promise<void>;
   onNotify?: (message: string) => void;
   onOpenGuide?: () => void;
   onToggleLanguage?: () => void;
   onToggleTheme?: () => void;
-  exportingExcel?: boolean;
-  onOpenImportExcel?: () => void;
-  onExportExcel?: () => void;
+  exportingBackupZip?: boolean;
+  restoringBackupZip?: boolean;
+  onDownloadBackupZip?: () => Promise<void> | void;
+  onRestoreBackupZip?: (file: File) => Promise<void>;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
 }
@@ -80,20 +100,25 @@ export function LogoModal({
   savedPrinters = [],
   activePrinterId = '',
   publicAppUrl = '',
+  autoBackupEnabled = true,
+  autoBackupTime = '23:00',
+  lastAutoBackupAt = '',
   metaStatus,
   onRefreshMetaStatus,
   onNotify,
   onOpenGuide,
   onToggleLanguage,
   onToggleTheme,
-  exportingExcel = false,
-  onOpenImportExcel,
-  onExportExcel,
+  exportingBackupZip = false,
+  restoringBackupZip = false,
+  onDownloadBackupZip,
+  onRestoreBackupZip,
   onClose,
   onSave,
 }: LogoModalProps) {
   const t = translations[lang];
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [draftLogo, setDraftLogo] = useState(customLogo);
   const [draftStoreName, setDraftStoreName] = useState(storeName);
   const [draftCurrency, setDraftCurrency] = useState(currency);
@@ -113,6 +138,12 @@ export function LogoModal({
   const [draftPrinterName, setDraftPrinterName] = useState(printerName);
   const [draftPrinterLinked, setDraftPrinterLinked] = useState(printerLinked);
   const [draftPublicAppUrl, setDraftPublicAppUrl] = useState(publicAppUrl);
+  const [draftAutoBackupEnabled, setDraftAutoBackupEnabled] = useState(autoBackupEnabled);
+  const [draftAutoBackupTime, setDraftAutoBackupTime] = useState(
+    normalizeBackupTime(autoBackupTime)
+  );
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [restoreError, setRestoreError] = useState('');
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
 
@@ -137,6 +168,10 @@ export function LogoModal({
       setDraftPrinterName(printerName);
       setDraftPrinterLinked(printerLinked);
       setDraftPublicAppUrl(publicAppUrl);
+      setDraftAutoBackupEnabled(autoBackupEnabled !== false);
+      setDraftAutoBackupTime(normalizeBackupTime(autoBackupTime));
+      setPendingRestoreFile(null);
+      setRestoreError('');
     }
   }, [
     isOpen,
@@ -159,6 +194,8 @@ export function LogoModal({
     printerName,
     printerLinked,
     publicAppUrl,
+    autoBackupEnabled,
+    autoBackupTime,
   ]);
 
   if (!isOpen) return null;
@@ -174,6 +211,34 @@ export function LogoModal({
     }
   };
 
+  const buildSettingsPayload = (overrides?: Partial<ShopSettings>): ShopSettings => ({
+    customLogo: draftLogo,
+    storeName: draftStoreName.trim(),
+    currency: draftCurrency,
+    facebookHandle: draftFacebookHandle.trim(),
+    instagramHandle: draftInstagramHandle.trim(),
+    whatsappPhone: draftWhatsappPhone.trim(),
+    companyAddress: draftCompanyAddress.trim(),
+    companyMobile: draftCompanyMobile.trim(),
+    companyPhone: draftCompanyPhone.trim(),
+    companyWebsite: draftCompanyWebsite.trim(),
+    companyRc: draftCompanyRc.trim(),
+    companyIce: draftCompanyIce.trim(),
+    companyIf: draftCompanyIf.trim(),
+    companyCnss: draftCompanyCnss.trim(),
+    printerMode: draftPrinterMode,
+    printerPaper: draftPrinterPaper,
+    printerName: draftPrinterName.trim(),
+    printerLinked: draftPrinterLinked,
+    savedPrinters,
+    activePrinterId,
+    publicAppUrl: draftPublicAppUrl.trim().replace(/\/+$/, ''),
+    autoBackupEnabled: draftAutoBackupEnabled,
+    autoBackupTime: normalizeBackupTime(draftAutoBackupTime),
+    lastAutoBackupAt,
+    ...overrides,
+  });
+
   const handleConfirm = async () => {
     setSaving(true);
     try {
@@ -184,29 +249,12 @@ export function LogoModal({
       const handlesChanged =
         normalizedIg !== (instagramHandle || '').trim() || cleanFb !== (facebookHandle || '').trim();
 
-      await onSave({
-        customLogo: draftLogo,
-        storeName: draftStoreName.trim(),
-        currency: draftCurrency,
-        facebookHandle: cleanFb,
-        instagramHandle: normalizedIg,
-        whatsappPhone: draftWhatsappPhone.trim(),
-        companyAddress: draftCompanyAddress.trim(),
-        companyMobile: draftCompanyMobile.trim(),
-        companyPhone: draftCompanyPhone.trim(),
-        companyWebsite: draftCompanyWebsite.trim(),
-        companyRc: draftCompanyRc.trim(),
-        companyIce: draftCompanyIce.trim(),
-        companyIf: draftCompanyIf.trim(),
-        companyCnss: draftCompanyCnss.trim(),
-        printerMode: draftPrinterMode,
-        printerPaper: draftPrinterPaper,
-        printerName: draftPrinterName.trim(),
-        printerLinked: draftPrinterLinked,
-        savedPrinters,
-        activePrinterId,
-        publicAppUrl: draftPublicAppUrl.trim().replace(/\/+$/, ''),
-      });
+      await onSave(
+        buildSettingsPayload({
+          facebookHandle: cleanFb,
+          instagramHandle: normalizedIg,
+        })
+      );
 
       if (handlesChanged && (normalizedIg || cleanFb)) {
         const linkedSummary = [normalizedIg, cleanFb].filter(Boolean).join(' · ');
@@ -219,6 +267,31 @@ export function LogoModal({
       setSaving(false);
     }
   };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!pendingRestoreFile || !onRestoreBackupZip || restoringBackupZip) return;
+    setRestoreError('');
+    try {
+      await onRestoreBackupZip(pendingRestoreFile);
+      setPendingRestoreFile(null);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setRestoreError(
+        msg === 'INVALID_BACKUP_ARCHIVE' ? t.backupInvalidError : t.backupRestoreError
+      );
+    }
+  };
+
+  const formattedLastAutoBackup = (() => {
+    if (!lastAutoBackupAt) return t.backupNeverRun;
+    const d = new Date(lastAutoBackupAt);
+    if (Number.isNaN(d.getTime())) return t.backupNeverRun;
+    return d.toLocaleString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+  })();
 
   return (
     <>
@@ -303,37 +376,144 @@ export function LogoModal({
             </div>
           )}
 
-          {(onOpenImportExcel || onExportExcel) && (
-            <div className="mb-5 grid grid-cols-2 gap-2.5">
-              {onOpenImportExcel && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenImportExcel();
-                  }}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#15803D]/25 bg-[#DCFCE7]/70 px-3 py-3 text-center transition-colors hover:bg-[#DCFCE7] dark:border-[#4ADE80]/30 dark:bg-[#0D2B1A] dark:hover:bg-[#133923]"
-                >
-                  <Upload className="h-5 w-5 text-[#166534] dark:text-[#86EFAC]" />
-                  <span className="text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                    {t.importExcelButton}
-                  </span>
-                </button>
+          {/* 24h Automatic ZIP Backup & Manual Download / Restore (replaces Excel actions in Settings) */}
+          {(onDownloadBackupZip || onRestoreBackupZip) && (
+            <div className="mb-5 space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+              <div>
+                <h3 className="flex items-center gap-2 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                  <Archive className="h-4 w-4 shrink-0" />
+                  <span>{t.backupSectionTitle}</span>
+                </h3>
+                <p className="mt-1 text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
+                  {t.backupSectionHint}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {onDownloadBackupZip && (
+                  <button
+                    type="button"
+                    onClick={() => void onDownloadBackupZip()}
+                    disabled={exportingBackupZip || restoringBackupZip}
+                    className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl bg-[#115E3B] px-3 py-2.5 text-center text-white transition-colors hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C] dark:hover:bg-[#34D399]"
+                  >
+                    <Download className="h-5 w-5 shrink-0" />
+                    <span className="text-xs font-semibold leading-tight">
+                      {exportingBackupZip ? t.backupDownloadingLabel : t.downloadFileButton}
+                    </span>
+                    <span className="text-[10px] opacity-85">{t.backupFileFormatSubLabel}</span>
+                  </button>
+                )}
+
+                {onRestoreBackupZip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRestoreError('');
+                      backupFileInputRef.current?.click();
+                    }}
+                    disabled={restoringBackupZip || exportingBackupZip}
+                    className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border border-[#115E3B]/30 bg-white px-3 py-2.5 text-center text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#34D399]/35 dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                  >
+                    <Upload className="h-5 w-5 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                    <span className="text-xs font-semibold leading-tight">
+                      {restoringBackupZip ? t.backupRestoringLabel : t.importFileButton}
+                    </span>
+                    <span className="text-[10px] text-[#335947] dark:text-[#9EC0AE]">
+                      {t.backupFileFormatSubLabel}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept=".zip,application/zip,application/x-zip-compressed"
+                className="hidden"
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!chosen) return;
+                  setRestoreError('');
+                  setPendingRestoreFile(chosen);
+                }}
+              />
+
+              {restoreError && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{restoreError}</span>
+                </div>
               )}
 
-              {onExportExcel && (
-                <button
-                  type="button"
-                  onClick={onExportExcel}
-                  disabled={exportingExcel}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#15803D]/25 bg-[#ECFDF5] px-3 py-3 text-center transition-colors hover:bg-[#D1FAE5] disabled:opacity-60 dark:border-[#34D399]/30 dark:bg-[#0D2720] dark:hover:bg-[#13352C]"
-                >
-                  <FileSpreadsheet className="h-5 w-5 text-[#065F46] dark:text-[#6EE7B7]" />
-                  <span className="text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                    {t.exportExcel}
-                  </span>
-                </button>
+              {pendingRestoreFile && (
+                <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/60 dark:bg-amber-950/30">
+                  <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
+                      <p className="font-bold">{t.backupImportConfirmTitle}</p>
+                      <p className="mt-0.5 truncate font-mono text-[11px]">{pendingRestoreFile.name}</p>
+                      <p className="mt-1 text-[11px] leading-relaxed">{t.backupImportConfirmText}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingRestoreFile(null)}
+                      disabled={restoringBackupZip}
+                      className="min-h-[40px] flex-1 rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100/60 dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-amber-200"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleConfirmRestoreBackup()}
+                      disabled={restoringBackupZip}
+                      className="min-h-[40px] flex-1 rounded-lg bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                    >
+                      {restoringBackupZip ? t.backupRestoringLabel : t.backupImportConfirmAction}
+                    </button>
+                  </div>
+                </div>
               )}
+
+              <label className="flex min-h-[44px] cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#DCE7E0] bg-white px-3 py-2 text-xs font-semibold text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]">
+                <span>{t.backupAutoEnabledLabel}</span>
+                <input
+                  type="checkbox"
+                  checked={draftAutoBackupEnabled}
+                  onChange={(e) => {
+                    const nextEnabled = e.target.checked;
+                    setDraftAutoBackupEnabled(nextEnabled);
+                    void onSave(buildSettingsPayload({ autoBackupEnabled: nextEnabled }));
+                  }}
+                  className="h-4 w-4 accent-[#115E3B] dark:accent-[#10B981]"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.backupAutoTimeLabel}</span>
+                </label>
+                <input
+                  type="time"
+                  dir="ltr"
+                  value={draftAutoBackupTime}
+                  disabled={!draftAutoBackupEnabled}
+                  onChange={(e) => {
+                    const nextTime = normalizeBackupTime(e.target.value || '23:00');
+                    setDraftAutoBackupTime(nextTime);
+                    void onSave(buildSettingsPayload({ autoBackupTime: nextTime }));
+                  }}
+                  className="tabular-nums min-h-[44px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:outline-none disabled:opacity-50 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:focus:border-[#10B981]"
+                />
+              </div>
+
+              <p className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                {t.backupLastAutoLabel} {formattedLastAutoBackup}
+              </p>
             </div>
           )}
 
@@ -612,29 +792,14 @@ export function LogoModal({
                 setDraftPrinterPaper(next.printerPaper);
                 setDraftPrinterName(next.printerName);
                 setDraftPrinterLinked(next.printerLinked);
-                await onSave({
-                  customLogo: draftLogo,
-                  storeName: draftStoreName.trim(),
-                  currency: draftCurrency,
-                  facebookHandle: draftFacebookHandle.trim(),
-                  instagramHandle: draftInstagramHandle.trim(),
-                  whatsappPhone: draftWhatsappPhone.trim(),
-                  companyAddress: draftCompanyAddress.trim(),
-                  companyMobile: draftCompanyMobile.trim(),
-                  companyPhone: draftCompanyPhone.trim(),
-                  companyWebsite: draftCompanyWebsite.trim(),
-                  companyRc: draftCompanyRc.trim(),
-                  companyIce: draftCompanyIce.trim(),
-                  companyIf: draftCompanyIf.trim(),
-                  companyCnss: draftCompanyCnss.trim(),
-                  printerMode: next.printerMode,
-                  printerPaper: next.printerPaper,
-                  printerName: next.printerName,
-                  printerLinked: next.printerLinked,
-                  savedPrinters,
-                  activePrinterId,
-                  publicAppUrl: draftPublicAppUrl.trim().replace(/\/+$/, ''),
-                });
+                await onSave(
+                  buildSettingsPayload({
+                    printerMode: next.printerMode,
+                    printerPaper: next.printerPaper,
+                    printerName: next.printerName,
+                    printerLinked: next.printerLinked,
+                  })
+                );
               }}
               onNotify={onNotify}
             />
@@ -677,6 +842,9 @@ export function LogoModal({
                   savedPrinters,
                   activePrinterId,
                   publicAppUrl: draftPublicAppUrl.trim().replace(/\/+$/, ''),
+                  autoBackupEnabled: draftAutoBackupEnabled,
+                  autoBackupTime: normalizeBackupTime(draftAutoBackupTime),
+                  lastAutoBackupAt,
                 });
               }}
               onNotify={onNotify}

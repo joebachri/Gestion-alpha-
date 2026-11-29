@@ -134,6 +134,61 @@ export async function saveOrShareBlob(
   triggerBrowserDownload(blob, filename);
 }
 
+export async function downloadZipToDownloads(
+  blob: Blob,
+  filename: string,
+  options?: { shareTitle?: string; silentAuto?: boolean }
+): Promise<'downloaded' | 'shared'> {
+  if (Capacitor.isNativePlatform()) {
+    const base64Data = await blobToBase64(blob);
+    try {
+      await Filesystem.writeFile({
+        path: `GestionAntiquites/${filename}`,
+        data: base64Data,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+    } catch {
+      // Fallback to Cache + Share when Documents permission is restricted
+    }
+    if (!options?.silentAuto) {
+      const cached = await Filesystem.writeFile({
+        path: filename,
+        data: base64Data,
+        directory: Directory.Cache,
+        recursive: true,
+      });
+      await Share.share({
+        title: options?.shareTitle || filename,
+        files: [cached.uri],
+        dialogTitle: options?.shareTitle || filename,
+      });
+      return 'shared';
+    }
+    return 'downloaded';
+  }
+
+  if (!options?.silentAuto && isIosDevice() && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([blob], filename, { type: 'application/zip' });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({
+          title: options?.shareTitle || filename,
+          files: [file],
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'shared';
+      }
+    }
+  }
+
+  triggerBrowserDownload(blob, filename);
+  return 'downloaded';
+}
+
 export async function downloadBlobs(
   files: Array<{ blob: Blob; filename: string }>,
   shareTitle?: string,
