@@ -1712,48 +1712,27 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('home')}
-                    className="flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
-                  >
-                    {lang === 'ar' ? (
-                      <ArrowRight className="h-4 w-4 shrink-0" />
-                    ) : (
-                      <ArrowLeft className="h-4 w-4 shrink-0" />
-                    )}
-                    <LayoutGrid className="h-4 w-4 shrink-0" />
-                    <span>{t.launcherBackHome}</span>
-                  </button>
+              <div className="mb-5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('home')}
+                  className="flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+                >
+                  {lang === 'ar' ? (
+                    <ArrowRight className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <ArrowLeft className="h-4 w-4 shrink-0" />
+                  )}
+                  <LayoutGrid className="h-4 w-4 shrink-0" />
+                  <span>{t.launcherBackHome}</span>
+                </button>
 
-                  <nav
-                    aria-label="Sections"
-                    className="grid flex-1 grid-cols-2 gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white p-1.5 sm:inline-grid sm:flex-none sm:gap-2 dark:border-[#1E3A2D] dark:bg-[#0F2119]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('inventory')}
-                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-bold text-[#335947] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm dark:text-[#9EC0AE] dark:hover:bg-[#162E23]"
-                    >
-                      <Package className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{t.tabInventory}</span>
-                      <span className="tabular-nums opacity-80">({formatNumber(summary.totalReferences, lang)})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('customers')}
-                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-2.5 text-xs font-bold text-white transition-colors whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm dark:bg-[#10B981] dark:text-[#052E1C]"
-                    >
-                      <Users className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{t.tabCustomers}</span>
-                      <span className="tabular-nums opacity-80">
-                        ({formatNumber(customerSummary.totalCustomers, lang)})
-                      </span>
-                    </button>
-                  </nav>
+                <div className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#115E3B] px-4 text-sm font-bold text-white dark:bg-[#10B981] dark:text-[#052E1C]">
+                  <Users className="h-4 w-4 shrink-0" />
+                  <span>{t.tabCustomers}</span>
+                  <span className="tabular-nums opacity-80">
+                    ({formatNumber(customerSummary.totalCustomers, lang)})
+                  </span>
                 </div>
               </div>
             )}
