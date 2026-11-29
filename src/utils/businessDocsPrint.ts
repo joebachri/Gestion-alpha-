@@ -746,10 +746,8 @@ export async function printSalesQuoteDocument(
     title: `DEVIS ${quote.quoteNumber}`,
     subtitle: quote.quoteDate,
     storeName: sName,
-    generatedDate: quote.quoteDate,
+    generatedDate: '',
     metaPairs: [
-      { label: 'Date', value: quote.quoteDate },
-      { label: 'N° Devis', value: quote.quoteNumber },
       {
         label: 'Client',
         value: quote.customerName
