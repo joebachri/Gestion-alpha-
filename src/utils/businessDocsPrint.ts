@@ -366,22 +366,23 @@ export async function printExitSlipDocument(
   const sName = storeTitle(settings, lang);
   const items = bs.items || [];
   const totalQty = items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+  const clientWarehouseDisplay =
+    (bs.clientLabel || bs.targetWarehouseName || '')
+      .replace(/^CLIENT\s*:\s*Entrepôts?\s*:?\s*/i, '')
+      .trim() ||
+    bs.targetWarehouseName ||
+    '—';
   const spec: PrintableReportSpec = {
     title: `BON DE SORTIE ${bs.bsNumber}`,
-    subtitle: bs.exitDate,
+    subtitle: '',
     storeName: sName,
     generatedDate: bs.exitDate,
     metaPairs: [
-      { label: 'Date', value: bs.exitDate },
       { label: 'N° de bon de commande', value: bs.bcNumber || '—' },
-      { label: 'N° de bon de SORTIE', value: bs.bsNumber },
       { label: 'Entrepôt source', value: bs.sourceWarehouseName || '—' },
-      { label: 'CLIENT : Entrepôts', value: bs.clientLabel || bs.targetWarehouseName || '—' },
+      { label: 'CLIENT : Entrepôts', value: clientWarehouseDisplay },
     ],
-    kpis: [
-      { label: 'Articles', value: formatNumber(items.length, lang) },
-      { label: 'Quantité totale', value: formatNumber(totalQty, lang) },
-    ],
+    kpis: [],
     tables: [
       {
         columns: [
