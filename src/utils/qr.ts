@@ -464,10 +464,16 @@ export async function buildInvoiceReceiptBlob(
           },
         ];
 
+  const isBlDoc = invoice.documentType === 'bl';
   const activeSplits = (invoice.paymentBreakdown || []).filter((b) => (Number(b.amount) || 0) > 0);
-  const paymentBlockHeight = activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190;
+  const vatExtraHeight = !isBlDoc ? 92 : 0;
+  const paymentBlockHeight = (activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190) + vatExtraHeight;
   const metaCount =
-    2 + (invoice.customerName ? 1 : 0) + (invoice.warehouseName ? 1 : 0) + (invoice.notes ? 1 : 0);
+    2 +
+    (invoice.customerName ? 1 : 0) +
+    (!isBlDoc && invoice.customerAddress ? 1 : 0) +
+    (isBlDoc && invoice.warehouseName ? 1 : 0) +
+    (invoice.notes ? 1 : 0);
   const companyFooterHeight = companyLines.length > 0 ? companyLines.length * 24 + 28 : 0;
   const canvasHeight = Math.max(820, 380 + metaCount * 54 + items.length * 64 + paymentBlockHeight + companyFooterHeight);
 
@@ -491,7 +497,6 @@ export async function buildInvoiceReceiptBlob(
 
   ctx.fillStyle = '#A7F3D0';
   ctx.font = 'bold 21px monospace';
-  const isBlDoc = invoice.documentType === 'bl';
   ctx.fillText(
     `${isBlDoc ? (isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON') : (isAr ? 'فاتورة' : 'FACTURE')}  ${invoice.invoiceNumber} · ${invoice.saleDate}`,
     44,
@@ -555,7 +560,10 @@ export async function buildInvoiceReceiptBlob(
       : 'Client de passage',
     true
   );
-  if (invoice.warehouseName) {
+  if (!isBlDoc && invoice.customerAddress) {
+    drawMetaRow(isAr ? 'العنوان / Adresse' : 'Adresse', invoice.customerAddress);
+  }
+  if (isBlDoc && invoice.warehouseName) {
     drawMetaRow(isAr ? 'المستودع / Entrepôt' : 'Entrepôt / Magasin', invoice.warehouseName);
   }
   if (invoice.notes) {
@@ -644,10 +652,21 @@ export async function buildInvoiceReceiptBlob(
           } ........ ${formatCurrency(invoice.totalPrice, currency, lang)}`,
         ];
 
+  const tvaAmount = Math.round(invoice.totalPrice * 0.2 * 100) / 100;
+  const htAmount = Math.round((invoice.totalPrice - tvaAmount) * 100) / 100;
+  const vatLines = !isBlDoc
+    ? [
+        `TOTAL T.V.A. 20 % = ${formatCurrency(tvaAmount, currency, lang)}`,
+        `TOTAL H.T. = ${formatCurrency(htAmount, currency, lang)}`,
+        `TOTAL GÉNÉRAL = ${formatCurrency(invoice.totalPrice, currency, lang)}`,
+      ]
+    : [];
+
+  const summaryLines = [...vatLines, ...payLines];
   ctx.fillStyle = '#0B1F16';
   ctx.font = 'bold 18px system-ui, sans-serif';
   ctx.textAlign = 'right';
-  payLines.forEach((line, idx) => {
+  summaryLines.forEach((line, idx) => {
     ctx.fillText(line, canvas.width - 52, y + 122 + idx * 26);
   });
 

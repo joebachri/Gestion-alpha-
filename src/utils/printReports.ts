@@ -269,6 +269,15 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
     const isCopy = Boolean(filters.isCopy || (inv.printCount || 0) > 0);
     const isBl = inv.documentType === 'bl';
     const docPrefix = isBl ? t.posBlNumberLabel : t.posInvoiceNumber;
+    const tvaAmount = Math.round(inv.totalPrice * 0.2 * 100) / 100;
+    const htAmount = Math.round((inv.totalPrice - tvaAmount) * 100) / 100;
+    const factureSummaryLines = !isBl
+      ? [
+          `TOTAL T.V.A. 20 % = ${formatCurrency(tvaAmount, currency, lang)}`,
+          `TOTAL H.T. = ${formatCurrency(htAmount, currency, lang)}`,
+          `TOTAL GÉNÉRAL = ${formatCurrency(inv.totalPrice, currency, lang)}`,
+        ]
+      : [];
     return {
       title: `${docPrefix} ${inv.invoiceNumber}`,
       subtitle: isCopy ? `${t.invoiceCopyBadge} · ${inv.saleDate}` : inv.saleDate,
@@ -283,7 +292,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             ? `${inv.customerName}${inv.customerPhone ? ` (${inv.customerPhone})` : ''}`
             : t.posWalkInCustomer,
         },
-        ...(inv.warehouseName ? [{ label: t.productWarehouseLabel, value: inv.warehouseName }] : []),
+        ...(!isBl && inv.customerAddress ? [{ label: isAr ? 'العنوان' : 'Adresse', value: inv.customerAddress }] : []),
+        ...(isBl && inv.warehouseName ? [{ label: t.productWarehouseLabel, value: inv.warehouseName }] : []),
         ...(inv.notes ? [{ label: t.purchaseNotesLabel, value: inv.notes }] : []),
       ],
       kpis: [
@@ -318,7 +328,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
           ],
         },
       ],
-      paymentSummaryLines: formatPaymentBelowTableLines(inv, lang, currency),
+      paymentSummaryLines: [...factureSummaryLines, ...formatPaymentBelowTableLines(inv, lang, currency)],
       companyFooterLines: buildCompanyFooterLines(ctx.shopSettings, storeName, lang),
       footerNote: isCopy
         ? isAr

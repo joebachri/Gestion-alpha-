@@ -32,6 +32,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashVoucher,
+  CashVoucherPayload,
+  CreditSlip,
+  CreditSlipPayload,
   Customer,
   CustomerCategory,
   CustomerPayload,
@@ -45,17 +49,28 @@ import type {
   PosSummary,
   Product,
   PurchasePaymentMethod,
+  ReturnSlip,
+  ReturnSlipPayload,
+  SalesQuote,
+  SalesQuotePayload,
   ShopSettings,
   Warehouse,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from '../utils/creditWallet';
+import { generateMonthlyDocNumber, getYYMM } from '../utils/docNumbers';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { buildSalesReportExcelBlob } from '../utils/excel';
 import { saveOrShareBlob } from '../utils/download';
 import { openCashDrawer } from '../utils/printer';
 import { buildReportSpec, executeReportOutput } from '../utils/printReports';
+import {
+  expenseCategoryLabel,
+  printDailyCashBalanceDocument,
+  type DailyCashBalanceReportData,
+} from '../utils/businessDocsPrint';
+import { CaisseOperationsModals, type ActiveCaisseOpModal } from './CaisseOperationsModals';
 
 interface PosSalesModalProps {
   isOpen: boolean;
@@ -98,6 +113,24 @@ interface PosSalesModalProps {
   onOpenPortfolio?: () => void;
   onPortfolioChanged?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'warning') => void;
+  cashVouchers?: CashVoucher[];
+  creditSlips?: CreditSlip[];
+  salesQuotes?: SalesQuote[];
+  returnSlips?: ReturnSlip[];
+  onCreateCashVoucher?: (payload: CashVoucherPayload) => Promise<CashVoucher>;
+  onDeleteCashVoucher?: (id: string) => Promise<void>;
+  onCreateCreditSlip?: (payload: CreditSlipPayload) => Promise<CreditSlip>;
+  onDeleteCreditSlip?: (id: string) => Promise<void>;
+  onConvertCreditSlipsToInvoice?: (payload: {
+    customerId: string;
+    startDate?: string;
+    endDate?: string;
+    creditSlipIds?: string[];
+  }) => Promise<PosInvoice>;
+  onCreateSalesQuote?: (payload: SalesQuotePayload) => Promise<SalesQuote>;
+  onDeleteSalesQuote?: (id: string) => Promise<void>;
+  onCreateReturnSlip?: (payload: ReturnSlipPayload) => Promise<ReturnSlip>;
+  onDeleteReturnSlip?: (id: string) => Promise<void>;
 }
 
 interface CartLineItem {
@@ -164,9 +197,9 @@ function createEmptyInstrumentDrafts(
   };
 }
 
-function formatBlCode(seq: number): string {
+function formatBlCode(seq: number, dateStr?: string): string {
   const safe = Math.max(1, Math.floor(Number(seq) || 1));
-  return `BL-${String(safe).padStart(4, '0')}`;
+  return `BL${getYYMM(dateStr)}${String(safe).padStart(4, '0')}`;
 }
 
 function calcLineTotalDisplay(item: CartLineItem): number {
@@ -227,6 +260,19 @@ export function PosSalesModal({
   onOpenPortfolio,
   onPortfolioChanged,
   onNotify,
+  cashVouchers = [],
+  creditSlips = [],
+  salesQuotes = [],
+  returnSlips = [],
+  onCreateCashVoucher,
+  onDeleteCashVoucher,
+  onCreateCreditSlip,
+  onDeleteCreditSlip,
+  onConvertCreditSlipsToInvoice,
+  onCreateSalesQuote,
+  onDeleteSalesQuote,
+  onCreateReturnSlip,
+  onDeleteReturnSlip,
 }: PosSalesModalProps) {
   const t = translations[lang];
   const isCaisseMode = initialView === 'caisse';
@@ -271,6 +317,12 @@ export function PosSalesModal({
   const [customerId, setCustomerId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [customerAddress, setCustomerAddress] = useState('');
+  const [posDocumentType, setPosDocumentType] = useState<'bl' | 'facture'>('bl');
+  const [activeCaisseOp, setActiveCaisseOp] = useState<ActiveCaisseOpModal>('none');
+  const [salesCatFilter, setSalesCatFilter] = useState<string>('all');
+  const [payCatFilter, setPayCatFilter] = useState<string>('all');
+  const [expCatFilter, setExpCatFilter] = useState<string>('all');
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [customerSearchInput, setCustomerSearchInput] = useState('');
   const [showNewCustomerForm, setShowNewCustomerForm] = useState(false);
@@ -348,10 +400,13 @@ export function PosSalesModal({
     setPriceEditMode(false);
     setConfirmClearBl(false);
     setEditingBlSeq(false);
-    setBlSeqInput(formatBlCode(summary.nextBlSeq || 1));
+    setBlSeqInput(formatBlCode(summary.nextBlSeq || 1, todayStr));
     setCustomerId('');
     setCustomerName('');
     setCustomerPhone('');
+    setCustomerAddress('');
+    setPosDocumentType('bl');
+    setActiveCaisseOp('none');
     setCustomerModalOpen(false);
     setPaymentModalOpen(false);
     setPaymentMode('single');
@@ -387,7 +442,12 @@ export function PosSalesModal({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [searchDropdownOpen]);
 
-  const currentBlLabel = formatBlCode(summary.nextBlSeq || 1);
+  const currentBlLabel = formatBlCode(summary.nextBlSeq || 1, saleDate);
+  const currentFacLabel = useMemo(
+    () => generateMonthlyDocNumber('FAC', invoices.map((i) => i.invoiceNumber), saleDate),
+    [invoices, saleDate]
+  );
+  const currentPosDocLabel = posDocumentType === 'facture' ? currentFacLabel : currentBlLabel;
 
   const filteredAvailableProducts = useMemo(() => {
     const q = productSearchInput.trim().toLowerCase();
@@ -489,6 +549,186 @@ export function PosSalesModal({
     invoices,
     storeName,
     currency,
+    lang,
+  ]);
+
+  // 2-Part Daily Cash Balance Data (Spec #7: Les dépenses à gauche | LES Ventes + Mode de paiement à droite)
+  const dailyCashBalanceData = useMemo<DailyCashBalanceReportData>(() => {
+    const withinDaily = (dateStr: string | undefined, createdAt?: string) => {
+      const d = (dateStr || '').slice(0, 10);
+      if (dailyStartDate && (!d || d < dailyStartDate)) return false;
+      if (dailyEndDate && (!d || d > dailyEndDate)) return false;
+      if (dailyPreset === 'morning' || dailyPreset === 'afternoon') {
+        const hourMatch = (createdAt || '').match(/T(\d{2}):/);
+        const hour = hourMatch ? Number(hourMatch[1]) : 12;
+        if (dailyPreset === 'morning' && hour >= 13) return false;
+        if (dailyPreset === 'afternoon' && hour < 13) return false;
+      }
+      return true;
+    };
+
+    const dayInvoices = invoices.filter((i) => withinDaily(i.saleDate, i.createdAt));
+    const dayBcrts = creditSlips.filter((s) => withinDaily(s.slipDate, s.createdAt));
+    const dayVouchers = cashVouchers.filter((v) => withinDaily(v.voucherDate, v.createdAt));
+    const dayReturns = returnSlips.filter((r) => withinDaily(r.returnDate, r.createdAt));
+
+    // LES Ventes (BL, FAC, B de crédit, autres)
+    const blInvs = dayInvoices.filter((i) => (i.documentType || 'facture') === 'bl');
+    const facInvs = dayInvoices.filter((i) => (i.documentType || 'facture') === 'facture');
+    const inVouchers = dayVouchers.filter((v) => v.direction === 'in');
+
+    const allSalesRows = [
+      {
+        key: 'BL',
+        qnt: blInvs.length,
+        designation: 'BL',
+        total: blInvs.reduce((s, i) => s + (Number(i.totalPrice) || 0), 0),
+      },
+      {
+        key: 'FAC',
+        qnt: facInvs.length,
+        designation: 'FAC',
+        total: facInvs.reduce((s, i) => s + (Number(i.totalPrice) || 0), 0),
+      },
+      {
+        key: 'B de crédit',
+        qnt: dayBcrts.length,
+        designation: 'B de crédit',
+        total: dayBcrts.reduce((s, b) => s + (Number(b.totalAmount) || 0), 0),
+      },
+      {
+        key: 'autres',
+        qnt: inVouchers.length,
+        designation: 'autres',
+        total: inVouchers.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+      },
+    ];
+    const salesRows =
+      salesCatFilter === 'all'
+        ? allSalesRows
+        : allSalesRows.filter((r) => r.key === salesCatFilter);
+    const salesTotal = salesRows.reduce((s, r) => s + r.total, 0);
+
+    // Mode de paiement (chèque, carte de crédit, lettre de change, espèces, virement, autre)
+    const payBuckets: Record<string, { qnt: number; total: number }> = {
+      check: { qnt: 0, total: 0 },
+      card: { qnt: 0, total: 0 },
+      bill_of_exchange: { qnt: 0, total: 0 },
+      cash: { qnt: 0, total: 0 },
+      transfer: { qnt: 0, total: 0 },
+      other: { qnt: 0, total: 0 },
+    };
+    for (const inv of dayInvoices) {
+      if (inv.paymentBreakdown && inv.paymentBreakdown.length > 0) {
+        for (const sp of inv.paymentBreakdown) {
+          const amt = Number(sp.amount) || 0;
+          if (amt <= 0) continue;
+          const k = payBuckets[sp.method] ? sp.method : 'other';
+          payBuckets[k].qnt += 1;
+          payBuckets[k].total += amt;
+        }
+      } else {
+        const k = payBuckets[inv.paymentMethod] ? inv.paymentMethod : 'other';
+        payBuckets[k].qnt += 1;
+        payBuckets[k].total += Number(inv.totalPrice) || 0;
+      }
+    }
+    const payDefs: Array<{ key: string; designation: string }> = [
+      { key: 'check', designation: 'chèque' },
+      { key: 'card', designation: 'carte de crédit' },
+      { key: 'bill_of_exchange', designation: 'lettre de change' },
+      { key: 'cash', designation: 'espèces' },
+      { key: 'transfer', designation: 'virement' },
+      { key: 'other', designation: 'autre' },
+    ];
+    const allPaymentRows = payDefs.map((d) => ({
+      key: d.key,
+      qnt: payBuckets[d.key].qnt,
+      designation: d.designation,
+      total: payBuckets[d.key].total,
+    }));
+    const paymentRows =
+      payCatFilter === 'all'
+        ? allPaymentRows
+        : allPaymentRows.filter((r) => r.key === payCatFilter);
+    const paymentTotal = paymentRows.reduce((s, r) => s + r.total, 0);
+
+    // Les dépenses (facture d'électricité, facture de téléphone, facture fournisseur, facture de loyer, transports, RETOUR, AVOIR, autre)
+    const outVouchers = dayVouchers.filter((v) => v.direction === 'out');
+    const expCats = [
+      'electricity',
+      'phone',
+      'supplier',
+      'rent',
+      'transport',
+      'RETOUR',
+      'AVOIR',
+      'other',
+    ] as const;
+    const allExpenseRows = expCats.map((cat) => {
+      if (cat === 'RETOUR') {
+        const rets = dayReturns.filter((r) => r.returnType === 'retour' || r.returnType === 'retour_credit');
+        const vRets = outVouchers.filter((v) => v.category === 'return');
+        return {
+          key: 'RETOUR',
+          qnt: rets.length + vRets.length,
+          designation: 'RETOUR',
+          total:
+            rets.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0) +
+            vRets.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+        };
+      }
+      if (cat === 'AVOIR') {
+        const avs = dayReturns.filter((r) => r.returnType === 'avoir');
+        const vAvs = outVouchers.filter((v) => v.category === 'avoir');
+        return {
+          key: 'AVOIR',
+          qnt: avs.length + vAvs.length,
+          designation: 'AVOIR',
+          total:
+            avs.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0) +
+            vAvs.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+        };
+      }
+      const matched = outVouchers.filter((v) => v.category === cat);
+      return {
+        key: cat,
+        qnt: matched.length,
+        designation: expenseCategoryLabel(cat, lang),
+        total: matched.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
+      };
+    });
+    const expensesRows =
+      expCatFilter === 'all'
+        ? allExpenseRows
+        : allExpenseRows.filter((r) => r.key === expCatFilter);
+    const expensesTotal = expensesRows.reduce((s, r) => s + r.total, 0);
+
+    const dateLabel =
+      dailyStartDate && dailyEndDate && dailyStartDate !== dailyEndDate
+        ? `${dailyStartDate} → ${dailyEndDate}`
+        : dailyStartDate || new Date().toISOString().slice(0, 10);
+
+    return {
+      dateLabel,
+      expensesRows: expensesRows.map(({ qnt, designation, total }) => ({ qnt, designation, total })),
+      expensesTotal,
+      salesRows: salesRows.map(({ qnt, designation, total }) => ({ qnt, designation, total })),
+      salesTotal,
+      paymentRows: paymentRows.map(({ qnt, designation, total }) => ({ qnt, designation, total })),
+      paymentTotal,
+    };
+  }, [
+    invoices,
+    creditSlips,
+    cashVouchers,
+    returnSlips,
+    dailyStartDate,
+    dailyEndDate,
+    dailyPreset,
+    salesCatFilter,
+    payCatFilter,
+    expCatFilter,
     lang,
   ]);
 
@@ -824,6 +1064,7 @@ export function PosSalesModal({
     setCustomerId('');
     setCustomerName('');
     setCustomerPhone('');
+    setCustomerAddress('');
     setProductSearchInput('');
     setSearchDropdownOpen(false);
     setConfirmClearBl(false);
@@ -859,6 +1100,7 @@ export function PosSalesModal({
       setCustomerId(created.id);
       setCustomerName(created.name);
       setCustomerPhone(created.phone);
+      setCustomerAddress(created.address || created.city || '');
       setNewCustName('');
       setNewCustPhone('');
       setNewCustCity('');
@@ -1005,12 +1247,13 @@ export function PosSalesModal({
         customerId: customerId || undefined,
         customerName: customerName.trim() || t.posWalkInShort,
         customerPhone: customerPhone.trim(),
+        customerAddress: customerAddress.trim(),
         paymentMethod: finalMethod,
         paymentBreakdown: breakdown,
         paymentInstruments:
           paymentInstrumentsPayload.length > 0 ? paymentInstrumentsPayload : undefined,
-        documentType: 'bl',
-        blNumber: currentBlLabel,
+        documentType: posDocumentType,
+        blNumber: posDocumentType === 'bl' ? currentBlLabel : undefined,
         saleDate: saleDate || new Date().toISOString().slice(0, 10),
         notes: notes.trim(),
         source: 'pos_manual',
@@ -1022,6 +1265,7 @@ export function PosSalesModal({
         setCustomerId('');
         setCustomerName('');
         setCustomerPhone('');
+        setCustomerAddress('');
         setNotes('');
         setSplitAmounts({ cash: '', check: '', bill_of_exchange: '', card: '', credit: '' });
         setInstrumentDrafts(
@@ -1088,16 +1332,30 @@ export function PosSalesModal({
     setDailyRunningOutput(true);
     try {
       const stamp = `${dailyStartDate || 'debut'}_${dailyEndDate || 'fin'}`;
-      const outcome = await executeReportOutput({
-        mode,
-        spec: dailyReportSpec,
-        filename: `recette-caisse-${stamp}.pdf`,
-        lang,
-      });
-      if (outcome === 'pdf_fallback') {
-        onNotify?.(t.reportPrintBlockedPdfToast);
+      if (mode === 'print') {
+        const outcome = await printDailyCashBalanceDocument(
+          dailyCashBalanceData,
+          shopSettings,
+          currency,
+          lang
+        );
+        if (outcome === 'pdf_fallback') {
+          onNotify?.(t.reportPrintBlockedPdfToast);
+        } else {
+          onNotify?.(`${t.reportGeneratedToast} ${t.dailyBalanceTitle}`);
+        }
       } else {
-        onNotify?.(`${t.reportGeneratedToast} ${dailyReportSpec.title}`);
+        const outcome = await executeReportOutput({
+          mode,
+          spec: dailyReportSpec,
+          filename: `bilan-caisse-${stamp}.pdf`,
+          lang,
+        });
+        if (outcome === 'pdf_fallback') {
+          onNotify?.(t.reportPrintBlockedPdfToast);
+        } else {
+          onNotify?.(`${t.reportGeneratedToast} ${t.dailyBalanceTitle}`);
+        }
       }
     } finally {
       setDailyRunningOutput(false);
@@ -1342,6 +1600,32 @@ export function PosSalesModal({
                       </button>
                     )}
 
+                    {/* BL vs Facture (FC) emission selector */}
+                    <div className="inline-flex rounded-xl border border-[#DCE7E0] bg-white p-1 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                      <button
+                        type="button"
+                        onClick={() => setPosDocumentType('bl')}
+                        className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition-colors ${
+                          posDocumentType === 'bl'
+                            ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
+                            : 'text-[#335947] dark:text-[#9EC0AE]'
+                        }`}
+                      >
+                        BL ({currentBlLabel})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPosDocumentType('facture')}
+                        className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition-colors ${
+                          posDocumentType === 'facture'
+                            ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
+                            : 'text-[#335947] dark:text-[#9EC0AE]'
+                        }`}
+                      >
+                        FC ({currentFacLabel})
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => setCustomerModalOpen(true)}
@@ -1371,15 +1655,51 @@ export function PosSalesModal({
                     <button
                       type="button"
                       onClick={() => {
-                        setDailyValidated(false);
+                        setDailyValidated(true);
                         setDailySummaryOpen(true);
                       }}
                       className="flex min-h-[42px] items-center gap-2 rounded-xl border border-[#115E3B]/35 bg-[#ECF7F1] px-4 text-xs font-bold text-[#115E3B] hover:bg-[#DCF0E4] whitespace-nowrap dark:border-[#10B981]/35 dark:bg-[#132B20] dark:text-[#34D399]"
                     >
                       <BarChart3 className="h-4 w-4 shrink-0" />
-                      <span>{t.posDailySummaryBtn}</span>
+                      <span>{t.dailyBalanceButton}</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Devis (D), Retour / Avoir */}
+                <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => setActiveCaisseOp('bcss')}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                  >
+                    <Vault className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                    <span>{t.cashVoucherButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCaisseOp('bcrt')}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                  >
+                    <CreditCard className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                    <span>{t.creditSlipButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCaisseOp('devis')}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                    <span>{t.devisButton}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCaisseOp('retour')}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                    <span>{t.returnsButton}</span>
+                  </button>
                 </div>
 
                 {/* Product Search Engine Bar (Item 1) + BL Table (Items 1-6) */}
@@ -1850,10 +2170,10 @@ export function PosSalesModal({
                       }`}
                     >
                       {dt === 'all'
-                        ? t.posFilterAll
+                        ? t.facturesTabAll
                         : dt === 'bl'
-                        ? t.posInvoicesFilterBl
-                        : t.posInvoicesFilterFactures}
+                        ? t.facturesTabBl
+                        : t.facturesTabFc}
                     </button>
                   ))}
                 </div>
@@ -2523,102 +2843,160 @@ export function PosSalesModal({
                 </button>
               </div>
 
-              {/* Preview + Print / Download once Validated */}
+              {/* 2-Part Bilan Journalier de la Caisse (Les dépenses à gauche | LES Ventes + Mode de paiement à droite) */}
               {dailyValidated && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {dailyReportSpec.kpis.map((kpi, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-xl border border-[#DCE7E0] bg-[#ECF7F1]/70 p-3 dark:border-[#1E3A2D] dark:bg-[#132B20]/70"
-                      >
-                        <span className="block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {kpi.label}
-                        </span>
-                        <span className="tabular-nums mt-0.5 block text-base font-extrabold text-[#115E3B] dark:text-[#34D399]">
-                          {kpi.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-
-                  {dailyReportSpec.tables.map((tbl, tIdx) => (
-                    <div key={tIdx} className="space-y-1.5">
-                      {tbl.heading && (
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-[#335947] dark:text-[#9EC0AE]">
-                          {tbl.heading}
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    {/* LEFT PART: Les dépenses */}
+                    <div className="space-y-2 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#115E3B] dark:text-[#34D399]">
+                          {t.dailyBalanceExpensesHeading}
                         </h4>
-                      )}
-                      <div className="max-h-56 overflow-auto rounded-xl border border-[#DCE7E0] dark:border-[#1E3A2D]">
+                        <select
+                          value={expCatFilter}
+                          onChange={(e) => setExpCatFilter(e.target.value)}
+                          className="min-h-[34px] rounded-lg border border-[#DCE7E0] bg-white px-2 text-xs text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                        >
+                          <option value="all">{t.facturesTabAll}</option>
+                          <option value="electricity">{expenseCategoryLabel('electricity', lang)}</option>
+                          <option value="phone">{expenseCategoryLabel('phone', lang)}</option>
+                          <option value="supplier">{expenseCategoryLabel('supplier', lang)}</option>
+                          <option value="rent">{expenseCategoryLabel('rent', lang)}</option>
+                          <option value="transport">{expenseCategoryLabel('transport', lang)}</option>
+                          <option value="RETOUR">RETOUR</option>
+                          <option value="AVOIR">AVOIR</option>
+                          <option value="other">{expenseCategoryLabel('other', lang)}</option>
+                        </select>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]">
                         <table className="w-full border-collapse text-xs">
-                          <thead className="sticky top-0 bg-[#115E3B] text-white dark:bg-[#132B20]">
+                          <thead className="bg-[#115E3B] text-white dark:bg-[#132B20]">
                             <tr>
-                              {tbl.columns.map((col, cIdx) => (
-                                <th
-                                  key={cIdx}
-                                  className={`px-3 py-2 font-bold whitespace-nowrap ${
-                                    col.align === 'right' ? 'text-end' : 'text-start'
-                                  }`}
-                                >
-                                  {col.label}
-                                </th>
-                              ))}
+                              <th className="w-16 px-2.5 py-2 text-end font-bold">QNT</th>
+                              <th className="px-2.5 py-2 text-start font-bold">DESIGNATION</th>
+                              <th className="px-2.5 py-2 text-end font-bold">TOTAL</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#DCE7E0] dark:divide-[#1E3A2D]">
-                            {tbl.rows.length === 0 ? (
-                              <tr>
-                                <td
-                                  colSpan={tbl.columns.length}
-                                  className="px-4 py-4 text-center text-[#6B8A79]"
-                                >
-                                  {t.reportNoDataForFilters}
-                                </td>
+                            {dailyCashBalanceData.expensesRows.map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end">{formatNumber(row.qnt, lang)}</td>
+                                <td className="px-2.5 py-1.5">{row.designation}</td>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end font-semibold">{formatCurrency(row.total, currency, lang)}</td>
                               </tr>
-                            ) : (
-                              tbl.rows.map((row, rIdx) => (
-                                <tr
-                                  key={rIdx}
-                                  className="hover:bg-[#F7FAF8] dark:hover:bg-[#0B1913]"
-                                >
-                                  {row.map((cell, cIdx) => (
-                                    <td
-                                      key={cIdx}
-                                      className={`tabular-nums px-3 py-2 text-[#0B1F16] dark:text-[#F2F9F5] ${
-                                        tbl.columns[cIdx]?.align === 'right'
-                                          ? 'text-end font-semibold'
-                                          : 'text-start'
-                                      }`}
-                                    >
-                                      {cell}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))
-                            )}
+                            ))}
                           </tbody>
-                          {tbl.totalsRow && (
-                            <tfoot className="bg-[#ECF7F1] font-extrabold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
-                              <tr>
-                                {tbl.totalsRow.map((cell, cIdx) => (
-                                  <td
-                                    key={cIdx}
-                                    className={`tabular-nums px-3 py-2 ${
-                                      tbl.columns[cIdx]?.align === 'right'
-                                        ? 'text-end'
-                                        : 'text-start'
-                                    }`}
-                                  >
-                                    {cell}
-                                  </td>
-                                ))}
-                              </tr>
-                            </tfoot>
-                          )}
+                          <tfoot className="bg-[#ECF7F1] font-extrabold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
+                            <tr>
+                              <td className="tabular-nums px-2.5 py-2 text-end">
+                                {formatNumber(dailyCashBalanceData.expensesRows.reduce((s, r) => s + r.qnt, 0), lang)}
+                              </td>
+                              <td className="px-2.5 py-2">TOTAL</td>
+                              <td className="tabular-nums px-2.5 py-2 text-end">{formatCurrency(dailyCashBalanceData.expensesTotal, currency, lang)}</td>
+                            </tr>
+                          </tfoot>
                         </table>
                       </div>
                     </div>
-                  ))}
+
+                    {/* RIGHT PART: LES Ventes + Mode de paiement */}
+                    <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#115E3B] dark:text-[#34D399]">
+                          {t.dailyBalanceSalesHeading}
+                        </h4>
+                        <select
+                          value={salesCatFilter}
+                          onChange={(e) => setSalesCatFilter(e.target.value)}
+                          className="min-h-[34px] rounded-lg border border-[#DCE7E0] bg-white px-2 text-xs text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                        >
+                          <option value="all">{t.facturesTabAll}</option>
+                          <option value="BL">BL</option>
+                          <option value="FAC">FAC</option>
+                          <option value="B de crédit">B de crédit</option>
+                          <option value="autres">autres</option>
+                        </select>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                        <table className="w-full border-collapse text-xs">
+                          <thead className="bg-[#115E3B] text-white dark:bg-[#132B20]">
+                            <tr>
+                              <th className="w-16 px-2.5 py-2 text-end font-bold">QNT</th>
+                              <th className="px-2.5 py-2 text-start font-bold">DESIGNATION</th>
+                              <th className="px-2.5 py-2 text-end font-bold">TOTAL</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#DCE7E0] dark:divide-[#1E3A2D]">
+                            {dailyCashBalanceData.salesRows.map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end">{formatNumber(row.qnt, lang)}</td>
+                                <td className="px-2.5 py-1.5">{row.designation}</td>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end font-semibold">{formatCurrency(row.total, currency, lang)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot className="bg-[#ECF7F1] font-extrabold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
+                            <tr>
+                              <td className="tabular-nums px-2.5 py-2 text-end">
+                                {formatNumber(dailyCashBalanceData.salesRows.reduce((s, r) => s + r.qnt, 0), lang)}
+                              </td>
+                              <td className="px-2.5 py-2">TOTAL</td>
+                              <td className="tabular-nums px-2.5 py-2 text-end">{formatCurrency(dailyCashBalanceData.salesTotal, currency, lang)}</td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#335947] dark:text-[#9EC0AE]">
+                          {t.dailyBalancePayHeading}
+                        </h4>
+                        <select
+                          value={payCatFilter}
+                          onChange={(e) => setPayCatFilter(e.target.value)}
+                          className="min-h-[34px] rounded-lg border border-[#DCE7E0] bg-white px-2 text-xs text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                        >
+                          <option value="all">{t.facturesTabAll}</option>
+                          <option value="check">chèque</option>
+                          <option value="card">carte de crédit</option>
+                          <option value="bill_of_exchange">lettre de change</option>
+                          <option value="cash">espèces</option>
+                          <option value="transfer">virement</option>
+                          <option value="other">autre</option>
+                        </select>
+                      </div>
+                      <div className="overflow-hidden rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                        <table className="w-full border-collapse text-xs">
+                          <thead className="bg-[#115E3B] text-white dark:bg-[#132B20]">
+                            <tr>
+                              <th className="w-16 px-2.5 py-2 text-end font-bold">QNT</th>
+                              <th className="px-2.5 py-2 text-start font-bold">DESIGNATION</th>
+                              <th className="px-2.5 py-2 text-end font-bold">TOTAL</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#DCE7E0] dark:divide-[#1E3A2D]">
+                            {dailyCashBalanceData.paymentRows.map((row, idx) => (
+                              <tr key={idx}>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end">{formatNumber(row.qnt, lang)}</td>
+                                <td className="px-2.5 py-1.5">{row.designation}</td>
+                                <td className="tabular-nums px-2.5 py-1.5 text-end font-semibold">{formatCurrency(row.total, currency, lang)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot className="bg-[#ECF7F1] font-extrabold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
+                            <tr>
+                              <td className="tabular-nums px-2.5 py-2 text-end">
+                                {formatNumber(dailyCashBalanceData.paymentRows.reduce((s, r) => s + r.qnt, 0), lang)}
+                              </td>
+                              <td className="px-2.5 py-2">TOTAL</td>
+                              <td className="tabular-nums px-2.5 py-2 text-end">{formatCurrency(dailyCashBalanceData.paymentTotal, currency, lang)}</td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <button
@@ -2684,6 +3062,7 @@ export function PosSalesModal({
                     setCustomerId('');
                     setCustomerName('');
                     setCustomerPhone('');
+                    setCustomerAddress('');
                     setCustomerModalOpen(false);
                   }}
                   className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-bold text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
@@ -2785,6 +3164,7 @@ export function PosSalesModal({
                           setCustomerId(c.id);
                           setCustomerName(c.name);
                           setCustomerPhone(c.phone);
+                          setCustomerAddress(c.address || c.city || '');
                           setCustomerModalOpen(false);
                           if (cStats.status === 'approaching' || cStats.status === 'exceeded') {
                             onNotify?.(
@@ -2871,7 +3251,7 @@ export function PosSalesModal({
                     {t.posPaymentModalTitle}
                   </h3>
                   <p className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                    {currentBlLabel} · {customerName.trim() || t.posWalkInShort} · {cartTotalUnits}{' '}
+                    {currentPosDocLabel} · {customerName.trim() || t.posWalkInShort} · {cartTotalUnits}{' '}
                     {t.articlesUnit}
                   </p>
                 </div>
@@ -2887,14 +3267,47 @@ export function PosSalesModal({
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
               {/* Total Banner */}
-              <div className="flex items-center justify-between rounded-2xl border border-[#115E3B]/30 bg-[#ECF7F1] px-4 py-3 dark:border-[#10B981]/30 dark:bg-[#132B20]">
-                <span className="text-xs font-bold text-[#335947] dark:text-[#9EC0AE]">
-                  TOTAL ({t.posNbreArt}: {formatNumber(cartTotalUnits, lang)})
-                </span>
-                <span className="tabular-nums font-display text-2xl font-extrabold text-[#115E3B] dark:text-[#34D399]">
-                  {formatNumber(cartGrandTotalDisplay, lang)} {currency}
-                </span>
+              <div className="rounded-2xl border border-[#115E3B]/30 bg-[#ECF7F1] px-4 py-3 dark:border-[#10B981]/30 dark:bg-[#132B20]">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#335947] dark:text-[#9EC0AE]">
+                    TOTAL ({t.posNbreArt}: {formatNumber(cartTotalUnits, lang)})
+                  </span>
+                  <span className="tabular-nums font-display text-2xl font-extrabold text-[#115E3B] dark:text-[#34D399]">
+                    {formatNumber(cartGrandTotalDisplay, lang)} {currency}
+                  </span>
+                </div>
+                {posDocumentType === 'facture' && (
+                  <div className="mt-2 space-y-0.5 border-t border-[#115E3B]/20 pt-2 text-[11px] tabular-nums text-[#335947] dark:text-[#9EC0AE]">
+                    <div className="flex justify-between">
+                      <span>TOTAL T.V.A. 20 % =</span>
+                      <strong>{formatNumber(Math.round(cartGrandTotalDisplay * 0.2 * 100) / 100, lang)} {currency}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>TOTAL H.T. =</span>
+                      <strong>{formatNumber(Math.round((cartGrandTotalDisplay - cartGrandTotalDisplay * 0.2) * 100) / 100, lang)} {currency}</strong>
+                    </div>
+                    <div className="flex justify-between font-bold text-[#115E3B] dark:text-[#34D399]">
+                      <span>TOTAL GÉNÉRAL =</span>
+                      <span>{formatNumber(cartGrandTotalDisplay, lang)} {currency}</span>
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {posDocumentType === 'facture' && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.posCustomerAddressLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={customerAddress}
+                    onChange={(e) => setCustomerAddress(e.target.value)}
+                    placeholder={t.posCustomerAddressLabel}
+                    className={inputClass}
+                  />
+                </div>
+              )}
 
               {/* Payment Mode Switcher: Simple vs Combined */}
               <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -3510,6 +3923,41 @@ export function PosSalesModal({
           </div>
         </div>
       )}
+
+      <CaisseOperationsModals
+        activeModal={activeCaisseOp}
+        lang={lang}
+        currency={currency}
+        shopSettings={shopSettings || {}}
+        products={products}
+        customers={customers}
+        invoices={invoices}
+        cashVouchers={cashVouchers}
+        creditSlips={creditSlips}
+        salesQuotes={salesQuotes}
+        returnSlips={returnSlips}
+        onClose={() => setActiveCaisseOp('none')}
+        onCreateCashVoucher={
+          onCreateCashVoucher || (() => Promise.reject(new Error('Not configured')))
+        }
+        onDeleteCashVoucher={onDeleteCashVoucher || (async () => {})}
+        onCreateCreditSlip={
+          onCreateCreditSlip || (() => Promise.reject(new Error('Not configured')))
+        }
+        onDeleteCreditSlip={onDeleteCreditSlip || (async () => {})}
+        onConvertCreditSlipsToInvoice={
+          onConvertCreditSlipsToInvoice || (() => Promise.reject(new Error('Not configured')))
+        }
+        onCreateSalesQuote={
+          onCreateSalesQuote || (() => Promise.reject(new Error('Not configured')))
+        }
+        onDeleteSalesQuote={onDeleteSalesQuote || (async () => {})}
+        onCreateReturnSlip={
+          onCreateReturnSlip || (() => Promise.reject(new Error('Not configured')))
+        }
+        onDeleteReturnSlip={onDeleteReturnSlip || (async () => {})}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

@@ -2,12 +2,19 @@ import JSZip from 'jszip';
 import type {
   AppFullBackupManifest,
   AppFullBackupPayload,
+  CashVoucher,
+  CreditSlip,
   Customer,
+  EntrySlip,
+  ExitSlip,
   InventoryAdjustment,
   PaymentInstrument,
   PosInvoice,
   Product,
   ProductHistoryEvent,
+  PurchaseOrder,
+  ReturnSlip,
+  SalesQuote,
   ShopSettings,
   Supplier,
   Warehouse,
@@ -71,6 +78,13 @@ export function createBackupManifest(
       salesInvoices: data.salesInvoices.length,
       paymentInstruments: data.paymentInstruments.length,
       inventoryAdjustments: data.inventoryAdjustments.length,
+      purchaseOrders: (data.purchaseOrders || []).length,
+      entrySlips: (data.entrySlips || []).length,
+      exitSlips: (data.exitSlips || []).length,
+      cashVouchers: (data.cashVouchers || []).length,
+      creditSlips: (data.creditSlips || []).length,
+      salesQuotes: (data.salesQuotes || []).length,
+      returnSlips: (data.returnSlips || []).length,
     },
   };
 }
@@ -104,15 +118,47 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
         productHistory: payload.productHistory,
         warehouses: payload.warehouses,
         inventoryAdjustments: payload.inventoryAdjustments,
+        entrySlips: payload.entrySlips || [],
+        exitSlips: payload.exitSlips || [],
       },
       null,
       2
     )
   );
-  zip.file('data/ventes.json', JSON.stringify({ salesInvoices: payload.salesInvoices }, null, 2));
+  zip.file(
+    'data/ventes.json',
+    JSON.stringify(
+      {
+        salesInvoices: payload.salesInvoices,
+        creditSlips: payload.creditSlips || [],
+        salesQuotes: payload.salesQuotes || [],
+        returnSlips: payload.returnSlips || [],
+      },
+      null,
+      2
+    )
+  );
   zip.file(
     'data/achats.json',
-    JSON.stringify({ customerPurchases, supplierPurchases }, null, 2)
+    JSON.stringify(
+      {
+        customerPurchases,
+        supplierPurchases,
+        purchaseOrders: payload.purchaseOrders || [],
+      },
+      null,
+      2
+    )
+  );
+  zip.file(
+    'data/caisse.json',
+    JSON.stringify(
+      {
+        cashVouchers: payload.cashVouchers || [],
+      },
+      null,
+      2
+    )
   );
   zip.file('data/clients.json', JSON.stringify({ customers: payload.customers }, null, 2));
   zip.file('data/fournisseurs.json', JSON.stringify({ suppliers: payload.suppliers }, null, 2));
@@ -178,6 +224,13 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
     `- Clients : ${payload.manifest.counts.customers} (${payload.manifest.counts.customerPurchases} achats, ${payload.manifest.counts.customerCreditTransactions} opérations crédit)`,
     `- Fournisseurs : ${payload.manifest.counts.suppliers} (${payload.manifest.counts.supplierPurchases} approvisionnements)`,
     `- Factures & Ventes POS (BL) : ${payload.manifest.counts.salesInvoices}`,
+    `- Bons de commande (BC) : ${payload.manifest.counts.purchaseOrders ?? 0}`,
+    `- Bons d'entrée (BE) : ${payload.manifest.counts.entrySlips ?? 0}`,
+    `- Bons de sortie (BS) : ${payload.manifest.counts.exitSlips ?? 0}`,
+    `- Bons de caisse (BCSS) : ${payload.manifest.counts.cashVouchers ?? 0}`,
+    `- Bons de crédit (BCRT) : ${payload.manifest.counts.creditSlips ?? 0}`,
+    `- Devis (D) : ${payload.manifest.counts.salesQuotes ?? 0}`,
+    `- Retours / Avoirs : ${payload.manifest.counts.returnSlips ?? 0}`,
     `- Portefeuille effets : ${payload.manifest.counts.paymentInstruments}`,
     '',
     'Restauration :',
@@ -235,47 +288,58 @@ export async function parseBackupZip(
     }
   } else {
     // Fallback reconstruction from categorized files if backup-data.json was omitted
-    const stocksEntry = zip.file('data/stocks.json');
-    const ventesEntry = zip.file('data/ventes.json');
-    const clientsEntry = zip.file('data/clients.json');
-    const fournisseursEntry = zip.file('data/fournisseurs.json');
-    const portefeuilleEntry = zip.file('data/portefeuille.json');
-    const parametresEntry = zip.file('data/parametres.json');
-    const manifestEntry = zip.file('manifest.json');
-    if (!stocksEntry && !clientsEntry && !ventesEntry) {
-      throw new Error('INVALID_BACKUP_ARCHIVE');
+      const stocksEntry = zip.file('data/stocks.json');
+      const ventesEntry = zip.file('data/ventes.json');
+      const achatsEntry = zip.file('data/achats.json');
+      const caisseEntry = zip.file('data/caisse.json');
+      const clientsEntry = zip.file('data/clients.json');
+      const fournisseursEntry = zip.file('data/fournisseurs.json');
+      const portefeuilleEntry = zip.file('data/portefeuille.json');
+      const parametresEntry = zip.file('data/parametres.json');
+      const manifestEntry = zip.file('manifest.json');
+      if (!stocksEntry && !clientsEntry && !ventesEntry) {
+        throw new Error('INVALID_BACKUP_ARCHIVE');
+      }
+      try {
+        const stocks = stocksEntry ? JSON.parse(await stocksEntry.async('string')) : {};
+        const ventes = ventesEntry ? JSON.parse(await ventesEntry.async('string')) : {};
+        const achats = achatsEntry ? JSON.parse(await achatsEntry.async('string')) : {};
+        const caisse = caisseEntry ? JSON.parse(await caisseEntry.async('string')) : {};
+        const clients = clientsEntry ? JSON.parse(await clientsEntry.async('string')) : {};
+        const fournisseurs = fournisseursEntry
+          ? JSON.parse(await fournisseursEntry.async('string'))
+          : {};
+        const portefeuille = portefeuilleEntry
+          ? JSON.parse(await portefeuilleEntry.async('string'))
+          : {};
+        const parametres = parametresEntry ? JSON.parse(await parametresEntry.async('string')) : {};
+        const manifest = manifestEntry ? JSON.parse(await manifestEntry.async('string')) : undefined;
+        rawData = {
+          manifest,
+          products: stocks.products || [],
+          productHistory: stocks.productHistory || [],
+          warehouses: stocks.warehouses || [],
+          inventoryAdjustments: stocks.inventoryAdjustments || [],
+          entrySlips: stocks.entrySlips || [],
+          exitSlips: stocks.exitSlips || [],
+          salesInvoices: ventes.salesInvoices || [],
+          creditSlips: ventes.creditSlips || [],
+          salesQuotes: ventes.salesQuotes || [],
+          returnSlips: ventes.returnSlips || [],
+          purchaseOrders: achats.purchaseOrders || [],
+          cashVouchers: caisse.cashVouchers || [],
+          customers: clients.customers || [],
+          suppliers: fournisseurs.suppliers || [],
+          paymentInstruments: portefeuille.paymentInstruments || [],
+          settings: parametres.settings || { customLogo: '', currency: 'MAD' },
+          rawShopSettings: parametres.rawShopSettings || [],
+          metaConnections: parametres.metaConnections || [],
+          uiPreferences: parametres.uiPreferences,
+        };
+      } catch {
+        throw new Error('INVALID_BACKUP_ARCHIVE');
+      }
     }
-    try {
-      const stocks = stocksEntry ? JSON.parse(await stocksEntry.async('string')) : {};
-      const ventes = ventesEntry ? JSON.parse(await ventesEntry.async('string')) : {};
-      const clients = clientsEntry ? JSON.parse(await clientsEntry.async('string')) : {};
-      const fournisseurs = fournisseursEntry
-        ? JSON.parse(await fournisseursEntry.async('string'))
-        : {};
-      const portefeuille = portefeuilleEntry
-        ? JSON.parse(await portefeuilleEntry.async('string'))
-        : {};
-      const parametres = parametresEntry ? JSON.parse(await parametresEntry.async('string')) : {};
-      const manifest = manifestEntry ? JSON.parse(await manifestEntry.async('string')) : undefined;
-      rawData = {
-        manifest,
-        products: stocks.products || [],
-        productHistory: stocks.productHistory || [],
-        warehouses: stocks.warehouses || [],
-        inventoryAdjustments: stocks.inventoryAdjustments || [],
-        salesInvoices: ventes.salesInvoices || [],
-        customers: clients.customers || [],
-        suppliers: fournisseurs.suppliers || [],
-        paymentInstruments: portefeuille.paymentInstruments || [],
-        settings: parametres.settings || { customLogo: '', currency: 'MAD' },
-        rawShopSettings: parametres.rawShopSettings || [],
-        metaConnections: parametres.metaConnections || [],
-        uiPreferences: parametres.uiPreferences,
-      };
-    } catch {
-      throw new Error('INVALID_BACKUP_ARCHIVE');
-    }
-  }
 
   if (!isObjectRecord(rawData)) {
     throw new Error('INVALID_BACKUP_ARCHIVE');
@@ -306,6 +370,27 @@ export async function parseBackupZip(
   const inventoryAdjustments = (
     Array.isArray(rawData.inventoryAdjustments) ? rawData.inventoryAdjustments : []
   ) as InventoryAdjustment[];
+  const purchaseOrders = (
+    Array.isArray(rawData.purchaseOrders) ? rawData.purchaseOrders : []
+  ) as PurchaseOrder[];
+  const entrySlips = (
+    Array.isArray(rawData.entrySlips) ? rawData.entrySlips : []
+  ) as EntrySlip[];
+  const exitSlips = (
+    Array.isArray(rawData.exitSlips) ? rawData.exitSlips : []
+  ) as ExitSlip[];
+  const cashVouchers = (
+    Array.isArray(rawData.cashVouchers) ? rawData.cashVouchers : []
+  ) as CashVoucher[];
+  const creditSlips = (
+    Array.isArray(rawData.creditSlips) ? rawData.creditSlips : []
+  ) as CreditSlip[];
+  const salesQuotes = (
+    Array.isArray(rawData.salesQuotes) ? rawData.salesQuotes : []
+  ) as SalesQuote[];
+  const returnSlips = (
+    Array.isArray(rawData.returnSlips) ? rawData.returnSlips : []
+  ) as ReturnSlip[];
   const rawSettingsObj = isObjectRecord(rawData.settings) ? rawData.settings : {};
   const settings: ShopSettings = {
     customLogo: typeof rawSettingsObj.customLogo === 'string' ? rawSettingsObj.customLogo : '',
@@ -391,6 +476,13 @@ export async function parseBackupZip(
     salesInvoices,
     paymentInstruments,
     inventoryAdjustments,
+    purchaseOrders,
+    entrySlips,
+    exitSlips,
+    cashVouchers,
+    creditSlips,
+    salesQuotes,
+    returnSlips,
     settings,
     rawShopSettings,
     metaConnections,

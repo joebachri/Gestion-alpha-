@@ -2,6 +2,10 @@ import type {
   AdjustmentType,
   AppFullBackupManifest,
   AppFullBackupPayload,
+  CashVoucher,
+  CashVoucherPayload,
+  CreditSlip,
+  CreditSlipPayload,
   Customer,
   CustomerCategory,
   CustomerCreditTransaction,
@@ -13,8 +17,12 @@ import type {
   CustomerPurchase,
   CustomerPurchasePayload,
   CustomerSummary,
+  EntrySlip,
+  EntrySlipPayload,
   ExcelImportMode,
   ExcelImportResult,
+  ExitSlip,
+  ExitSlipPayload,
   InventoryAdjustment,
   InventoryAdjustmentPayload,
   InventorySummary,
@@ -35,7 +43,14 @@ import type {
   ProductHistoryEventType,
   ProductPayload,
   ProductPhoto,
+  PurchaseOrder,
+  PurchaseOrderPayload,
   PurchasePaymentMethod,
+  ReturnSlip,
+  ReturnSlipPayload,
+  ReturnSlipType,
+  SalesQuote,
+  SalesQuotePayload,
   SavedPrinterProfile,
   ShopSettings,
   Supplier,
@@ -56,6 +71,11 @@ import {
   normalizeBackupTime,
   parseBackupZip,
 } from './backup';
+import {
+  extractSeqFromMonthlyNumber,
+  generateMonthlyDocNumber,
+  getYYMM,
+} from './docNumbers';
 import { extractPrefixLetter } from './image';
 import { populateBilingualProductFields } from './productTranslation';
 import lanternImg from '../assets/images/antique_copper_lantern_1794787509666.jpg';
@@ -64,7 +84,7 @@ import ceramicImg from '../assets/images/antique_fez_ceramic_1794787509914.jpg';
 import teaServiceImg from '../assets/images/antique_silver_tea_service_1794787510384.jpg';
 
 const DB_NAME = 'gestion_antiquites_db';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const STORE_PRODUCTS = 'products';
 const STORE_SETTINGS = 'settings';
 const STORE_CUSTOMERS = 'customers';
@@ -74,6 +94,13 @@ const STORE_WAREHOUSES = 'warehouses';
 const STORE_SUPPLIERS = 'suppliers';
 const STORE_ADJUSTMENTS = 'inventory_adjustments';
 const STORE_PAYMENT_INSTRUMENTS = 'payment_instruments';
+const STORE_PURCHASE_ORDERS = 'purchase_orders';
+const STORE_ENTRY_SLIPS = 'entry_slips';
+const STORE_EXIT_SLIPS = 'exit_slips';
+const STORE_CASH_VOUCHERS = 'cash_vouchers';
+const STORE_CREDIT_SLIPS = 'credit_slips';
+const STORE_SALES_QUOTES = 'sales_quotes';
+const STORE_RETURN_SLIPS = 'return_slips';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -106,6 +133,27 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_PAYMENT_INSTRUMENTS)) {
         db.createObjectStore(STORE_PAYMENT_INSTRUMENTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_PURCHASE_ORDERS)) {
+        db.createObjectStore(STORE_PURCHASE_ORDERS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_ENTRY_SLIPS)) {
+        db.createObjectStore(STORE_ENTRY_SLIPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_EXIT_SLIPS)) {
+        db.createObjectStore(STORE_EXIT_SLIPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CASH_VOUCHERS)) {
+        db.createObjectStore(STORE_CASH_VOUCHERS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_CREDIT_SLIPS)) {
+        db.createObjectStore(STORE_CREDIT_SLIPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_SALES_QUOTES)) {
+        db.createObjectStore(STORE_SALES_QUOTES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_RETURN_SLIPS)) {
+        db.createObjectStore(STORE_RETURN_SLIPS, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -572,6 +620,46 @@ export async function localCreateProduct(payload: ProductPayload): Promise<Produ
     quantityAfter: initialQty,
     createdAt: now,
   });
+
+  if (
+    payload.createEntrySlip ||
+    payload.entryBeNumber ||
+    payload.entryBcNumber ||
+    payload.entryDevisNumber ||
+    payload.entryDate
+  ) {
+    const existingBe = await getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS);
+    const entryDate = (payload.entryDate || product.addedDate || now.slice(0, 10)).trim();
+    let beNumber = (payload.entryBeNumber || '').trim().toUpperCase();
+    if (!beNumber || existingBe.some((e) => e.beNumber === beNumber)) {
+      beNumber = generateMonthlyDocNumber(
+        'BE',
+        existingBe.map((e) => e.beNumber),
+        entryDate
+      );
+    }
+    const unitCost = Math.round(((payload.referencePrice || 0) + (payload.expenses || 0)) * 100) / 100;
+    const slip: EntrySlip = {
+      id: crypto.randomUUID ? crypto.randomUUID() : `be-${Date.now()}`,
+      beNumber,
+      entryDate,
+      supplierId,
+      supplierName: supplier,
+      devisNumber: (payload.entryDevisNumber || '').trim(),
+      bcNumber: (payload.entryBcNumber || '').trim(),
+      warehouseId,
+      warehouseName,
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
+      quantity: initialQty,
+      unitCost,
+      totalCost: Math.round(unitCost * initialQty * 100) / 100,
+      notes: '',
+      createdAt: now,
+    };
+    await putInStore(db, STORE_ENTRY_SLIPS, slip);
+  }
   return product;
 }
 
@@ -1668,8 +1756,8 @@ export async function localGetProductDigitalFile(
   return buildLocalDigitalFile(db, found);
 }
 
-function formatLocalBlNumber(seq: number): string {
-  return `BL-${String(Math.max(1, Math.floor(seq))).padStart(4, '0')}`;
+function formatLocalBlNumber(seq: number, dateStr?: string): string {
+  return `BL${getYYMM(dateStr)}${String(Math.max(1, Math.floor(seq))).padStart(4, '0')}`;
 }
 
 function parseLocalBlSeq(raw: string | number | undefined): number | null {
@@ -1677,25 +1765,30 @@ function parseLocalBlSeq(raw: string | number | undefined): number | null {
     return Math.floor(raw);
   }
   if (typeof raw === 'string') {
-    const m = raw.trim().match(/(\d+)/);
-    if (m) {
-      const n = Number.parseInt(m[1], 10);
-      if (Number.isFinite(n) && n >= 1) return n;
-    }
+    return extractSeqFromMonthlyNumber(raw, 'BL');
   }
   return null;
 }
 
-async function getLocalNextBlSeq(db: IDBDatabase, existingInvoices?: PosInvoice[]): Promise<number> {
+async function getLocalNextBlSeq(
+  db: IDBDatabase,
+  existingInvoices?: PosInvoice[],
+  dateStr?: string
+): Promise<number> {
   const row = await getFromStore<{ key: string; value: number }>(db, STORE_SETTINGS, 'next_bl_seq');
   if (row && Number.isFinite(Number(row.value)) && Number(row.value) >= 1) {
     return Math.floor(Number(row.value));
   }
+  const yymm = getYYMM(dateStr);
   const all = existingInvoices || (await getAllFromStore<PosInvoice>(db, STORE_INVOICES));
   let maxNum = 0;
   for (const inv of all) {
     for (const candidate of [inv.invoiceNumber, inv.blNumber]) {
-      if (candidate && candidate.startsWith('BL-')) {
+      if (!candidate) continue;
+      if (candidate.startsWith(`BL${yymm}`)) {
+        const n = extractSeqFromMonthlyNumber(candidate, 'BL');
+        if (n && n > maxNum) maxNum = n;
+      } else if (candidate.startsWith('BL-')) {
         const n = Number.parseInt(candidate.slice(3), 10);
         if (Number.isFinite(n) && n > maxNum) maxNum = n;
       }
@@ -1841,46 +1934,48 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
 
   const allInvoices = await getAllFromStore<PosInvoice>(db, STORE_INVOICES);
   const documentType: 'bl' | 'facture' = payload.documentType === 'facture' ? 'facture' : 'bl';
+  const saleDateStr = (payload.saleDate || new Date().toISOString().slice(0, 10)).trim();
   let invoiceNumber = '';
   let blNumber = '';
-  let nextBlSeq = await getLocalNextBlSeq(db, allInvoices);
+  let nextBlSeq = await getLocalNextBlSeq(db, allInvoices, saleDateStr);
 
   if (documentType === 'bl') {
     let seqCandidate = parseLocalBlSeq(payload.blNumber) ?? nextBlSeq;
     while (
       allInvoices.some(
         (inv) =>
-          inv.invoiceNumber === formatLocalBlNumber(seqCandidate) ||
-          inv.blNumber === formatLocalBlNumber(seqCandidate)
+          inv.invoiceNumber === formatLocalBlNumber(seqCandidate, saleDateStr) ||
+          inv.blNumber === formatLocalBlNumber(seqCandidate, saleDateStr)
       )
     ) {
       seqCandidate += 1;
     }
-    blNumber = formatLocalBlNumber(seqCandidate);
+    blNumber = formatLocalBlNumber(seqCandidate, saleDateStr);
     invoiceNumber = blNumber;
     nextBlSeq = seqCandidate + 1;
     await putInStore(db, STORE_SETTINGS, { key: 'next_bl_seq', value: nextBlSeq });
   } else {
-    let maxInv = 0;
-    for (const inv of allInvoices) {
-      if (inv.invoiceNumber.startsWith('FAC-')) {
-        const n = Number.parseInt(inv.invoiceNumber.slice(4), 10);
-        if (Number.isFinite(n) && n > maxInv) maxInv = n;
-      }
-    }
-    invoiceNumber = `FAC-${String(maxInv + 1).padStart(4, '0')}`;
+    invoiceNumber = generateMonthlyDocNumber(
+      'FAC',
+      allInvoices.map((i) => i.invoiceNumber),
+      saleDateStr
+    );
     blNumber = payload.blNumber || '';
   }
 
   const now = new Date().toISOString();
 
   let customerName = (payload.customerName || '').trim();
+  let customerAddress = (payload.customerAddress || '').trim();
   let customerPhone = (payload.customerPhone || '').trim();
   const customerId = (payload.customerId || '').trim();
   const customerRecord = customerId ? await getFromStore<Customer>(db, STORE_CUSTOMERS, customerId) : undefined;
   if (customerRecord) {
     if (!customerName) customerName = customerRecord.name;
     if (!customerPhone) customerPhone = customerRecord.phone;
+    if (!customerAddress) {
+      customerAddress = [customerRecord.address, customerRecord.city].filter(Boolean).join(', ');
+    }
   }
 
   const updatedProductsMap = new Map<string, Product>();
@@ -2023,6 +2118,7 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
     items: invoiceItems,
     customerId,
     customerName,
+    customerAddress,
     customerPhone,
     quantity: totalQuantity,
     unitPrice: avgUnitPrice,
@@ -2103,18 +2199,15 @@ export async function localConvertBlToInvoice(invoiceId: string): Promise<PosInv
   const db = await openDb();
   const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, invoiceId);
   if (!inv) throw new Error('BL not found');
-  if (inv.documentType === 'facture' && inv.invoiceNumber.startsWith('FAC-')) {
+  if (inv.documentType === 'facture') {
     return inv;
   }
   const allInvoices = await getAllFromStore<PosInvoice>(db, STORE_INVOICES);
-  let maxInv = 0;
-  for (const row of allInvoices) {
-    if (row.invoiceNumber.startsWith('FAC-')) {
-      const n = Number.parseInt(row.invoiceNumber.slice(4), 10);
-      if (Number.isFinite(n) && n > maxInv) maxInv = n;
-    }
-  }
-  const formalNumber = `FAC-${String(maxInv + 1).padStart(4, '0')}`;
+  const formalNumber = generateMonthlyDocNumber(
+    'FAC',
+    allInvoices.map((r) => r.invoiceNumber),
+    inv.saleDate
+  );
   const updated: PosInvoice = {
     ...inv,
     invoiceNumber: formalNumber,
@@ -2848,6 +2941,13 @@ export async function localExportFullBackupZip(options?: {
     salesInvoices,
     paymentInstruments,
     inventoryAdjustments,
+    purchaseOrders,
+    entrySlips,
+    exitSlips,
+    cashVouchers,
+    creditSlips,
+    salesQuotes,
+    returnSlips,
     rawShopSettings,
     settings,
   ] = await Promise.all([
@@ -2859,6 +2959,13 @@ export async function localExportFullBackupZip(options?: {
     getAllFromStore<PosInvoice>(db, STORE_INVOICES),
     getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS),
     getAllFromStore<InventoryAdjustment>(db, STORE_ADJUSTMENTS),
+    getAllFromStore<PurchaseOrder>(db, STORE_PURCHASE_ORDERS),
+    getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS),
+    getAllFromStore<ExitSlip>(db, STORE_EXIT_SLIPS),
+    getAllFromStore<CashVoucher>(db, STORE_CASH_VOUCHERS),
+    getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS),
+    getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES),
+    getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS),
     getAllFromStore<{ key: string; value: string }>(db, STORE_SETTINGS),
     localGetSettings(),
   ]);
@@ -2873,6 +2980,13 @@ export async function localExportFullBackupZip(options?: {
     salesInvoices,
     paymentInstruments,
     inventoryAdjustments,
+    purchaseOrders,
+    entrySlips,
+    exitSlips,
+    cashVouchers,
+    creditSlips,
+    salesQuotes,
+    returnSlips,
     settings,
     rawShopSettings,
     uiPreferences:
@@ -2914,6 +3028,13 @@ export async function localRestoreFullBackupZip(
     STORE_INVOICES,
     STORE_PAYMENT_INSTRUMENTS,
     STORE_ADJUSTMENTS,
+    STORE_PURCHASE_ORDERS,
+    STORE_ENTRY_SLIPS,
+    STORE_EXIT_SLIPS,
+    STORE_CASH_VOUCHERS,
+    STORE_CREDIT_SLIPS,
+    STORE_SALES_QUOTES,
+    STORE_RETURN_SLIPS,
     STORE_SETTINGS,
   ];
 
@@ -2961,6 +3082,35 @@ export async function localRestoreFullBackupZip(
     const adjustmentsStore = tx.objectStore(STORE_ADJUSTMENTS);
     for (const adj of payload.inventoryAdjustments || []) {
       adjustmentsStore.put(adj);
+    }
+
+    const poStore = tx.objectStore(STORE_PURCHASE_ORDERS);
+    for (const po of payload.purchaseOrders || []) {
+      poStore.put(po);
+    }
+    const beStore = tx.objectStore(STORE_ENTRY_SLIPS);
+    for (const be of payload.entrySlips || []) {
+      beStore.put(be);
+    }
+    const bsStore = tx.objectStore(STORE_EXIT_SLIPS);
+    for (const bs of payload.exitSlips || []) {
+      bsStore.put(bs);
+    }
+    const bcssStore = tx.objectStore(STORE_CASH_VOUCHERS);
+    for (const cv of payload.cashVouchers || []) {
+      bcssStore.put(cv);
+    }
+    const bcrtStore = tx.objectStore(STORE_CREDIT_SLIPS);
+    for (const cs of payload.creditSlips || []) {
+      bcrtStore.put(cs);
+    }
+    const quoteStore = tx.objectStore(STORE_SALES_QUOTES);
+    for (const q of payload.salesQuotes || []) {
+      quoteStore.put(q);
+    }
+    const returnStore = tx.objectStore(STORE_RETURN_SLIPS);
+    for (const ret of payload.returnSlips || []) {
+      returnStore.put(ret);
     }
 
     const settingsStore = tx.objectStore(STORE_SETTINGS);
@@ -3017,5 +3167,704 @@ export async function localRestoreFullBackupZip(
     uiPreferences: payload.uiPreferences,
   };
 }
+
+// --- Local CRUD for BC, BE, BS, BCSS, BCRT, Devis, Return Slips ---
+
+export async function localListPurchaseOrders(): Promise<{ purchaseOrders: PurchaseOrder[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<PurchaseOrder>(db, STORE_PURCHASE_ORDERS);
+  rows.sort((a, b) => (b.orderDate || '').localeCompare(a.orderDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { purchaseOrders: rows };
+}
+
+export async function localCreatePurchaseOrder(
+  payload: PurchaseOrderPayload
+): Promise<{ purchaseOrder: PurchaseOrder }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<PurchaseOrder>(db, STORE_PURCHASE_ORDERS);
+  const now = new Date().toISOString();
+  const orderDate = (payload.orderDate || now.slice(0, 10)).trim();
+  const items = (payload.items || []).map((it) => {
+    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+    const unitPrice = Math.max(0, Math.round((Number(it.unitPrice) || 0) * 100) / 100);
+    return {
+      ...it,
+      unit: it.unit || 'u',
+      quantity: qty,
+      unitPrice,
+      totalPrice: Math.round(qty * unitPrice * 100) / 100,
+    };
+  });
+  const totalHt = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+  const tvaRate = Number.isFinite(Number(payload.tvaRate)) ? Number(payload.tvaRate) : 20;
+  const tvaAmount = Math.round(totalHt * (tvaRate / 100) * 100) / 100;
+  const taxExtra = Math.max(0, Math.round((Number(payload.taxExtra) || 0) * 100) / 100);
+  const shippingHandling = Math.max(0, Math.round((Number(payload.shippingHandling) || 0) * 100) / 100);
+  const otherAmount = Math.max(0, Math.round((Number(payload.otherAmount) || 0) * 100) / 100);
+  const totalTtc = Math.round((totalHt + tvaAmount + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+
+  let bcNumber = (payload.bcNumber || '').trim().toUpperCase();
+  if (!bcNumber || existing.some((o) => o.bcNumber === bcNumber)) {
+    bcNumber = generateMonthlyDocNumber(
+      'BC',
+      existing.map((o) => o.bcNumber),
+      orderDate
+    );
+  }
+  const purchaseOrder: PurchaseOrder = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `bc-${Date.now()}`,
+    bcNumber,
+    orderDate,
+    supplierId: (payload.supplierId || '').trim(),
+    supplierName: (payload.supplierName || '').trim(),
+    devisNumber: (payload.devisNumber || '').trim(),
+    shippedTo: (payload.shippedTo || '').trim(),
+    paymentMethod: payload.paymentMethod || 'cash',
+    items,
+    totalHt,
+    tvaRate,
+    tvaAmount,
+    taxExtra,
+    shippingHandling,
+    otherAmount,
+    totalTtc,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await putInStore(db, STORE_PURCHASE_ORDERS, purchaseOrder);
+
+  if (purchaseOrder.paymentMethod === 'check' || purchaseOrder.paymentMethod === 'bill_of_exchange') {
+    const inst = payload.paymentInstrument;
+    const instrument: PaymentInstrument = {
+      id: crypto.randomUUID ? crypto.randomUUID() : `pi-${Date.now()}`,
+      instrumentType: purchaseOrder.paymentMethod,
+      invoiceId: purchaseOrder.id,
+      invoiceNumber: purchaseOrder.bcNumber,
+      blNumber: purchaseOrder.bcNumber,
+      customerId: '',
+      customerName: purchaseOrder.supplierName || 'Fournisseur',
+      customerPhone: '',
+      holderName: inst?.holderName?.trim() || purchaseOrder.supplierName || 'Fournisseur',
+      bankName: inst?.bankName?.trim() || '',
+      instrumentNumber: inst?.instrumentNumber?.trim() || '',
+      amount: Number(inst?.amount) || purchaseOrder.totalTtc,
+      receiptDate: inst?.receiptDate?.trim() || orderDate,
+      dueDate: inst?.dueDate?.trim() || inst?.receiptDate?.trim() || orderDate,
+      status: 'pending',
+      notes: `BC fournisseur ${purchaseOrder.bcNumber}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await putInStore(db, STORE_PAYMENT_INSTRUMENTS, instrument);
+  }
+  return { purchaseOrder };
+}
+
+export async function localDeletePurchaseOrder(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_PURCHASE_ORDERS, id);
+  const allInst = await getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS);
+  for (const inst of allInst) {
+    if (inst.invoiceId === id) {
+      await deleteFromStore(db, STORE_PAYMENT_INSTRUMENTS, inst.id);
+    }
+  }
+}
+
+export async function localListEntrySlips(): Promise<{ entrySlips: EntrySlip[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS);
+  rows.sort((a, b) => (b.entryDate || '').localeCompare(a.entryDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { entrySlips: rows };
+}
+
+export async function localCreateEntrySlip(
+  payload: EntrySlipPayload
+): Promise<{ entrySlip: EntrySlip }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS);
+  const now = new Date().toISOString();
+  const entryDate = (payload.entryDate || now.slice(0, 10)).trim();
+  let beNumber = (payload.beNumber || '').trim().toUpperCase();
+  if (!beNumber || existing.some((e) => e.beNumber === beNumber)) {
+    beNumber = generateMonthlyDocNumber('BE', existing.map((e) => e.beNumber), entryDate);
+  }
+  const quantity = Math.max(1, Math.floor(Number(payload.quantity) || 1));
+  const unitCost = Math.max(0, Math.round((Number(payload.unitCost) || 0) * 100) / 100);
+  const entrySlip: EntrySlip = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `be-${Date.now()}`,
+    beNumber,
+    entryDate,
+    supplierId: (payload.supplierId || '').trim(),
+    supplierName: (payload.supplierName || '').trim(),
+    devisNumber: (payload.devisNumber || '').trim(),
+    bcNumber: (payload.bcNumber || '').trim(),
+    warehouseId: (payload.warehouseId || '').trim(),
+    warehouseName: (payload.warehouseName || '').trim(),
+    productId: (payload.productId || '').trim(),
+    productCode: (payload.productCode || '').trim(),
+    productName: (payload.productName || '').trim(),
+    quantity,
+    unitCost,
+    totalCost: Math.round(quantity * unitCost * 100) / 100,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_ENTRY_SLIPS, entrySlip);
+  return { entrySlip };
+}
+
+export async function localDeleteEntrySlip(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_ENTRY_SLIPS, id);
+}
+
+export async function localListExitSlips(): Promise<{ exitSlips: ExitSlip[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<ExitSlip>(db, STORE_EXIT_SLIPS);
+  rows.sort((a, b) => (b.exitDate || '').localeCompare(a.exitDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { exitSlips: rows };
+}
+
+export async function localCreateExitSlip(
+  payload: ExitSlipPayload
+): Promise<{ exitSlip: ExitSlip; summary: InventorySummary }> {
+  const db = await openDb();
+  const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
+  const existing = await getAllFromStore<ExitSlip>(db, STORE_EXIT_SLIPS);
+  const now = new Date().toISOString();
+  const exitDate = (payload.exitDate || now.slice(0, 10)).trim();
+
+  const sourceWh = warehouses.find((w) => w.id === payload.sourceWarehouseId);
+  const targetWh = warehouses.find((w) => w.id === payload.targetWarehouseId);
+  let bsNumber = (payload.bsNumber || '').trim().toUpperCase();
+  if (!bsNumber || existing.some((e) => e.bsNumber === bsNumber)) {
+    bsNumber = generateMonthlyDocNumber('BS', existing.map((e) => e.bsNumber), exitDate);
+  }
+
+  for (const item of payload.items || []) {
+    const prod = allProducts.find((p) => p.id === item.productId);
+    if (!prod) throw new Error('Product not found');
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    if (prod.quantity < qty) throw new Error('OUT_OF_STOCK');
+    if (targetWh) {
+      await putInStore(db, STORE_PRODUCTS, {
+        ...prod,
+        warehouseId: targetWh.id,
+        warehouseName: targetWh.name,
+        updatedAt: now,
+      });
+    } else {
+      await putInStore(db, STORE_PRODUCTS, {
+        ...prod,
+        quantity: Math.max(0, prod.quantity - qty),
+        updatedAt: now,
+      });
+    }
+  }
+
+  const exitSlip: ExitSlip = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `bs-${Date.now()}`,
+    bsNumber,
+    exitDate,
+    bcNumber: (payload.bcNumber || '').trim(),
+    sourceWarehouseId: sourceWh?.id || payload.sourceWarehouseId || '',
+    sourceWarehouseName: sourceWh?.name || '',
+    targetWarehouseId: targetWh?.id || '',
+    targetWarehouseName: targetWh?.name || (payload.clientLabel || '').trim(),
+    clientLabel: (payload.clientLabel || (targetWh ? `Entrepôts ${targetWh.name}` : '')).trim(),
+    items: payload.items || [],
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_EXIT_SLIPS, exitSlip);
+  const refreshed = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  return { exitSlip, summary: computeSummary(refreshed) };
+}
+
+export async function localDeleteExitSlip(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_EXIT_SLIPS, id);
+}
+
+export async function localListCashVouchers(): Promise<{ cashVouchers: CashVoucher[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<CashVoucher>(db, STORE_CASH_VOUCHERS);
+  rows.sort((a, b) => (b.voucherDate || '').localeCompare(a.voucherDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { cashVouchers: rows };
+}
+
+export async function localCreateCashVoucher(
+  payload: CashVoucherPayload
+): Promise<{ cashVoucher: CashVoucher }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<CashVoucher>(db, STORE_CASH_VOUCHERS);
+  const now = new Date().toISOString();
+  const voucherDate = (payload.voucherDate || now.slice(0, 10)).trim();
+  let bcssNumber = (payload.bcssNumber || '').trim().toUpperCase();
+  if (!bcssNumber || existing.some((v) => v.bcssNumber === bcssNumber)) {
+    bcssNumber = generateMonthlyDocNumber('BCSS', existing.map((v) => v.bcssNumber), voucherDate);
+  }
+  const items = (payload.items || []).map((it) => {
+    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+    const amount = Math.max(0, Math.round((Number(it.amount) || 0) * 100) / 100);
+    return {
+      quantity: qty,
+      designation: it.designation.trim(),
+      amount,
+      total: Math.round(qty * amount * 100) / 100,
+    };
+  });
+  const totalAmount = Math.round(items.reduce((s, x) => s + x.total, 0) * 100) / 100;
+  const cashVoucher: CashVoucher = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `bcss-${Date.now()}`,
+    bcssNumber,
+    voucherDate,
+    direction: payload.direction === 'in' ? 'in' : 'out',
+    category: payload.category || 'other',
+    items,
+    totalAmount,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_CASH_VOUCHERS, cashVoucher);
+  return { cashVoucher };
+}
+
+export async function localDeleteCashVoucher(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_CASH_VOUCHERS, id);
+}
+
+export async function localListCreditSlips(): Promise<{ creditSlips: CreditSlip[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
+  rows.sort((a, b) => (b.slipDate || '').localeCompare(a.slipDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { creditSlips: rows };
+}
+
+export async function localCreateCreditSlip(
+  payload: CreditSlipPayload
+): Promise<{ creditSlip: CreditSlip; summary: InventorySummary }> {
+  const db = await openDb();
+  const customer = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
+  if (!customer) throw new Error('Customer not found');
+  if (!customer.creditEnabled && (customer.creditLimitMad || 0) <= 0) {
+    throw new Error('CREDIT_NOT_AUTHORIZED');
+  }
+
+  const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  const existingSlips = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
+  const now = new Date().toISOString();
+  const slipDate = (payload.slipDate || now.slice(0, 10)).trim();
+
+  const resolvedItems = (payload.items || []).map((item) => {
+    const prod = allProducts.find((p) => p.id === item.productId);
+    if (!prod) throw new Error('Product not found');
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    if (prod.quantity < qty) throw new Error('OUT_OF_STOCK');
+    const unitPrice = Math.max(0, Number(item.unitPrice) || prod.sellingPrice);
+    return {
+      product: prod,
+      unit: (item.unit || 'u').trim(),
+      quantity: qty,
+      unitPrice,
+      totalPrice: Math.round(qty * unitPrice * 100) / 100,
+      purchasePrice: (Number(prod.referencePrice) || 0) + (Number(prod.expenses) || 0),
+    };
+  });
+
+  for (const entry of resolvedItems) {
+    await putInStore(db, STORE_PRODUCTS, {
+      ...entry.product,
+      quantity: Math.max(0, entry.product.quantity - entry.quantity),
+      updatedAt: now,
+    });
+  }
+
+  let bcrtNumber = (payload.bcrtNumber || '').trim().toUpperCase();
+  if (!bcrtNumber || existingSlips.some((s) => s.bcrtNumber === bcrtNumber)) {
+    bcrtNumber = generateMonthlyDocNumber('BCRT', existingSlips.map((s) => s.bcrtNumber), slipDate);
+  }
+  const totalAmount = Math.round(resolvedItems.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+  const creditSlip: CreditSlip = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `bcrt-${Date.now()}`,
+    bcrtNumber,
+    slipDate,
+    clientOrderNumber: (payload.clientOrderNumber || '').trim(),
+    customerId: customer.id,
+    customerName: customer.name,
+    customerAddress: [customer.address, customer.city].filter(Boolean).join(', '),
+    customerPhone: customer.phone || '',
+    items: resolvedItems.map((e) => ({
+      productId: e.product.id,
+      productCode: e.product.code,
+      productName: e.product.name,
+      unit: e.unit,
+      quantity: e.quantity,
+      returnedQuantity: 0,
+      unitPrice: e.unitPrice,
+      totalPrice: e.totalPrice,
+      purchasePrice: e.purchasePrice,
+    })),
+    totalAmount,
+    returnedAmount: 0,
+    convertedInvoiceId: '',
+    convertedInvoiceNumber: '',
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_CREDIT_SLIPS, creditSlip);
+
+  const txRow: CustomerCreditTransaction = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `ctx-${Date.now()}`,
+    customerId: customer.id,
+    txType: 'loan',
+    amount: totalAmount,
+    txDate: slipDate,
+    paymentMethod: 'credit',
+    reference: bcrtNumber,
+    notes: payload.notes || `Bon de crédit ${bcrtNumber}`,
+    createdAt: now,
+  };
+  await putInStore<Customer>(db, STORE_CUSTOMERS, {
+    ...customer,
+    updatedAt: now,
+    creditTransactions: [txRow, ...(customer.creditTransactions || [])],
+  });
+
+  const refreshed = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  return { creditSlip, summary: computeSummary(refreshed) };
+}
+
+export async function localConvertCreditSlipsToInvoice(payload: {
+  customerId: string;
+  creditSlipIds?: string[];
+  startDate?: string;
+  endDate?: string;
+  paymentMethod?: PurchasePaymentMethod;
+  saleDate?: string;
+  notes?: string;
+}): Promise<{ invoice: PosInvoice; creditSlips: CreditSlip[] }> {
+  const db = await openDb();
+  const customer = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
+  if (!customer) throw new Error('Customer not found');
+  const allSlips = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
+  const allInvoices = await getAllFromStore<PosInvoice>(db, STORE_INVOICES);
+  const idSet = payload.creditSlipIds?.length ? new Set(payload.creditSlipIds) : null;
+
+  const eligible = allSlips.filter((s) => {
+    if (s.customerId !== payload.customerId || s.convertedInvoiceId) return false;
+    if (idSet && !idSet.has(s.id)) return false;
+    if (payload.startDate && s.slipDate < payload.startDate) return false;
+    if (payload.endDate && s.slipDate > payload.endDate) return false;
+    return Math.max(0, s.totalAmount - s.returnedAmount) > 0;
+  });
+  if (eligible.length === 0) throw new Error('NO_ELIGIBLE_CREDIT_SLIPS');
+
+  const invoiceItems: PosInvoiceItem[] = [];
+  for (const slip of eligible) {
+    for (const item of slip.items) {
+      const netQty = Math.max(0, item.quantity - (item.returnedQuantity || 0));
+      if (netQty <= 0) continue;
+      invoiceItems.push({
+        productId: item.productId,
+        productCode: item.productCode,
+        productName: item.productName,
+        quantity: netQty,
+        unitPrice: item.unitPrice,
+        discountPercent: 0,
+        totalPrice: Math.round(netQty * item.unitPrice * 100) / 100,
+        purchasePrice: item.purchasePrice,
+      });
+    }
+  }
+  if (invoiceItems.length === 0) throw new Error('ALL_ITEMS_RETURNED');
+
+  const now = new Date().toISOString();
+  const saleDate = (payload.saleDate || now.slice(0, 10)).trim();
+  const invoiceNumber = generateMonthlyDocNumber(
+    'FAC',
+    allInvoices.map((i) => i.invoiceNumber),
+    saleDate
+  );
+  const totalQuantity = invoiceItems.reduce((s, i) => s + i.quantity, 0);
+  const grandTotal = Math.round(invoiceItems.reduce((s, i) => s + i.totalPrice, 0) * 100) / 100;
+  const totalCost = invoiceItems.reduce((s, i) => s + i.purchasePrice * i.quantity, 0);
+  const invoice: PosInvoice = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `inv-${Date.now()}`,
+    invoiceNumber,
+    documentType: 'facture',
+    blNumber: eligible.map((s) => s.bcrtNumber).join(', '),
+    productId: invoiceItems[0].productId,
+    productCode: invoiceItems.map((i) => i.productCode).join(', '),
+    productName: invoiceItems.length === 1 ? invoiceItems[0].productName : `${invoiceItems[0].productName} (+${invoiceItems.length - 1})`,
+    category: '',
+    warehouseId: '',
+    warehouseName: '',
+    items: invoiceItems,
+    customerId: customer.id,
+    customerName: customer.name,
+    customerAddress: [customer.address, customer.city].filter(Boolean).join(', '),
+    customerPhone: customer.phone || '',
+    quantity: totalQuantity,
+    unitPrice: totalQuantity > 0 ? Math.round((grandTotal / totalQuantity) * 100) / 100 : 0,
+    totalPrice: grandTotal,
+    purchasePrice: totalQuantity > 0 ? Math.round((totalCost / totalQuantity) * 100) / 100 : 0,
+    paymentMethod: payload.paymentMethod || 'credit',
+    paymentBreakdown: [
+      {
+        method:
+          payload.paymentMethod && payload.paymentMethod !== 'mixed'
+            ? payload.paymentMethod
+            : 'credit',
+        amount: grandTotal,
+      },
+    ],
+    convertedCreditSlipIds: eligible.map((s) => s.id),
+    saleDate,
+    notes: payload.notes || `Regroupement crédit: ${eligible.map((s) => s.bcrtNumber).join(', ')}`,
+    printCount: 0,
+    createdAt: now,
+  };
+  await putInStore(db, STORE_INVOICES, invoice);
+
+  for (const s of eligible) {
+    await putInStore(db, STORE_CREDIT_SLIPS, {
+      ...s,
+      convertedInvoiceId: invoice.id,
+      convertedInvoiceNumber: invoiceNumber,
+    });
+  }
+  const updatedSlips = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
+  return { invoice, creditSlips: updatedSlips };
+}
+
+export async function localDeleteCreditSlip(id: string): Promise<void> {
+  const db = await openDb();
+  const slip = await getFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS, id);
+  if (!slip) return;
+  const now = new Date().toISOString();
+  for (const item of slip.items || []) {
+    const netRestore = Math.max(0, item.quantity - (item.returnedQuantity || 0));
+    if (netRestore <= 0) continue;
+    const prod = await getFromStore<Product>(db, STORE_PRODUCTS, item.productId);
+    if (prod) {
+      await putInStore(db, STORE_PRODUCTS, {
+        ...prod,
+        quantity: (Number(prod.quantity) || 0) + netRestore,
+        updatedAt: now,
+      });
+    }
+  }
+  await deleteFromStore(db, STORE_CREDIT_SLIPS, id);
+}
+
+export async function localListSalesQuotes(): Promise<{ salesQuotes: SalesQuote[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES);
+  rows.sort((a, b) => (b.quoteDate || '').localeCompare(a.quoteDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { salesQuotes: rows };
+}
+
+export async function localCreateSalesQuote(
+  payload: SalesQuotePayload
+): Promise<{ salesQuote: SalesQuote }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES);
+  const now = new Date().toISOString();
+  const quoteDate = (payload.quoteDate || now.slice(0, 10)).trim();
+  let quoteNumber = (payload.quoteNumber || '').trim().toUpperCase();
+  if (!quoteNumber || existing.some((q) => q.quoteNumber === quoteNumber)) {
+    quoteNumber = generateMonthlyDocNumber('D', existing.map((q) => q.quoteNumber), quoteDate);
+  }
+  const items = (payload.items || []).map((it) => {
+    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+    const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+    const discountPercent = Math.max(0, Math.min(100, Number(it.discountPercent) || 0));
+    return {
+      ...it,
+      unit: it.unit || 'u',
+      quantity: qty,
+      unitPrice,
+      discountPercent,
+      totalPrice: Math.round(qty * unitPrice * (1 - discountPercent / 100) * 100) / 100,
+    };
+  });
+  const totalPrice = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+  let customerName = (payload.customerName || '').trim();
+  let customerAddress = (payload.customerAddress || '').trim();
+  let customerPhone = (payload.customerPhone || '').trim();
+  if (payload.customerId) {
+    const cust = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
+    if (cust) {
+      if (!customerName) customerName = cust.name;
+      if (!customerPhone) customerPhone = cust.phone;
+      if (!customerAddress) customerAddress = [cust.address, cust.city].filter(Boolean).join(', ');
+    }
+  }
+  const salesQuote: SalesQuote = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `dev-${Date.now()}`,
+    quoteNumber,
+    quoteDate,
+    customerId: (payload.customerId || '').trim(),
+    customerName,
+    customerAddress,
+    customerPhone,
+    items,
+    totalPrice,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_SALES_QUOTES, salesQuote);
+  return { salesQuote };
+}
+
+export async function localDeleteSalesQuote(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_SALES_QUOTES, id);
+}
+
+export async function localListReturnSlips(): Promise<{ returnSlips: ReturnSlip[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS);
+  rows.sort((a, b) => (b.returnDate || '').localeCompare(a.returnDate || '') || b.createdAt.localeCompare(a.createdAt));
+  return { returnSlips: rows };
+}
+
+export async function localCreateReturnSlip(
+  payload: ReturnSlipPayload
+): Promise<{ returnSlip: ReturnSlip; summary: InventorySummary }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS);
+  const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  const returnType: ReturnSlipType = payload.returnType || 'retour';
+  const now = new Date().toISOString();
+  const returnDate = (payload.returnDate || now.slice(0, 10)).trim();
+  const prefix = returnType === 'retour_credit' ? 'BRC' : returnType === 'avoir' ? 'BAV' : 'BR';
+  const returnNumber = generateMonthlyDocNumber(
+    prefix,
+    existing.filter((r) => r.returnType === returnType).map((r) => r.returnNumber),
+    returnDate
+  );
+
+  let sourceDocNumber = '';
+  let customerId = '';
+  let customerName = '';
+  let customerAddress = '';
+  let customerPhone = '';
+  let creditSlip: CreditSlip | undefined;
+
+  if (returnType === 'retour_credit') {
+    creditSlip = await getFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS, payload.sourceDocumentId);
+    if (!creditSlip) throw new Error('Source BCRT not found');
+    sourceDocNumber = creditSlip.bcrtNumber;
+    customerId = creditSlip.customerId;
+    customerName = creditSlip.customerName;
+    customerAddress = creditSlip.customerAddress;
+    customerPhone = creditSlip.customerPhone;
+  } else {
+    const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, payload.sourceDocumentId);
+    if (!inv) throw new Error('Source document not found');
+    sourceDocNumber = inv.invoiceNumber;
+    customerId = inv.customerId;
+    customerName = inv.customerName;
+    customerAddress = inv.customerAddress || '';
+    customerPhone = inv.customerPhone;
+  }
+
+  const items = (payload.items || []).map((it) => {
+    const prod = allProducts.find((p) => p.id === it.productId);
+    const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+    const unitPrice = Math.max(0, Number(it.unitPrice) || prod?.sellingPrice || 0);
+    return {
+      productId: it.productId,
+      productCode: prod?.code || '',
+      productName: prod?.name || '',
+      unit: (it.unit || 'u').trim(),
+      quantity: qty,
+      unitPrice,
+      totalPrice: Math.round(qty * unitPrice * 100) / 100,
+    };
+  });
+
+  for (const item of items) {
+    const prod = allProducts.find((p) => p.id === item.productId);
+    if (prod) {
+      await putInStore(db, STORE_PRODUCTS, {
+        ...prod,
+        quantity: (Number(prod.quantity) || 0) + item.quantity,
+        updatedAt: now,
+      });
+    }
+  }
+
+  const totalAmount = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+  const returnSlip: ReturnSlip = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `ret-${Date.now()}`,
+    returnNumber,
+    returnType,
+    returnDate,
+    sourceDocumentId: payload.sourceDocumentId,
+    sourceDocumentNumber: sourceDocNumber,
+    customerId,
+    customerName,
+    customerAddress,
+    customerPhone,
+    items,
+    totalAmount,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+  };
+  await putInStore(db, STORE_RETURN_SLIPS, returnSlip);
+
+  if (returnType === 'retour_credit' && creditSlip) {
+    const nextItems = creditSlip.items.map((line) => {
+      const m = items.find((i) => i.productId === line.productId);
+      if (!m) return line;
+      return {
+        ...line,
+        returnedQuantity: Math.min(line.quantity, (line.returnedQuantity || 0) + m.quantity),
+      };
+    });
+    await putInStore(db, STORE_CREDIT_SLIPS, {
+      ...creditSlip,
+      items: nextItems,
+      returnedAmount: Math.min(creditSlip.totalAmount, Math.round((creditSlip.returnedAmount + totalAmount) * 100) / 100),
+    });
+    if (customerId) {
+      const cust = await getFromStore<Customer>(db, STORE_CUSTOMERS, customerId);
+      if (cust) {
+        const repTx: CustomerCreditTransaction = {
+          id: crypto.randomUUID ? crypto.randomUUID() : `ctx-${Date.now()}`,
+          customerId,
+          txType: 'repayment',
+          amount: totalAmount,
+          txDate: returnDate,
+          paymentMethod: 'other',
+          reference: returnNumber,
+          notes: `Retour crédit ${returnNumber} (${sourceDocNumber})`,
+          createdAt: now,
+        };
+        await putInStore<Customer>(db, STORE_CUSTOMERS, {
+          ...cust,
+          updatedAt: now,
+          creditTransactions: [repTx, ...(cust.creditTransactions || [])],
+        });
+      }
+    }
+  }
+
+  const refreshed = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
+  return { returnSlip, summary: computeSummary(refreshed) };
+}
+
+export async function localDeleteReturnSlip(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_RETURN_SLIPS, id);
+}
+
 
 

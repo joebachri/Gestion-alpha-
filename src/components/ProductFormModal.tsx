@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { Camera, ImagePlus, Trash2, X, Check, Star, RefreshCw, Video, Languages, ChevronDown, ChevronUp } from 'lucide-react';
-import type { Language, Product, ProductPayload, Supplier, Warehouse } from '../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, ImagePlus, Trash2, X, Check, Star, RefreshCw, Video, Languages, ChevronDown, ChevronUp, Printer } from 'lucide-react';
+import type { EntrySlip, Language, Product, ProductPayload, Supplier, Warehouse } from '../types';
 import { translations } from '../i18n';
 import {
   compressImageBlob,
@@ -11,6 +11,7 @@ import {
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { fetchNextCodeApi } from '../utils/api';
 import { populateBilingualProductFields, translateTextAuto } from '../utils/productTranslation';
+import { generateMonthlyDocNumber } from '../utils/docNumbers';
 import { CameraModal } from './CameraModal';
 
 interface ProductFormModalProps {
@@ -20,6 +21,7 @@ interface ProductFormModalProps {
   editingProduct: Product | null;
   warehouses: Warehouse[];
   suppliers: Supplier[];
+  entrySlips?: EntrySlip[];
   existingCategories?: string[];
   onClose: () => void;
   onSubmit: (payload: ProductPayload, editingId?: string) => Promise<void>;
@@ -37,6 +39,7 @@ export function ProductFormModal({
   editingProduct,
   warehouses,
   suppliers,
+  entrySlips = [],
   existingCategories = [],
   onClose,
   onSubmit,
@@ -68,12 +71,24 @@ export function ProductFormModal({
   const [sellingPrice, setSellingPrice] = useState('');
   const [addedDate, setAddedDate] = useState('');
   const [photos, setPhotos] = useState<DraftPhoto[]>([]);
+  const [entryDevisNumber, setEntryDevisNumber] = useState('');
+  const [entryBcNumber, setEntryBcNumber] = useState('');
 
   const [previewCode, setPreviewCode] = useState('A0001');
   const [regenerateCode, setRegenerateCode] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const nextBeNumber = useMemo(
+    () =>
+      generateMonthlyDocNumber(
+        'BE',
+        entrySlips.map((e) => e.beNumber),
+        addedDate
+      ),
+    [entrySlips, addedDate]
+  );
 
   const initialPriceStringsRef = useRef<{
     referencePrice: string;
@@ -185,6 +200,8 @@ export function ProductFormModal({
       setExpenses('');
       setSellingPrice('');
       setAddedDate(new Date().toISOString().slice(0, 10));
+      setEntryDevisNumber('');
+      setEntryBcNumber('');
       setPhotos([]);
       setPreviewCode('A0001');
       setRegenerateCode(false);
@@ -282,8 +299,7 @@ export function ProductFormModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitProduct = async (printEntrySlip: boolean) => {
     const trimmedActiveName = (name.trim() || nameFr.trim() || nameAr.trim()).trim();
     if (!trimmedActiveName) {
       setErrorMsg(t.validationNameRequired);
@@ -339,6 +355,15 @@ export function ProductFormModal({
           addedDate: addedDate || new Date().toISOString().slice(0, 10),
           photos,
           regenerateCode,
+          ...(!editingProduct
+            ? {
+                entryBeNumber: nextBeNumber,
+                entryBcNumber: entryBcNumber.trim(),
+                entryDevisNumber: entryDevisNumber.trim(),
+                entryDate: addedDate || new Date().toISOString().slice(0, 10),
+                printEntrySlip,
+              }
+            : {}),
         },
         lang
       );
@@ -350,6 +375,11 @@ export function ProductFormModal({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitProduct(false);
   };
 
   const inputClass =
@@ -1001,8 +1031,65 @@ export function ProductFormModal({
               </div>
             </div>
 
+            {/* Bon d'Entrée (BE) section when adding a new article */}
+            {!editingProduct && (
+              <fieldset className="space-y-3 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/45 p-4 dark:border-[#10B981]/30 dark:bg-[#132B20]/40">
+                <legend className="px-1.5 text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
+                  {t.beSectionTitle} · <span className="tabular-nums">{nextBeNumber}</span>
+                </legend>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#335947] dark:text-[#9EC0AE]">
+                      {t.beEntryDateLabel}
+                    </label>
+                    <input
+                      type="date"
+                      value={addedDate}
+                      onChange={(e) => setAddedDate(e.target.value)}
+                      className={`${inputClass} tabular-nums`}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#335947] dark:text-[#9EC0AE]">
+                      {t.beDevisNumLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={entryDevisNumber}
+                      onChange={(e) => setEntryDevisNumber(e.target.value)}
+                      placeholder="D-..."
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#335947] dark:text-[#9EC0AE]">
+                      {t.beBcNumLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={entryBcNumber}
+                      onChange={(e) => setEntryBcNumber(e.target.value)}
+                      placeholder="BC..."
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 text-xs text-[#335947] sm:grid-cols-3 dark:text-[#9EC0AE] tabular-nums">
+                  <div>
+                    <strong>{t.beNumberLabel}:</strong> {nextBeNumber}
+                  </div>
+                  <div>
+                    <strong>{t.bcSupplierNameLabel}:</strong> {(suppliers.find((s) => s.id === supplierId)?.name || supplier) || '—'}
+                  </div>
+                  <div>
+                    <strong>{t.productWarehouseLabel}:</strong> {warehouses.find((w) => w.id === warehouseId)?.name || '—'}
+                  </div>
+                </div>
+              </fieldset>
+            )}
+
             {/* Footer actions */}
-            <div className="pb-safe flex items-center gap-3 border-t border-[#DCE7E0] pt-4 dark:border-[#1E3A2D]">
+            <div className="pb-safe flex flex-wrap items-center gap-2.5 border-t border-[#DCE7E0] pt-4 dark:border-[#1E3A2D]">
               <button
                 type="button"
                 onClick={onClose}
@@ -1010,6 +1097,17 @@ export function ProductFormModal({
               >
                 {t.cancel}
               </button>
+              {!editingProduct && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void submitProduct(true)}
+                  className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#115E3B] px-3 text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#10B981] dark:text-[#34D399]"
+                >
+                  <Printer className="h-4 w-4 shrink-0" />
+                  <span>{t.beSaveAndPrint}</span>
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={submitting}

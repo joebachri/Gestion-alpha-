@@ -1,14 +1,22 @@
 import { Capacitor } from '@capacitor/core';
 import type {
   AppFullBackupManifest,
+  CashVoucher,
+  CashVoucherPayload,
+  CreditSlip,
+  CreditSlipPayload,
   Customer,
   CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
   CustomerPayload,
   CustomerPurchasePayload,
   CustomerSummary,
+  EntrySlip,
+  EntrySlipPayload,
   ExcelImportMode,
   ExcelImportResult,
+  ExitSlip,
+  ExitSlipPayload,
   FacebookPublishPayload,
   InstagramPublishPayload,
   InventoryAdjustment,
@@ -25,6 +33,13 @@ import type {
   Product,
   ProductDigitalFile,
   ProductPayload,
+  PurchaseOrder,
+  PurchaseOrderPayload,
+  PurchasePaymentMethod,
+  ReturnSlip,
+  ReturnSlipPayload,
+  SalesQuote,
+  SalesQuotePayload,
   ShopSettings,
   Supplier,
   SupplierGalleryPayload,
@@ -41,21 +56,36 @@ import {
   localAddSupplierGalleryImages,
   localAddSupplierPurchase,
   localConvertBlToInvoice,
+  localConvertCreditSlipsToInvoice,
   localCreateAdjustment,
+  localCreateCashVoucher,
+  localCreateCreditSlip,
   localCreateCustomer,
+  localCreateEntrySlip,
+  localCreateExitSlip,
   localDeleteCustomerCreditTransaction,
   localCreatePaymentInstrument,
   localCreatePosSale,
   localCreateProduct,
+  localCreatePurchaseOrder,
+  localCreateReturnSlip,
+  localCreateSalesQuote,
   localCreateSupplier,
   localCreateWarehouse,
   localDeleteAdjustment,
+  localDeleteCashVoucher,
+  localDeleteCreditSlip,
   localDeleteCustomer,
   localDeleteCustomerGalleryImage,
+  localDeleteEntrySlip,
+  localDeleteExitSlip,
   localDeletePaymentInstrument,
   localDeletePosSale,
   localDeleteProduct,
   localDeletePurchase,
+  localDeletePurchaseOrder,
+  localDeleteReturnSlip,
+  localDeleteSalesQuote,
   localDeleteSupplier,
   localDeleteSupplierGalleryImage,
   localDeleteSupplierPurchase,
@@ -67,10 +97,17 @@ import {
   localRestoreFullBackupZip,
   localImportProducts,
   localListAdjustments,
+  localListCashVouchers,
+  localListCreditSlips,
   localListCustomers,
+  localListEntrySlips,
+  localListExitSlips,
   localListPaymentInstruments,
   localListPosSales,
   localListProducts,
+  localListPurchaseOrders,
+  localListReturnSlips,
+  localListSalesQuotes,
   localListSuppliers,
   localListWarehouses,
   localMarkInvoicePrinted,
@@ -123,9 +160,20 @@ export async function fetchNextCodeApi(name: string, excludeId?: string): Promis
   }
 }
 
-export async function saveProductApi(payload: ProductPayload, editingId?: string): Promise<Product> {
+export async function saveProductWithEntryApi(
+  payload: ProductPayload,
+  editingId?: string
+): Promise<{ product: Product; entrySlip?: EntrySlip | null }> {
   if (isNative()) {
-    return editingId ? localUpdateProduct(editingId, payload) : localCreateProduct(payload);
+    const product = editingId
+      ? await localUpdateProduct(editingId, payload)
+      : await localCreateProduct(payload);
+    let entrySlip: EntrySlip | null = null;
+    if (!editingId && (payload.createEntrySlip || payload.entryBeNumber)) {
+      const allBe = await localListEntrySlips();
+      entrySlip = allBe.entrySlips.find((e) => e.productId === product.id) || null;
+    }
+    return { product, entrySlip };
   }
   const url = editingId ? `/api/products/${editingId}` : '/api/products';
   const method = editingId ? 'PUT' : 'POST';
@@ -137,7 +185,11 @@ export async function saveProductApi(payload: ProductPayload, editingId?: string
   if (!res.ok) {
     throw new Error('Save failed');
   }
-  const data = (await res.json()) as { product: Product };
+  return (await res.json()) as { product: Product; entrySlip?: EntrySlip | null };
+}
+
+export async function saveProductApi(payload: ProductPayload, editingId?: string): Promise<Product> {
+  const data = await saveProductWithEntryApi(payload, editingId);
   return data.product;
 }
 
@@ -995,4 +1047,265 @@ export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
   }
   return data;
 }
+
+// --- Purchase Orders (BC) ---
+export async function fetchPurchaseOrdersApi(): Promise<{ purchaseOrders: PurchaseOrder[] }> {
+  if (isNative()) return localListPurchaseOrders();
+  try {
+    const res = await fetch('/api/purchase-orders');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { purchaseOrders: PurchaseOrder[] };
+  } catch {
+    return localListPurchaseOrders();
+  }
+}
+
+export async function createPurchaseOrderApi(
+  payload: PurchaseOrderPayload
+): Promise<{ purchaseOrder: PurchaseOrder }> {
+  if (isNative()) return localCreatePurchaseOrder(payload);
+  const res = await fetch('/api/purchase-orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Purchase order creation failed');
+  return (await res.json()) as { purchaseOrder: PurchaseOrder };
+}
+
+export async function deletePurchaseOrderApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeletePurchaseOrder(id);
+    return;
+  }
+  const res = await fetch(`/api/purchase-orders/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Purchase order delete failed');
+}
+
+// --- Entry Slips (BE) ---
+export async function fetchEntrySlipsApi(): Promise<{ entrySlips: EntrySlip[] }> {
+  if (isNative()) return localListEntrySlips();
+  try {
+    const res = await fetch('/api/entry-slips');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { entrySlips: EntrySlip[] };
+  } catch {
+    return localListEntrySlips();
+  }
+}
+
+export async function createEntrySlipApi(
+  payload: EntrySlipPayload
+): Promise<{ entrySlip: EntrySlip }> {
+  if (isNative()) return localCreateEntrySlip(payload);
+  const res = await fetch('/api/entry-slips', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Entry slip creation failed');
+  return (await res.json()) as { entrySlip: EntrySlip };
+}
+
+export async function deleteEntrySlipApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteEntrySlip(id);
+    return;
+  }
+  const res = await fetch(`/api/entry-slips/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Entry slip delete failed');
+}
+
+// --- Exit Slips (BS) ---
+export async function fetchExitSlipsApi(): Promise<{ exitSlips: ExitSlip[] }> {
+  if (isNative()) return localListExitSlips();
+  try {
+    const res = await fetch('/api/exit-slips');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { exitSlips: ExitSlip[] };
+  } catch {
+    return localListExitSlips();
+  }
+}
+
+export async function createExitSlipApi(
+  payload: ExitSlipPayload
+): Promise<{ exitSlip: ExitSlip; summary: InventorySummary }> {
+  if (isNative()) return localCreateExitSlip(payload);
+  const res = await fetch('/api/exit-slips', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 409) throw new Error('OUT_OF_STOCK');
+  if (!res.ok) throw new Error('Exit slip creation failed');
+  return (await res.json()) as { exitSlip: ExitSlip; summary: InventorySummary };
+}
+
+export async function deleteExitSlipApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteExitSlip(id);
+    return;
+  }
+  const res = await fetch(`/api/exit-slips/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Exit slip delete failed');
+}
+
+// --- Cash Vouchers (BCSS) ---
+export async function fetchCashVouchersApi(): Promise<{ cashVouchers: CashVoucher[] }> {
+  if (isNative()) return localListCashVouchers();
+  try {
+    const res = await fetch('/api/cash-vouchers');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { cashVouchers: CashVoucher[] };
+  } catch {
+    return localListCashVouchers();
+  }
+}
+
+export async function createCashVoucherApi(
+  payload: CashVoucherPayload
+): Promise<{ cashVoucher: CashVoucher }> {
+  if (isNative()) return localCreateCashVoucher(payload);
+  const res = await fetch('/api/cash-vouchers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Cash voucher creation failed');
+  return (await res.json()) as { cashVoucher: CashVoucher };
+}
+
+export async function deleteCashVoucherApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteCashVoucher(id);
+    return;
+  }
+  const res = await fetch(`/api/cash-vouchers/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Cash voucher delete failed');
+}
+
+// --- Credit Slips (BCRT) ---
+export async function fetchCreditSlipsApi(): Promise<{ creditSlips: CreditSlip[] }> {
+  if (isNative()) return localListCreditSlips();
+  try {
+    const res = await fetch('/api/credit-slips');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { creditSlips: CreditSlip[] };
+  } catch {
+    return localListCreditSlips();
+  }
+}
+
+export async function createCreditSlipApi(
+  payload: CreditSlipPayload
+): Promise<{ creditSlip: CreditSlip; summary: InventorySummary }> {
+  if (isNative()) return localCreateCreditSlip(payload);
+  const res = await fetch('/api/credit-slips', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 409) throw new Error('OUT_OF_STOCK');
+  if (res.status === 403) throw new Error('CREDIT_NOT_AUTHORIZED');
+  if (!res.ok) throw new Error('Credit slip creation failed');
+  return (await res.json()) as { creditSlip: CreditSlip; summary: InventorySummary };
+}
+
+export async function convertCreditSlipsToInvoiceApi(payload: {
+  customerId: string;
+  creditSlipIds?: string[];
+  startDate?: string;
+  endDate?: string;
+  paymentMethod?: PurchasePaymentMethod;
+  saleDate?: string;
+  notes?: string;
+}): Promise<{ invoice: PosInvoice; creditSlips: CreditSlip[] }> {
+  if (isNative()) return localConvertCreditSlipsToInvoice(payload);
+  const res = await fetch('/api/credit-slips/convert-to-invoice', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Convert credit slips failed');
+  return (await res.json()) as { invoice: PosInvoice; creditSlips: CreditSlip[] };
+}
+
+export async function deleteCreditSlipApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteCreditSlip(id);
+    return;
+  }
+  const res = await fetch(`/api/credit-slips/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Credit slip delete failed');
+}
+
+// --- Sales Quotes (Devis) ---
+export async function fetchSalesQuotesApi(): Promise<{ salesQuotes: SalesQuote[] }> {
+  if (isNative()) return localListSalesQuotes();
+  try {
+    const res = await fetch('/api/sales-quotes');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { salesQuotes: SalesQuote[] };
+  } catch {
+    return localListSalesQuotes();
+  }
+}
+
+export async function createSalesQuoteApi(
+  payload: SalesQuotePayload
+): Promise<{ salesQuote: SalesQuote }> {
+  if (isNative()) return localCreateSalesQuote(payload);
+  const res = await fetch('/api/sales-quotes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Sales quote creation failed');
+  return (await res.json()) as { salesQuote: SalesQuote };
+}
+
+export async function deleteSalesQuoteApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteSalesQuote(id);
+    return;
+  }
+  const res = await fetch(`/api/sales-quotes/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Sales quote delete failed');
+}
+
+// --- Return Slips (BR, BRC, BAV) ---
+export async function fetchReturnSlipsApi(): Promise<{ returnSlips: ReturnSlip[] }> {
+  if (isNative()) return localListReturnSlips();
+  try {
+    const res = await fetch('/api/return-slips');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { returnSlips: ReturnSlip[] };
+  } catch {
+    return localListReturnSlips();
+  }
+}
+
+export async function createReturnSlipApi(
+  payload: ReturnSlipPayload
+): Promise<{ returnSlip: ReturnSlip; summary: InventorySummary }> {
+  if (isNative()) return localCreateReturnSlip(payload);
+  const res = await fetch('/api/return-slips', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Return slip creation failed');
+  return (await res.json()) as { returnSlip: ReturnSlip; summary: InventorySummary };
+}
+
+export async function deleteReturnSlipApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteReturnSlip(id);
+    return;
+  }
+  const res = await fetch(`/api/return-slips/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Return slip delete failed');
+}
+
 

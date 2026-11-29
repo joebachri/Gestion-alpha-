@@ -8,6 +8,7 @@ import {
   QrCode,
   Receipt,
   Settings,
+  ShoppingCart,
   Truck,
   Users,
   Wallet,
@@ -23,6 +24,7 @@ interface LauncherHomeProps {
   totalSuppliers: number;
   totalInvoices: number;
   portfolioPendingCount?: number;
+  totalPurchaseOrders?: number;
   onOpenInventory: () => void;
   onOpenAddProduct: () => void;
   onOpenCaisse: () => void;
@@ -31,6 +33,7 @@ interface LauncherHomeProps {
   onOpenQrScanner: () => void;
   onOpenCustomers: () => void;
   onOpenSuppliers: () => void;
+  onOpenPurchases?: () => void;
   onOpenAdjustments: () => void;
   onOpenReports: () => void;
   onOpenCalculator: () => void;
@@ -54,6 +57,7 @@ export function LauncherHome({
   totalSuppliers,
   totalInvoices,
   portfolioPendingCount = 0,
+  totalPurchaseOrders = 0,
   onOpenInventory,
   onOpenAddProduct,
   onOpenCaisse,
@@ -62,6 +66,7 @@ export function LauncherHome({
   onOpenQrScanner,
   onOpenCustomers,
   onOpenSuppliers,
+  onOpenPurchases,
   onOpenAdjustments,
   onOpenReports,
   onOpenCalculator,
@@ -143,6 +148,19 @@ export function LauncherHome({
         'border-[#9A3412]/20 bg-[#FFEDD5] text-[#9A3412] dark:border-[#FB923C]/30 dark:bg-[#2C180B] dark:text-[#FDBA74]',
       onClick: onOpenSuppliers,
     },
+    ...(onOpenPurchases
+      ? [
+          {
+            id: 'achats',
+            label: t.achatsNavLabel,
+            subtitle: `${formatNumber(totalPurchaseOrders, lang)} BC`,
+            icon: ShoppingCart,
+            toneClass:
+              'border-[#115E3B]/25 bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981]/30 dark:bg-[#132B20] dark:text-[#34D399]',
+            onClick: onOpenPurchases,
+          },
+        ]
+      : []),
     {
       id: 'adjustments',
       label: t.adjustmentsNavLabel,

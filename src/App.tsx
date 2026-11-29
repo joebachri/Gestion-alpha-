@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -29,6 +30,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashVoucher,
+  CashVoucherPayload,
+  CreditSlip,
+  CreditSlipPayload,
   Customer,
   CustomerCategory,
   CustomerCreditTransactionPayload,
@@ -36,7 +41,10 @@ import type {
   CustomerPayload,
   CustomerPurchasePayload,
   CustomerSummary,
+  EntrySlip,
   ExcelImportMode,
+  ExitSlip,
+  ExitSlipPayload,
   InventoryAdjustment,
   InventoryAdjustmentPayload,
   InventorySummary,
@@ -51,7 +59,14 @@ import type {
   Product,
   ProductDigitalFile,
   ProductPayload,
+  PurchaseOrder,
+  PurchaseOrderPayload,
+  PurchasePaymentMethod,
   ReportFilters,
+  ReturnSlip,
+  ReturnSlipPayload,
+  SalesQuote,
+  SalesQuotePayload,
   ShopSettings,
   Supplier,
   SupplierCategory,
@@ -71,30 +86,51 @@ import {
 } from './utils/excel';
 import {
   convertBlToInvoiceApi,
+  convertCreditSlipsToInvoiceApi,
   createAdjustmentApi,
+  createCashVoucherApi,
+  createCreditSlipApi,
+  createExitSlipApi,
   createPaymentInstrumentApi,
   createPosSaleApi,
+  createPurchaseOrderApi,
+  createReturnSlipApi,
+  createSalesQuoteApi,
   deleteAdjustmentApi,
+  deleteCashVoucherApi,
+  deleteCreditSlipApi,
   deleteCustomerApi,
   deleteCustomerCreditTransactionApi,
   deleteCustomerGalleryImageApi,
   deleteCustomerPurchaseApi,
+  deleteEntrySlipApi,
+  deleteExitSlipApi,
   deletePaymentInstrumentApi,
   deletePosSaleApi,
   deleteProductApi,
+  deletePurchaseOrderApi,
+  deleteReturnSlipApi,
+  deleteSalesQuoteApi,
   deleteSupplierApi,
   deleteSupplierGalleryImageApi,
   deleteSupplierPurchaseApi,
   deleteWarehouseApi,
   exportFullBackupZipApi,
   fetchAdjustmentsApi,
+  fetchCashVouchersApi,
+  fetchCreditSlipsApi,
   fetchCustomersApi,
+  fetchEntrySlipsApi,
   fetchExchangeRatesApi,
+  fetchExitSlipsApi,
   fetchMetaAuthStatusApi,
   fetchPaymentInstrumentsApi,
   fetchPosSalesApi,
   fetchProductDigitalFileApi,
   fetchProductsApi,
+  fetchPurchaseOrdersApi,
+  fetchReturnSlipsApi,
+  fetchSalesQuotesApi,
   fetchSettingsApi,
   fetchSuppliersApi,
   fetchWarehousesApi,
@@ -106,7 +142,7 @@ import {
   saveCustomerCreditTransactionApi,
   saveCustomerGalleryImagesApi,
   saveCustomerPurchaseApi,
-  saveProductApi,
+  saveProductWithEntryApi,
   saveSettingsApi,
   saveSupplierApi,
   saveSupplierGalleryImagesApi,
@@ -122,6 +158,7 @@ import { isVideoMedia } from './utils/image';
 import { localizeProduct, localizeWarehouse } from './utils/productTranslation';
 import { extractQrParamFromLocation, extractSnapshotExtrasFromQrInput } from './utils/qr';
 import { buildReportSpec, executeReportOutput } from './utils/printReports';
+import { printEntrySlipDocument } from './utils/businessDocsPrint';
 import { isBluetoothPrinterConnected, printThermalTicketBluetooth } from './utils/printer';
 import { Header } from './components/Header';
 import { LauncherHome } from './components/LauncherHome';
@@ -147,6 +184,8 @@ import { QrCodeDisplayModal } from './components/QrCodeDisplayModal';
 import { PosSalesModal } from './components/PosSalesModal';
 import { PaymentPortfolioModal } from './components/PaymentPortfolioModal';
 import { ImportProductsExcelModal } from './components/ImportProductsExcelModal';
+import { PurchasesModal } from './components/PurchasesModal';
+import { ExitSlipModal } from './components/ExitSlipModal';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -320,6 +359,16 @@ export default function App() {
   });
   const [portfolioModalOpen, setPortfolioModalOpen] = useState(false);
 
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [purchasesModalOpen, setPurchasesModalOpen] = useState(false);
+  const [entrySlips, setEntrySlips] = useState<EntrySlip[]>([]);
+  const [exitSlips, setExitSlips] = useState<ExitSlip[]>([]);
+  const [exitSlipsModalOpen, setExitSlipsModalOpen] = useState(false);
+  const [cashVouchers, setCashVouchers] = useState<CashVoucher[]>([]);
+  const [creditSlips, setCreditSlips] = useState<CreditSlip[]>([]);
+  const [salesQuotes, setSalesQuotes] = useState<SalesQuote[]>([]);
+  const [returnSlips, setReturnSlips] = useState<ReturnSlip[]>([]);
+
   const showToast = useCallback((message: string, tone: 'success' | 'warning' = 'success') => {
     if (!message) return;
     setToastTone(tone);
@@ -423,6 +472,69 @@ export default function App() {
     }
   }, []);
 
+  const fetchPurchaseOrders = useCallback(async () => {
+    try {
+      const data = await fetchPurchaseOrdersApi();
+      setPurchaseOrders(data.purchaseOrders);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchEntrySlips = useCallback(async () => {
+    try {
+      const data = await fetchEntrySlipsApi();
+      setEntrySlips(data.entrySlips);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchExitSlips = useCallback(async () => {
+    try {
+      const data = await fetchExitSlipsApi();
+      setExitSlips(data.exitSlips);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchCashVouchers = useCallback(async () => {
+    try {
+      const data = await fetchCashVouchersApi();
+      setCashVouchers(data.cashVouchers);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchCreditSlips = useCallback(async () => {
+    try {
+      const data = await fetchCreditSlipsApi();
+      setCreditSlips(data.creditSlips);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchSalesQuotes = useCallback(async () => {
+    try {
+      const data = await fetchSalesQuotesApi();
+      setSalesQuotes(data.salesQuotes);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
+  const fetchReturnSlips = useCallback(async () => {
+    try {
+      const data = await fetchReturnSlipsApi();
+      setReturnSlips(data.returnSlips);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
   const qrHandledOnMountRef = useRef(false);
 
   useEffect(() => {
@@ -432,8 +544,29 @@ export default function App() {
     void fetchWarehouses();
     void fetchAdjustments();
     void fetchPortfolio();
+    void fetchPurchaseOrders();
+    void fetchEntrySlips();
+    void fetchExitSlips();
+    void fetchCashVouchers();
+    void fetchCreditSlips();
+    void fetchSalesQuotes();
+    void fetchReturnSlips();
     void fetchExchangeRatesApi().then(() => setRatesVersion((v) => v + 1));
-  }, [fetchSettings, refreshMetaStatus, fetchPosSales, fetchWarehouses, fetchAdjustments, fetchPortfolio]);
+  }, [
+    fetchSettings,
+    refreshMetaStatus,
+    fetchPosSales,
+    fetchWarehouses,
+    fetchAdjustments,
+    fetchPortfolio,
+    fetchPurchaseOrders,
+    fetchEntrySlips,
+    fetchExitSlips,
+    fetchCashVouchers,
+    fetchCreditSlips,
+    fetchSalesQuotes,
+    fetchReturnSlips,
+  ]);
 
   useEffect(() => {
     if (qrHandledOnMountRef.current) return;
@@ -815,6 +948,193 @@ export default function App() {
     [fetchPortfolio]
   );
 
+  const handleCreatePurchaseOrder = useCallback(
+    async (payload: PurchaseOrderPayload): Promise<PurchaseOrder> => {
+      const res = await createPurchaseOrderApi(payload);
+      await Promise.all([fetchPurchaseOrders(), fetchPortfolio()]);
+      showToast(`${t.bcSavedToast} ${res.purchaseOrder.bcNumber}`);
+      return res.purchaseOrder;
+    },
+    [fetchPurchaseOrders, fetchPortfolio, showToast, t.bcSavedToast]
+  );
+
+  const handleDeletePurchaseOrder = useCallback(
+    async (id: string) => {
+      await deletePurchaseOrderApi(id);
+      await Promise.all([fetchPurchaseOrders(), fetchPortfolio()]);
+    },
+    [fetchPurchaseOrders, fetchPortfolio]
+  );
+
+  const handleDeleteEntrySlip = useCallback(
+    async (id: string) => {
+      await deleteEntrySlipApi(id);
+      await fetchEntrySlips();
+    },
+    [fetchEntrySlips]
+  );
+
+  const handleCreateExitSlip = useCallback(
+    async (payload: ExitSlipPayload): Promise<ExitSlip> => {
+      const res = await createExitSlipApi(payload);
+      await Promise.all([fetchExitSlips(), fetchProducts(searchQuery), fetchWarehouses()]);
+      showToast(`${t.bsSavedToast} ${res.exitSlip.bsNumber}`);
+      return res.exitSlip;
+    },
+    [fetchExitSlips, fetchProducts, fetchWarehouses, searchQuery, showToast, t.bsSavedToast]
+  );
+
+  const handleDeleteExitSlip = useCallback(
+    async (id: string) => {
+      await deleteExitSlipApi(id);
+      await fetchExitSlips();
+    },
+    [fetchExitSlips]
+  );
+
+  const handleCreateCashVoucher = useCallback(
+    async (payload: CashVoucherPayload): Promise<CashVoucher> => {
+      const res = await createCashVoucherApi(payload);
+      await fetchCashVouchers();
+      showToast(`${t.cashVoucherSavedToast} ${res.cashVoucher.bcssNumber}`);
+      return res.cashVoucher;
+    },
+    [fetchCashVouchers, showToast, t.cashVoucherSavedToast]
+  );
+
+  const handleDeleteCashVoucher = useCallback(
+    async (id: string) => {
+      await deleteCashVoucherApi(id);
+      await fetchCashVouchers();
+    },
+    [fetchCashVouchers]
+  );
+
+  const handleCreateCreditSlip = useCallback(
+    async (payload: CreditSlipPayload): Promise<CreditSlip> => {
+      const res = await createCreditSlipApi(payload);
+      await Promise.all([
+        fetchCreditSlips(),
+        fetchProducts(searchQuery),
+        fetchCustomers(customerSearch, customerCategory),
+      ]);
+      showToast(`${t.creditSlipSavedToast} ${res.creditSlip.bcrtNumber}`);
+      return res.creditSlip;
+    },
+    [
+      fetchCreditSlips,
+      fetchProducts,
+      fetchCustomers,
+      searchQuery,
+      customerSearch,
+      customerCategory,
+      showToast,
+      t.creditSlipSavedToast,
+    ]
+  );
+
+  const handleDeleteCreditSlip = useCallback(
+    async (id: string) => {
+      await deleteCreditSlipApi(id);
+      await Promise.all([
+        fetchCreditSlips(),
+        fetchProducts(searchQuery),
+        fetchCustomers(customerSearch, customerCategory),
+      ]);
+    },
+    [fetchCreditSlips, fetchProducts, fetchCustomers, searchQuery, customerSearch, customerCategory]
+  );
+
+  const handleConvertCreditSlipsToInvoice = useCallback(
+    async (payload: {
+      customerId: string;
+      creditSlipIds?: string[];
+      startDate?: string;
+      endDate?: string;
+      paymentMethod?: PurchasePaymentMethod;
+      saleDate?: string;
+      notes?: string;
+    }): Promise<PosInvoice> => {
+      const res = await convertCreditSlipsToInvoiceApi(payload);
+      await Promise.all([
+        fetchCreditSlips(),
+        fetchPosSales(),
+        fetchCustomers(customerSearch, customerCategory),
+        fetchPortfolio(),
+      ]);
+      showToast(`${t.posConvertedToInvoiceToast} ${res.invoice.invoiceNumber}`);
+      return res.invoice;
+    },
+    [
+      fetchCreditSlips,
+      fetchPosSales,
+      fetchCustomers,
+      fetchPortfolio,
+      customerSearch,
+      customerCategory,
+      showToast,
+      t.posConvertedToInvoiceToast,
+    ]
+  );
+
+  const handleCreateSalesQuote = useCallback(
+    async (payload: SalesQuotePayload): Promise<SalesQuote> => {
+      const res = await createSalesQuoteApi(payload);
+      await fetchSalesQuotes();
+      showToast(`${t.devisSavedToast} ${res.salesQuote.quoteNumber}`);
+      return res.salesQuote;
+    },
+    [fetchSalesQuotes, showToast, t.devisSavedToast]
+  );
+
+  const handleDeleteSalesQuote = useCallback(
+    async (id: string) => {
+      await deleteSalesQuoteApi(id);
+      await fetchSalesQuotes();
+    },
+    [fetchSalesQuotes]
+  );
+
+  const handleCreateReturnSlip = useCallback(
+    async (payload: ReturnSlipPayload): Promise<ReturnSlip> => {
+      const res = await createReturnSlipApi(payload);
+      await Promise.all([
+        fetchReturnSlips(),
+        fetchProducts(searchQuery),
+        fetchPosSales(),
+        fetchCreditSlips(),
+        fetchCustomers(customerSearch, customerCategory),
+      ]);
+      showToast(`${t.returnSavedToast} ${res.returnSlip.returnNumber}`);
+      return res.returnSlip;
+    },
+    [
+      fetchReturnSlips,
+      fetchProducts,
+      fetchPosSales,
+      fetchCreditSlips,
+      fetchCustomers,
+      searchQuery,
+      customerSearch,
+      customerCategory,
+      showToast,
+      t.returnSavedToast,
+    ]
+  );
+
+  const handleDeleteReturnSlip = useCallback(
+    async (id: string) => {
+      await deleteReturnSlipApi(id);
+      await Promise.all([
+        fetchReturnSlips(),
+        fetchProducts(searchQuery),
+        fetchCreditSlips(),
+        fetchCustomers(customerSearch, customerCategory),
+      ]);
+    },
+    [fetchReturnSlips, fetchProducts, fetchCreditSlips, fetchCustomers, searchQuery, customerSearch, customerCategory]
+  );
+
   const handlePrintPosTicket = useCallback(
     async (invoice: PosInvoice) => {
       if (settings.printerMode === 'thermal_bt' && isBluetoothPrinterConnected()) {
@@ -989,11 +1309,17 @@ export default function App() {
   };
 
   const handleSaveProduct = async (payload: ProductPayload, editingId?: string) => {
-    const savedProduct = await saveProductApi(payload, editingId);
-    await fetchProducts(searchQuery);
+    const result = await saveProductWithEntryApi(payload, editingId);
+    const savedProduct = result.product;
+    await Promise.all([fetchProducts(searchQuery), fetchEntrySlips()]);
     if (!editingId && savedProduct) {
       setQrCodeProduct(savedProduct);
-      showToast(`${t.qrGeneratedToast} (${savedProduct.code})`);
+      if (result.entrySlip && payload.printEntrySlip) {
+        await printEntrySlipDocument(result.entrySlip, settings, settings.currency, lang);
+        showToast(`${t.beSavedToast} ${result.entrySlip.beNumber}`);
+      } else {
+        showToast(`${t.qrGeneratedToast} (${savedProduct.code})`);
+      }
     }
     if (editingId && digitalFileData?.product.id === editingId) {
       try {
@@ -1272,6 +1598,13 @@ export default function App() {
           fetchPosSales(),
           fetchAdjustments(),
           fetchPortfolio(),
+          fetchPurchaseOrders(),
+          fetchEntrySlips(),
+          fetchExitSlips(),
+          fetchCashVouchers(),
+          fetchCreditSlips(),
+          fetchSalesQuotes(),
+          fetchReturnSlips(),
         ]);
 
         showToast(t.backupRestoredToast);
@@ -1283,10 +1616,17 @@ export default function App() {
       customerCategory,
       customerSearch,
       fetchAdjustments,
+      fetchCashVouchers,
+      fetchCreditSlips,
       fetchCustomers,
+      fetchEntrySlips,
+      fetchExitSlips,
       fetchPortfolio,
       fetchPosSales,
       fetchProducts,
+      fetchPurchaseOrders,
+      fetchReturnSlips,
+      fetchSalesQuotes,
       fetchSettings,
       fetchSuppliers,
       fetchWarehouses,
@@ -1619,6 +1959,7 @@ export default function App() {
             totalSuppliers={supplierSummary.totalSuppliers}
             totalInvoices={posSummary.totalInvoices}
             portfolioPendingCount={portfolioSummary.pendingCount}
+            totalPurchaseOrders={purchaseOrders.length}
             onOpenInventory={() => setActiveTab('inventory')}
             onOpenAddProduct={() => {
               setEditingProduct(null);
@@ -1641,6 +1982,7 @@ export default function App() {
             }}
             onOpenCustomers={() => setActiveTab('customers')}
             onOpenSuppliers={() => setActiveTab('suppliers')}
+            onOpenPurchases={() => setPurchasesModalOpen(true)}
             onOpenAdjustments={() => setAdjustmentsModalOpen(true)}
             onOpenReports={() => openReportsHub({ reportType: 'inventory' })}
             onOpenCalculator={() => setCalculatorOpen(true)}
@@ -1675,17 +2017,31 @@ export default function App() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setWarehousesModalOpen(true)}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
-                >
-                  <WarehouseIcon className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
-                  <span className="truncate">{t.warehousesNavLabel}</span>
-                  <span className="tabular-nums opacity-75">
-                    ({formatNumber(warehouses.length, lang)})
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExitSlipsModalOpen(true)}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                  >
+                    <ArrowRightLeft className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                    <span className="truncate">{t.bsNavButton}</span>
+                    <span className="tabular-nums opacity-75">
+                      ({formatNumber(exitSlips.length, lang)})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWarehousesModalOpen(true)}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                  >
+                    <WarehouseIcon className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                    <span className="truncate">{t.warehousesNavLabel}</span>
+                    <span className="tabular-nums opacity-75">
+                      ({formatNumber(warehouses.length, lang)})
+                    </span>
+                  </button>
+                </div>
               </div>
             ) : activeTab === 'suppliers' ? (
               <div className="mb-5 flex flex-wrap items-center gap-2">
@@ -2574,6 +2930,7 @@ export default function App() {
         editingProduct={editingProduct}
         warehouses={localizedWarehouses}
         suppliers={suppliers}
+        entrySlips={entrySlips}
         existingCategories={availableCategories}
         onClose={() => {
           setFormOpen(false);
@@ -3010,6 +3367,19 @@ export default function App() {
         onOpenPortfolio={() => setPortfolioModalOpen(true)}
         onPortfolioChanged={() => void fetchPortfolio()}
         onNotify={showToast}
+        cashVouchers={cashVouchers}
+        creditSlips={creditSlips}
+        salesQuotes={salesQuotes}
+        returnSlips={returnSlips}
+        onCreateCashVoucher={handleCreateCashVoucher}
+        onDeleteCashVoucher={handleDeleteCashVoucher}
+        onCreateCreditSlip={handleCreateCreditSlip}
+        onDeleteCreditSlip={handleDeleteCreditSlip}
+        onConvertCreditSlipsToInvoice={handleConvertCreditSlipsToInvoice}
+        onCreateSalesQuote={handleCreateSalesQuote}
+        onDeleteSalesQuote={handleDeleteSalesQuote}
+        onCreateReturnSlip={handleCreateReturnSlip}
+        onDeleteReturnSlip={handleDeleteReturnSlip}
       />
 
       <PaymentPortfolioModal
@@ -3023,6 +3393,36 @@ export default function App() {
         onCreateInstrument={handleCreatePortfolioInstrument}
         onUpdateInstrument={handleUpdatePortfolioInstrument}
         onDeleteInstrument={handleDeletePortfolioInstrument}
+        onNotify={showToast}
+      />
+
+      <PurchasesModal
+        isOpen={purchasesModalOpen}
+        lang={lang}
+        currency={settings.currency}
+        shopSettings={settings}
+        purchaseOrders={purchaseOrders}
+        entrySlips={entrySlips}
+        suppliers={suppliers}
+        products={localizedProducts}
+        warehouses={localizedWarehouses}
+        onClose={() => setPurchasesModalOpen(false)}
+        onCreatePurchaseOrder={handleCreatePurchaseOrder}
+        onDeletePurchaseOrder={handleDeletePurchaseOrder}
+        onDeleteEntrySlip={handleDeleteEntrySlip}
+        onNotify={showToast}
+      />
+
+      <ExitSlipModal
+        isOpen={exitSlipsModalOpen}
+        lang={lang}
+        shopSettings={settings}
+        exitSlips={exitSlips}
+        products={localizedProducts}
+        warehouses={localizedWarehouses}
+        onClose={() => setExitSlipsModalOpen(false)}
+        onCreateExitSlip={handleCreateExitSlip}
+        onDeleteExitSlip={handleDeleteExitSlip}
         onNotify={showToast}
       />
 

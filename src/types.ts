@@ -119,6 +119,12 @@ export interface ProductPayload {
   addedDate: string;
   photos: Array<{ id?: string; imageData: string }>;
   regenerateCode?: boolean;
+  entryBeNumber?: string;
+  entryBcNumber?: string;
+  entryDevisNumber?: string;
+  entryDate?: string;
+  createEntrySlip?: boolean;
+  printEntrySlip?: boolean;
 }
 
 export type ExcelImportMode = 'skip' | 'update';
@@ -201,6 +207,7 @@ export interface PosInvoice {
   customerId: string;
   customerName: string;
   customerPhone: string;
+  customerAddress?: string;
   quantity: number;
   unitPrice: number;
   totalPrice: number;
@@ -210,6 +217,7 @@ export interface PosInvoice {
   saleDate: string;
   notes: string;
   printCount?: number;
+  convertedCreditSlipIds?: string[];
   createdAt: string;
 }
 
@@ -228,6 +236,7 @@ export interface PosSalePayload {
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
+  customerAddress?: string;
   paymentMethod?: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
   paymentInstruments?: PosSaleInstrumentInput[];
@@ -691,6 +700,289 @@ export interface ReportFilters {
   isCopy?: boolean;
 }
 
+export interface PurchaseOrderLineItem {
+  productId?: string;
+  productCode?: string;
+  supplierCode?: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  bcNumber: string;
+  orderDate: string;
+  supplierId: string;
+  supplierName: string;
+  devisNumber: string;
+  shippedTo: string;
+  paymentMethod: PurchasePaymentMethod;
+  items: PurchaseOrderLineItem[];
+  totalHt: number;
+  tvaRate: number;
+  tvaAmount: number;
+  taxExtra: number;
+  shippingHandling: number;
+  otherAmount: number;
+  totalTtc: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PurchaseOrderPayload {
+  bcNumber?: string;
+  orderDate: string;
+  supplierId?: string;
+  supplierName: string;
+  devisNumber?: string;
+  shippedTo?: string;
+  paymentMethod: PurchasePaymentMethod;
+  items: PurchaseOrderLineItem[];
+  tvaRate?: number;
+  taxExtra?: number;
+  shippingHandling?: number;
+  otherAmount?: number;
+  notes?: string;
+  paymentInstrument?: PosSaleInstrumentInput;
+}
+
+export interface EntrySlip {
+  id: string;
+  beNumber: string;
+  entryDate: string;
+  supplierId: string;
+  supplierName: string;
+  devisNumber: string;
+  bcNumber: string;
+  warehouseId: string;
+  warehouseName: string;
+  productId: string;
+  productCode: string;
+  productName: string;
+  quantity: number;
+  unitCost: number;
+  totalCost: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface EntrySlipPayload {
+  beNumber?: string;
+  entryDate: string;
+  supplierId?: string;
+  supplierName?: string;
+  devisNumber?: string;
+  bcNumber?: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  productId?: string;
+  productCode?: string;
+  productName?: string;
+  quantity: number;
+  unitCost?: number;
+  notes?: string;
+}
+
+export interface ExitSlipLineItem {
+  productId: string;
+  productCode: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+}
+
+export interface ExitSlip {
+  id: string;
+  bsNumber: string;
+  exitDate: string;
+  bcNumber: string;
+  sourceWarehouseId: string;
+  sourceWarehouseName: string;
+  targetWarehouseId: string;
+  targetWarehouseName: string;
+  clientLabel: string;
+  items: ExitSlipLineItem[];
+  notes: string;
+  createdAt: string;
+}
+
+export interface ExitSlipPayload {
+  bsNumber?: string;
+  exitDate: string;
+  bcNumber?: string;
+  sourceWarehouseId: string;
+  targetWarehouseId?: string;
+  clientLabel?: string;
+  items: ExitSlipLineItem[];
+  notes?: string;
+}
+
+export type CashVoucherDirection = 'out' | 'in';
+
+export type CashExpenseCategory =
+  | 'electricity'
+  | 'phone'
+  | 'supplier'
+  | 'rent'
+  | 'transport'
+  | 'return'
+  | 'avoir'
+  | 'other';
+
+export interface CashVoucherLineItem {
+  quantity: number;
+  designation: string;
+  amount: number;
+  total: number;
+}
+
+export interface CashVoucher {
+  id: string;
+  bcssNumber: string;
+  voucherDate: string;
+  direction: CashVoucherDirection;
+  category: CashExpenseCategory;
+  items: CashVoucherLineItem[];
+  totalAmount: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface CashVoucherPayload {
+  bcssNumber?: string;
+  voucherDate: string;
+  direction: CashVoucherDirection;
+  category: CashExpenseCategory;
+  items: CashVoucherLineItem[];
+  notes?: string;
+}
+
+export interface CreditSlipLineItem {
+  productId: string;
+  productCode: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  returnedQuantity?: number;
+  unitPrice: number;
+  totalPrice: number;
+  purchasePrice: number;
+}
+
+export interface CreditSlip {
+  id: string;
+  bcrtNumber: string;
+  slipDate: string;
+  clientOrderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerAddress: string;
+  customerPhone: string;
+  items: CreditSlipLineItem[];
+  totalAmount: number;
+  returnedAmount: number;
+  convertedInvoiceId?: string;
+  convertedInvoiceNumber?: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface CreditSlipPayload {
+  bcrtNumber?: string;
+  slipDate: string;
+  clientOrderNumber?: string;
+  customerId: string;
+  items: Array<{
+    productId: string;
+    unit?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  notes?: string;
+}
+
+export interface SalesQuoteLineItem {
+  productId?: string;
+  productCode?: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  discountPercent?: number;
+  totalPrice: number;
+}
+
+export interface SalesQuote {
+  id: string;
+  quoteNumber: string;
+  quoteDate: string;
+  customerId: string;
+  customerName: string;
+  customerAddress: string;
+  customerPhone: string;
+  items: SalesQuoteLineItem[];
+  totalPrice: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface SalesQuotePayload {
+  quoteNumber?: string;
+  quoteDate: string;
+  customerId?: string;
+  customerName?: string;
+  customerAddress?: string;
+  customerPhone?: string;
+  items: SalesQuoteLineItem[];
+  notes?: string;
+}
+
+export type ReturnSlipType = 'retour' | 'retour_credit' | 'avoir';
+
+export interface ReturnSlipLineItem {
+  productId: string;
+  productCode: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface ReturnSlip {
+  id: string;
+  returnNumber: string;
+  returnType: ReturnSlipType;
+  returnDate: string;
+  sourceDocumentId: string;
+  sourceDocumentNumber: string;
+  customerId: string;
+  customerName: string;
+  customerAddress: string;
+  customerPhone: string;
+  items: ReturnSlipLineItem[];
+  totalAmount: number;
+  notes: string;
+  createdAt: string;
+}
+
+export interface ReturnSlipPayload {
+  returnType: ReturnSlipType;
+  returnDate: string;
+  sourceDocumentId: string;
+  items: Array<{
+    productId: string;
+    unit?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  notes?: string;
+}
+
 export interface AppFullBackupManifest {
   format: 'gestion-antiquites-full-backup';
   version: number;
@@ -708,6 +1000,13 @@ export interface AppFullBackupManifest {
     salesInvoices: number;
     paymentInstruments: number;
     inventoryAdjustments: number;
+    purchaseOrders?: number;
+    entrySlips?: number;
+    exitSlips?: number;
+    cashVouchers?: number;
+    creditSlips?: number;
+    salesQuotes?: number;
+    returnSlips?: number;
   };
 }
 
@@ -733,6 +1032,13 @@ export interface AppFullBackupPayload {
   salesInvoices: PosInvoice[];
   paymentInstruments: PaymentInstrument[];
   inventoryAdjustments: InventoryAdjustment[];
+  purchaseOrders?: PurchaseOrder[];
+  entrySlips?: EntrySlip[];
+  exitSlips?: ExitSlip[];
+  cashVouchers?: CashVoucher[];
+  creditSlips?: CreditSlip[];
+  salesQuotes?: SalesQuote[];
+  returnSlips?: ReturnSlip[];
   settings: ShopSettings;
   rawShopSettings: Array<{ key: string; value: string }>;
   metaConnections?: BackupMetaConnectionRecord[];
@@ -741,4 +1047,5 @@ export interface AppFullBackupPayload {
     theme?: 'light' | 'dark';
   };
 }
+
 

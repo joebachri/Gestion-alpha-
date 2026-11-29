@@ -10,6 +10,11 @@ import * as XLSX from 'xlsx';
 import { localizeProduct, populateBilingualProductFields } from './src/utils/productTranslation.ts';
 import type { AppFullBackupPayload } from './src/types.ts';
 import {
+  extractSeqFromMonthlyNumber,
+  generateMonthlyDocNumber,
+  getYYMM,
+} from './src/utils/docNumbers.ts';
+import {
   buildBackupFilename,
   createBackupManifest,
   generateBackupZipUint8Array,
@@ -95,6 +100,11 @@ interface ProductInput {
   addedDate?: string;
   photos?: PhotoInput[];
   regenerateCode?: boolean;
+  entryDate?: string;
+  entryBeNumber?: string;
+  entryBcNumber?: string;
+  entryDevisNumber?: string;
+  createEntrySlip?: boolean;
 }
 
 function sanitizeCustomProductCode(raw: string): string {
@@ -155,6 +165,7 @@ interface SalesInvoiceRow {
   items_json: string;
   customer_id: string;
   customer_name: string;
+  customer_address?: string;
   customer_phone: string;
   quantity: number;
   unit_price: number;
@@ -162,9 +173,128 @@ interface SalesInvoiceRow {
   purchase_price: number;
   payment_method: string;
   payment_breakdown_json: string;
+  converted_credit_slip_ids_json?: string;
   sale_date: string;
   notes: string;
   print_count: number;
+  created_at: string;
+}
+
+interface PurchaseOrderRow {
+  id: string;
+  bc_number: string;
+  order_date: string;
+  supplier_id: string;
+  supplier_name: string;
+  devis_number: string;
+  shipped_to: string;
+  payment_method: string;
+  items_json: string;
+  total_ht: number;
+  tva_rate: number;
+  tva_amount: number;
+  tax_extra: number;
+  shipping_handling: number;
+  other_amount: number;
+  total_ttc: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface EntrySlipRow {
+  id: string;
+  be_number: string;
+  entry_date: string;
+  supplier_id: string;
+  supplier_name: string;
+  devis_number: string;
+  bc_number: string;
+  warehouse_id: string;
+  warehouse_name: string;
+  product_id: string;
+  product_code: string;
+  product_name: string;
+  quantity: number;
+  unit_cost: number;
+  total_cost: number;
+  notes: string;
+  created_at: string;
+}
+
+interface ExitSlipRow {
+  id: string;
+  bs_number: string;
+  exit_date: string;
+  bc_number: string;
+  source_warehouse_id: string;
+  source_warehouse_name: string;
+  target_warehouse_id: string;
+  target_warehouse_name: string;
+  client_label: string;
+  items_json: string;
+  notes: string;
+  created_at: string;
+}
+
+interface CashVoucherRow {
+  id: string;
+  bcss_number: string;
+  voucher_date: string;
+  direction: string;
+  category: string;
+  items_json: string;
+  total_amount: number;
+  notes: string;
+  created_at: string;
+}
+
+interface CreditSlipRow {
+  id: string;
+  bcrt_number: string;
+  slip_date: string;
+  client_order_number: string;
+  customer_id: string;
+  customer_name: string;
+  customer_address: string;
+  customer_phone: string;
+  items_json: string;
+  total_amount: number;
+  returned_amount: number;
+  converted_invoice_id: string;
+  converted_invoice_number: string;
+  notes: string;
+  created_at: string;
+}
+
+interface SalesQuoteRow {
+  id: string;
+  quote_number: string;
+  quote_date: string;
+  customer_id: string;
+  customer_name: string;
+  customer_address: string;
+  customer_phone: string;
+  items_json: string;
+  total_price: number;
+  notes: string;
+  created_at: string;
+}
+
+interface ReturnSlipRow {
+  id: string;
+  return_number: string;
+  return_type: string;
+  return_date: string;
+  source_document_id: string;
+  source_document_number: string;
+  customer_id: string;
+  customer_name: string;
+  customer_address: string;
+  customer_phone: string;
+  items_json: string;
+  total_amount: number;
+  notes: string;
   created_at: string;
 }
 
@@ -543,6 +673,124 @@ db.exec(`
     adjustment_date TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS purchase_orders (
+    id TEXT PRIMARY KEY,
+    bc_number TEXT UNIQUE NOT NULL,
+    order_date TEXT NOT NULL,
+    supplier_id TEXT NOT NULL DEFAULT '',
+    supplier_name TEXT NOT NULL DEFAULT '',
+    devis_number TEXT NOT NULL DEFAULT '',
+    shipped_to TEXT NOT NULL DEFAULT '',
+    payment_method TEXT NOT NULL DEFAULT 'cash',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    total_ht REAL NOT NULL DEFAULT 0,
+    tva_rate REAL NOT NULL DEFAULT 20,
+    tva_amount REAL NOT NULL DEFAULT 0,
+    tax_extra REAL NOT NULL DEFAULT 0,
+    shipping_handling REAL NOT NULL DEFAULT 0,
+    other_amount REAL NOT NULL DEFAULT 0,
+    total_ttc REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS entry_slips (
+    id TEXT PRIMARY KEY,
+    be_number TEXT UNIQUE NOT NULL,
+    entry_date TEXT NOT NULL,
+    supplier_id TEXT NOT NULL DEFAULT '',
+    supplier_name TEXT NOT NULL DEFAULT '',
+    devis_number TEXT NOT NULL DEFAULT '',
+    bc_number TEXT NOT NULL DEFAULT '',
+    warehouse_id TEXT NOT NULL DEFAULT '',
+    warehouse_name TEXT NOT NULL DEFAULT '',
+    product_id TEXT NOT NULL DEFAULT '',
+    product_code TEXT NOT NULL DEFAULT '',
+    product_name TEXT NOT NULL DEFAULT '',
+    quantity INTEGER NOT NULL DEFAULT 1,
+    unit_cost REAL NOT NULL DEFAULT 0,
+    total_cost REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS exit_slips (
+    id TEXT PRIMARY KEY,
+    bs_number TEXT UNIQUE NOT NULL,
+    exit_date TEXT NOT NULL,
+    bc_number TEXT NOT NULL DEFAULT '',
+    source_warehouse_id TEXT NOT NULL DEFAULT '',
+    source_warehouse_name TEXT NOT NULL DEFAULT '',
+    target_warehouse_id TEXT NOT NULL DEFAULT '',
+    target_warehouse_name TEXT NOT NULL DEFAULT '',
+    client_label TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS cash_vouchers (
+    id TEXT PRIMARY KEY,
+    bcss_number TEXT UNIQUE NOT NULL,
+    voucher_date TEXT NOT NULL,
+    direction TEXT NOT NULL DEFAULT 'out',
+    category TEXT NOT NULL DEFAULT 'other',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    total_amount REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS credit_slips (
+    id TEXT PRIMARY KEY,
+    bcrt_number TEXT UNIQUE NOT NULL,
+    slip_date TEXT NOT NULL,
+    client_order_number TEXT NOT NULL DEFAULT '',
+    customer_id TEXT NOT NULL DEFAULT '',
+    customer_name TEXT NOT NULL DEFAULT '',
+    customer_address TEXT NOT NULL DEFAULT '',
+    customer_phone TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    total_amount REAL NOT NULL DEFAULT 0,
+    returned_amount REAL NOT NULL DEFAULT 0,
+    converted_invoice_id TEXT NOT NULL DEFAULT '',
+    converted_invoice_number TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sales_quotes (
+    id TEXT PRIMARY KEY,
+    quote_number TEXT UNIQUE NOT NULL,
+    quote_date TEXT NOT NULL,
+    customer_id TEXT NOT NULL DEFAULT '',
+    customer_name TEXT NOT NULL DEFAULT '',
+    customer_address TEXT NOT NULL DEFAULT '',
+    customer_phone TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    total_price REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS return_slips (
+    id TEXT PRIMARY KEY,
+    return_number TEXT UNIQUE NOT NULL,
+    return_type TEXT NOT NULL DEFAULT 'retour',
+    return_date TEXT NOT NULL,
+    source_document_id TEXT NOT NULL DEFAULT '',
+    source_document_number TEXT NOT NULL DEFAULT '',
+    customer_id TEXT NOT NULL DEFAULT '',
+    customer_name TEXT NOT NULL DEFAULT '',
+    customer_address TEXT NOT NULL DEFAULT '',
+    customer_phone TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    total_amount REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
 `);
 
 const productTableColumns = (
@@ -621,6 +869,12 @@ if (!salesInvoiceTableColumns.includes('bl_number')) {
 }
 if (!salesInvoiceTableColumns.includes('payment_breakdown_json')) {
   db.exec("ALTER TABLE sales_invoices ADD COLUMN payment_breakdown_json TEXT NOT NULL DEFAULT '[]'");
+}
+if (!salesInvoiceTableColumns.includes('customer_address')) {
+  db.exec("ALTER TABLE sales_invoices ADD COLUMN customer_address TEXT NOT NULL DEFAULT ''");
+}
+if (!salesInvoiceTableColumns.includes('converted_credit_slip_ids_json')) {
+  db.exec("ALTER TABLE sales_invoices ADD COLUMN converted_credit_slip_ids_json TEXT NOT NULL DEFAULT '[]'");
 }
 
 const customerTableColumns = (
@@ -1139,22 +1393,18 @@ db.prepare("UPDATE products SET warehouse_id = ?, warehouse_name = ? WHERE wareh
   defaultWh.name
 );
 
-function generateNextInvoiceNumber(): string {
-  const rows = db.prepare("SELECT invoice_number FROM sales_invoices WHERE invoice_number LIKE 'FAC-%'").all() as Array<{
-    invoice_number: string;
-  }>;
-  let maxNum = 0;
-  for (const row of rows) {
-    const suffix = row.invoice_number.slice(4);
-    if (/^\d+$/.test(suffix)) {
-      const parsed = Number.parseInt(suffix, 10);
-      if (parsed > maxNum) maxNum = parsed;
-    }
-  }
-  return `FAC-${String(maxNum + 1).padStart(4, '0')}`;
+function generateNextInvoiceNumber(dateStr?: string): string {
+  const rows = db
+    .prepare("SELECT invoice_number FROM sales_invoices WHERE invoice_number LIKE 'FAC%'")
+    .all() as Array<{ invoice_number: string }>;
+  return generateMonthlyDocNumber(
+    'FAC',
+    rows.map((r) => r.invoice_number),
+    dateStr
+  );
 }
 
-function getNextBlSeq(): number {
+function getNextBlSeq(dateStr?: string): number {
   const row = db
     .prepare("SELECT value FROM shop_settings WHERE key = 'next_bl_seq'")
     .get() as { value: string } | undefined;
@@ -1162,14 +1412,18 @@ function getNextBlSeq(): number {
   if (Number.isFinite(parsed) && parsed >= 1) {
     return parsed;
   }
-  // Fallback: compute max existing BL-XXXX + 1
+  const yymm = getYYMM(dateStr);
   const existing = db
-    .prepare("SELECT invoice_number, bl_number FROM sales_invoices WHERE invoice_number LIKE 'BL-%' OR bl_number LIKE 'BL-%'")
+    .prepare("SELECT invoice_number, bl_number FROM sales_invoices WHERE invoice_number LIKE 'BL%' OR bl_number LIKE 'BL%'")
     .all() as Array<{ invoice_number: string; bl_number: string }>;
   let maxNum = 0;
   for (const r of existing) {
     for (const candidate of [r.invoice_number, r.bl_number]) {
-      if (candidate && candidate.startsWith('BL-')) {
+      if (!candidate) continue;
+      if (candidate.startsWith(`BL${yymm}`)) {
+        const n = extractSeqFromMonthlyNumber(candidate, 'BL');
+        if (n && n > maxNum) maxNum = n;
+      } else if (candidate.startsWith('BL-')) {
         const suffix = candidate.slice(3);
         if (/^\d+$/.test(suffix)) {
           const n = Number.parseInt(suffix, 10);
@@ -1189,8 +1443,8 @@ function setNextBlSeq(seq: number): number {
   return clean;
 }
 
-function formatBlNumber(seq: number): string {
-  return `BL-${String(Math.max(1, Math.floor(seq))).padStart(4, '0')}`;
+function formatBlNumber(seq: number, dateStr?: string): string {
+  return `BL${getYYMM(dateStr)}${String(Math.max(1, Math.floor(seq))).padStart(4, '0')}`;
 }
 
 function parseBlSequenceInput(raw: string | number | undefined): number | null {
@@ -1198,20 +1452,19 @@ function parseBlSequenceInput(raw: string | number | undefined): number | null {
     return Math.floor(raw);
   }
   if (typeof raw === 'string') {
-    const m = raw.trim().match(/(\d+)/);
-    if (m) {
-      const n = Number.parseInt(m[1], 10);
-      if (Number.isFinite(n) && n >= 1) return n;
-    }
+    return extractSeqFromMonthlyNumber(raw, 'BL');
   }
   return null;
 }
 
-function allocateNextBlNumber(preferredBlOrSeq?: string | number): { blNumber: string; nextSeq: number } {
-  const startSeq = parseBlSequenceInput(preferredBlOrSeq) ?? getNextBlSeq();
+function allocateNextBlNumber(
+  preferredBlOrSeq?: string | number,
+  dateStr?: string
+): { blNumber: string; nextSeq: number } {
+  const startSeq = parseBlSequenceInput(preferredBlOrSeq) ?? getNextBlSeq(dateStr);
   let candidateSeq = startSeq;
   while (true) {
-    const candidate = formatBlNumber(candidateSeq);
+    const candidate = formatBlNumber(candidateSeq, dateStr);
     const conflict = db
       .prepare('SELECT id FROM sales_invoices WHERE invoice_number = ? OR bl_number = ?')
       .get(candidate, candidate) as { id: string } | undefined;
@@ -1221,6 +1474,47 @@ function allocateNextBlNumber(preferredBlOrSeq?: string | number): { blNumber: s
     }
     candidateSeq += 1;
   }
+}
+
+function generateNextBcNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT bc_number FROM purchase_orders').all() as Array<{ bc_number: string }>;
+  return generateMonthlyDocNumber('BC', rows.map((r) => r.bc_number), dateStr);
+}
+
+function generateNextBeNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT be_number FROM entry_slips').all() as Array<{ be_number: string }>;
+  return generateMonthlyDocNumber('BE', rows.map((r) => r.be_number), dateStr);
+}
+
+function generateNextBsNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT bs_number FROM exit_slips').all() as Array<{ bs_number: string }>;
+  return generateMonthlyDocNumber('BS', rows.map((r) => r.bs_number), dateStr);
+}
+
+function generateNextBcssNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT bcss_number FROM cash_vouchers').all() as Array<{ bcss_number: string }>;
+  return generateMonthlyDocNumber('BCSS', rows.map((r) => r.bcss_number), dateStr);
+}
+
+function generateNextBcrtNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT bcrt_number FROM credit_slips').all() as Array<{ bcrt_number: string }>;
+  return generateMonthlyDocNumber('BCRT', rows.map((r) => r.bcrt_number), dateStr);
+}
+
+function generateNextQuoteNumber(dateStr?: string): string {
+  const rows = db.prepare('SELECT quote_number FROM sales_quotes').all() as Array<{ quote_number: string }>;
+  return generateMonthlyDocNumber('D', rows.map((r) => r.quote_number), dateStr);
+}
+
+function generateNextReturnNumber(
+  returnType: 'retour' | 'retour_credit' | 'avoir',
+  dateStr?: string
+): string {
+  const prefix = returnType === 'retour_credit' ? 'BRC' : returnType === 'avoir' ? 'BAV' : 'BR';
+  const rows = db
+    .prepare('SELECT return_number FROM return_slips WHERE return_type = ?')
+    .all(returnType) as Array<{ return_number: string }>;
+  return generateMonthlyDocNumber(prefix, rows.map((r) => r.return_number), dateStr);
 }
 
 function generateNextWarehouseCode(): string {
@@ -1419,10 +1713,39 @@ function parsePaymentBreakdownJson(rawJson: string | undefined): Array<{ method:
   }
 }
 
+function parseStringArrayJson(rawJson: string | undefined): string[] {
+  if (!rawJson || !rawJson.trim().startsWith('[')) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? parsed.map((x) => String(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function safeParseJsonArray<T>(rawJson: string | undefined): T[] {
+  if (!rawJson || !rawJson.trim().startsWith('[')) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function mapSalesInvoiceRow(row: SalesInvoiceRow) {
   const items = parseInvoiceItemsJson(row);
   const documentType = row.document_type === 'bl' ? 'bl' : 'facture';
   const blNumber = row.bl_number || (documentType === 'bl' ? row.invoice_number : '');
+  let customerAddress = row.customer_address || '';
+  if (!customerAddress && row.customer_id) {
+    const cust = db
+      .prepare('SELECT address, city FROM customers WHERE id = ?')
+      .get(row.customer_id) as { address?: string; city?: string } | undefined;
+    if (cust) {
+      customerAddress = [cust.address, cust.city].filter(Boolean).join(', ');
+    }
+  }
   return {
     id: row.id,
     invoiceNumber: row.invoice_number,
@@ -1437,6 +1760,7 @@ function mapSalesInvoiceRow(row: SalesInvoiceRow) {
     items,
     customerId: row.customer_id || '',
     customerName: row.customer_name || '',
+    customerAddress,
     customerPhone: row.customer_phone || '',
     quantity: row.quantity,
     unitPrice: row.unit_price,
@@ -1444,9 +1768,146 @@ function mapSalesInvoiceRow(row: SalesInvoiceRow) {
     purchasePrice: row.purchase_price,
     paymentMethod: row.payment_method || 'cash',
     paymentBreakdown: parsePaymentBreakdownJson(row.payment_breakdown_json),
+    convertedCreditSlipIds: parseStringArrayJson(row.converted_credit_slip_ids_json),
     saleDate: row.sale_date,
     notes: row.notes || '',
     printCount: Number(row.print_count) || 0,
+    createdAt: row.created_at,
+  };
+}
+
+function mapPurchaseOrderRow(row: PurchaseOrderRow) {
+  return {
+    id: row.id,
+    bcNumber: row.bc_number,
+    orderDate: row.order_date,
+    supplierId: row.supplier_id || '',
+    supplierName: row.supplier_name || '',
+    devisNumber: row.devis_number || '',
+    shippedTo: row.shipped_to || '',
+    paymentMethod: row.payment_method || 'cash',
+    items: safeParseJsonArray(row.items_json),
+    totalHt: Number(row.total_ht) || 0,
+    tvaRate: Number(row.tva_rate) || 20,
+    tvaAmount: Number(row.tva_amount) || 0,
+    taxExtra: Number(row.tax_extra) || 0,
+    shippingHandling: Number(row.shipping_handling) || 0,
+    otherAmount: Number(row.other_amount) || 0,
+    totalTtc: Number(row.total_ttc) || 0,
+    notes: row.notes || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapEntrySlipRow(row: EntrySlipRow) {
+  return {
+    id: row.id,
+    beNumber: row.be_number,
+    entryDate: row.entry_date,
+    supplierId: row.supplier_id || '',
+    supplierName: row.supplier_name || '',
+    devisNumber: row.devis_number || '',
+    bcNumber: row.bc_number || '',
+    warehouseId: row.warehouse_id || '',
+    warehouseName: row.warehouse_name || '',
+    productId: row.product_id || '',
+    productCode: row.product_code || '',
+    productName: row.product_name || '',
+    quantity: Number(row.quantity) || 1,
+    unitCost: Number(row.unit_cost) || 0,
+    totalCost: Number(row.total_cost) || 0,
+    notes: row.notes || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapExitSlipRow(row: ExitSlipRow) {
+  return {
+    id: row.id,
+    bsNumber: row.bs_number,
+    exitDate: row.exit_date,
+    bcNumber: row.bc_number || '',
+    sourceWarehouseId: row.source_warehouse_id || '',
+    sourceWarehouseName: row.source_warehouse_name || '',
+    targetWarehouseId: row.target_warehouse_id || '',
+    targetWarehouseName: row.target_warehouse_name || '',
+    clientLabel: row.client_label || '',
+    items: safeParseJsonArray(row.items_json),
+    notes: row.notes || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapCashVoucherRow(row: CashVoucherRow) {
+  return {
+    id: row.id,
+    bcssNumber: row.bcss_number,
+    voucherDate: row.voucher_date,
+    direction: row.direction === 'in' ? 'in' : 'out',
+    category: row.category || 'other',
+    items: safeParseJsonArray(row.items_json),
+    totalAmount: Number(row.total_amount) || 0,
+    notes: row.notes || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapCreditSlipRow(row: CreditSlipRow) {
+  return {
+    id: row.id,
+    bcrtNumber: row.bcrt_number,
+    slipDate: row.slip_date,
+    clientOrderNumber: row.client_order_number || '',
+    customerId: row.customer_id || '',
+    customerName: row.customer_name || '',
+    customerAddress: row.customer_address || '',
+    customerPhone: row.customer_phone || '',
+    items: safeParseJsonArray(row.items_json),
+    totalAmount: Number(row.total_amount) || 0,
+    returnedAmount: Number(row.returned_amount) || 0,
+    convertedInvoiceId: row.converted_invoice_id || '',
+    convertedInvoiceNumber: row.converted_invoice_number || '',
+    notes: row.notes || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapSalesQuoteRow(row: SalesQuoteRow) {
+  return {
+    id: row.id,
+    quoteNumber: row.quote_number,
+    quoteDate: row.quote_date,
+    customerId: row.customer_id || '',
+    customerName: row.customer_name || '',
+    customerAddress: row.customer_address || '',
+    customerPhone: row.customer_phone || '',
+    items: safeParseJsonArray(row.items_json),
+    totalPrice: Number(row.total_price) || 0,
+    notes: row.notes || '',
+    createdAt: row.created_at,
+  };
+}
+
+function mapReturnSlipRow(row: ReturnSlipRow) {
+  const returnType =
+    row.return_type === 'retour_credit' || row.return_type === 'avoir'
+      ? row.return_type
+      : 'retour';
+  return {
+    id: row.id,
+    returnNumber: row.return_number,
+    returnType,
+    returnDate: row.return_date,
+    sourceDocumentId: row.source_document_id || '',
+    sourceDocumentNumber: row.source_document_number || '',
+    customerId: row.customer_id || '',
+    customerName: row.customer_name || '',
+    customerAddress: row.customer_address || '',
+    customerPhone: row.customer_phone || '',
+    items: safeParseJsonArray(row.items_json),
+    totalAmount: Number(row.total_amount) || 0,
+    notes: row.notes || '',
     createdAt: row.created_at,
   };
 }
@@ -2527,9 +2988,63 @@ async function startServer() {
 
     transaction();
 
+    let createdEntrySlip = null as ReturnType<typeof mapEntrySlipRow> | null;
+    const shouldCreateEntrySlip =
+      body.createEntrySlip === true ||
+      Boolean(
+        (typeof body.entryBeNumber === 'string' && body.entryBeNumber.trim()) ||
+          (typeof body.entryBcNumber === 'string' && body.entryBcNumber.trim()) ||
+          (typeof body.entryDevisNumber === 'string' && body.entryDevisNumber.trim()) ||
+          (typeof body.entryDate === 'string' && body.entryDate.trim())
+      );
+
+    if (shouldCreateEntrySlip) {
+      const entryDate =
+        typeof body.entryDate === 'string' && body.entryDate.trim() ? body.entryDate.trim() : addedDate;
+      let beNumber =
+        typeof body.entryBeNumber === 'string' && body.entryBeNumber.trim()
+          ? body.entryBeNumber.trim().toUpperCase()
+          : generateNextBeNumber(entryDate);
+      const conflict = db.prepare('SELECT id FROM entry_slips WHERE be_number = ?').get(beNumber);
+      if (conflict) {
+        beNumber = generateNextBeNumber(entryDate);
+      }
+      const entrySlipId = crypto.randomUUID();
+      const unitCost = Math.round((toNumber(body.referencePrice, 0) + toNumber(body.expenses, 0)) * 100) / 100;
+      const totalCost = Math.round(unitCost * initialQty * 100) / 100;
+      db.prepare(
+        `INSERT INTO entry_slips (
+          id, be_number, entry_date, supplier_id, supplier_name,
+          devis_number, bc_number, warehouse_id, warehouse_name,
+          product_id, product_code, product_name, quantity, unit_cost, total_cost, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        entrySlipId,
+        beNumber,
+        entryDate,
+        supplierId,
+        supplier,
+        typeof body.entryDevisNumber === 'string' ? body.entryDevisNumber.trim() : '',
+        typeof body.entryBcNumber === 'string' ? body.entryBcNumber.trim() : '',
+        warehouseId,
+        warehouseName,
+        id,
+        code,
+        bilingual.name,
+        initialQty,
+        unitCost,
+        totalCost,
+        '',
+        now
+      );
+      const entryRow = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(entrySlipId) as EntrySlipRow;
+      createdEntrySlip = mapEntrySlipRow(entryRow);
+    }
+
     const createdRow = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow;
     res.status(201).json({
       product: mapProductsWithPhotos([createdRow])[0],
+      entrySlip: createdEntrySlip,
       summary: getInventorySummary(),
     });
   });
@@ -3060,6 +3575,7 @@ async function startServer() {
       items?: Array<{ productId?: string; quantity?: number; unitPrice?: number; discountPercent?: number }>;
       customerId?: string;
       customerName?: string;
+      customerAddress?: string;
       customerPhone?: string;
       paymentMethod?: string;
       paymentBreakdown?: Array<{ method?: string; amount?: number }>;
@@ -3171,6 +3687,7 @@ async function startServer() {
 
     let customerId = typeof body.customerId === 'string' ? body.customerId.trim() : '';
     let customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+    let customerAddress = typeof body.customerAddress === 'string' ? body.customerAddress.trim() : '';
     let customerPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
 
     if (customerId) {
@@ -3178,6 +3695,9 @@ async function startServer() {
       if (cust) {
         if (!customerName) customerName = cust.name;
         if (!customerPhone) customerPhone = cust.phone;
+        if (!customerAddress) {
+          customerAddress = [cust.address, cust.city].filter(Boolean).join(', ');
+        }
       } else {
         customerId = '';
       }
@@ -3188,11 +3708,11 @@ async function startServer() {
     let invoiceNumber = '';
     let blNumber = '';
     if (documentType === 'bl') {
-      const alloc = allocateNextBlNumber(body.blNumber);
+      const alloc = allocateNextBlNumber(body.blNumber, saleDate);
       blNumber = alloc.blNumber;
       invoiceNumber = alloc.blNumber;
     } else {
-      invoiceNumber = generateNextInvoiceNumber();
+      invoiceNumber = generateNextInvoiceNumber(saleDate);
       blNumber = typeof body.blNumber === 'string' ? body.blNumber.trim() : '';
     }
     const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
@@ -3323,10 +3843,10 @@ async function startServer() {
         `INSERT INTO sales_invoices (
           id, invoice_number, document_type, bl_number, product_id, product_code, product_name,
           category, warehouse_id, warehouse_name, items_json,
-          customer_id, customer_name, customer_phone,
+          customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)`
       ).run(
         invoiceId,
         invoiceNumber,
@@ -3341,6 +3861,7 @@ async function startServer() {
         JSON.stringify(invoiceItems),
         customerId,
         customerName,
+        customerAddress,
         customerPhone,
         totalQuantity,
         avgUnitPrice,
@@ -3466,13 +3987,13 @@ async function startServer() {
       res.status(404).json({ error: 'BL not found' });
       return;
     }
-    if (invoice.document_type === 'facture' && invoice.invoice_number.startsWith('FAC-')) {
+    if (invoice.document_type === 'facture') {
       res.json({ invoice: mapSalesInvoiceRow(invoice) });
       return;
     }
 
     const originalBlNumber = invoice.bl_number || invoice.invoice_number;
-    const formalNumber = generateNextInvoiceNumber();
+    const formalNumber = generateNextInvoiceNumber(invoice.sale_date);
     const now = new Date().toISOString();
     const lineItems = parseInvoiceItemsJson(invoice);
 
@@ -4031,6 +4552,27 @@ async function startServer() {
         .prepare('SELECT * FROM inventory_adjustments ORDER BY created_at ASC')
         .all() as InventoryAdjustmentRow[]
     ).map(mapAdjustmentRow) as AppFullBackupPayload['inventoryAdjustments'];
+    const purchaseOrders = (
+      db.prepare('SELECT * FROM purchase_orders ORDER BY created_at ASC').all() as PurchaseOrderRow[]
+    ).map(mapPurchaseOrderRow) as NonNullable<AppFullBackupPayload['purchaseOrders']>;
+    const entrySlips = (
+      db.prepare('SELECT * FROM entry_slips ORDER BY created_at ASC').all() as EntrySlipRow[]
+    ).map(mapEntrySlipRow) as NonNullable<AppFullBackupPayload['entrySlips']>;
+    const exitSlips = (
+      db.prepare('SELECT * FROM exit_slips ORDER BY created_at ASC').all() as ExitSlipRow[]
+    ).map(mapExitSlipRow) as NonNullable<AppFullBackupPayload['exitSlips']>;
+    const cashVouchers = (
+      db.prepare('SELECT * FROM cash_vouchers ORDER BY created_at ASC').all() as CashVoucherRow[]
+    ).map(mapCashVoucherRow) as NonNullable<AppFullBackupPayload['cashVouchers']>;
+    const creditSlips = (
+      db.prepare('SELECT * FROM credit_slips ORDER BY created_at ASC').all() as CreditSlipRow[]
+    ).map(mapCreditSlipRow) as NonNullable<AppFullBackupPayload['creditSlips']>;
+    const salesQuotes = (
+      db.prepare('SELECT * FROM sales_quotes ORDER BY created_at ASC').all() as SalesQuoteRow[]
+    ).map(mapSalesQuoteRow) as NonNullable<AppFullBackupPayload['salesQuotes']>;
+    const returnSlips = (
+      db.prepare('SELECT * FROM return_slips ORDER BY created_at ASC').all() as ReturnSlipRow[]
+    ).map(mapReturnSlipRow) as NonNullable<AppFullBackupPayload['returnSlips']>;
     const settingsPayload = buildSettingsPayload() as AppFullBackupPayload['settings'];
     const rawShopSettings = db
       .prepare('SELECT key, value FROM shop_settings ORDER BY key ASC')
@@ -4058,6 +4600,13 @@ async function startServer() {
       salesInvoices,
       paymentInstruments,
       inventoryAdjustments,
+      purchaseOrders,
+      entrySlips,
+      exitSlips,
+      cashVouchers,
+      creditSlips,
+      salesQuotes,
+      returnSlips,
       settings: settingsPayload,
       rawShopSettings,
       metaConnections,
@@ -4073,6 +4622,13 @@ async function startServer() {
   const restoreFullBackupToSqlite = (payload: AppFullBackupPayload) => {
     const now = new Date().toISOString();
     const tx = db.transaction(() => {
+      db.prepare('DELETE FROM return_slips').run();
+      db.prepare('DELETE FROM sales_quotes').run();
+      db.prepare('DELETE FROM credit_slips').run();
+      db.prepare('DELETE FROM cash_vouchers').run();
+      db.prepare('DELETE FROM exit_slips').run();
+      db.prepare('DELETE FROM entry_slips').run();
+      db.prepare('DELETE FROM purchase_orders').run();
       db.prepare('DELETE FROM product_photos').run();
       db.prepare('DELETE FROM product_history').run();
       db.prepare('DELETE FROM customer_purchases').run();
@@ -4354,10 +4910,10 @@ async function startServer() {
           id, invoice_number, document_type, bl_number,
           product_id, product_code, product_name, category,
           warehouse_id, warehouse_name, items_json,
-          customer_id, customer_name, customer_phone,
+          customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inv of payload.salesInvoices || []) {
         insertInvoice.run(
@@ -4374,6 +4930,7 @@ async function startServer() {
           JSON.stringify(Array.isArray(inv.items) ? inv.items : []),
           inv.customerId || '',
           inv.customerName || '',
+          inv.customerAddress || '',
           inv.customerPhone || '',
           Number(inv.quantity) || 1,
           Number(inv.unitPrice) || 0,
@@ -4381,6 +4938,7 @@ async function startServer() {
           Number(inv.purchasePrice) || 0,
           inv.paymentMethod || 'cash',
           JSON.stringify(Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : []),
+          JSON.stringify(Array.isArray(inv.convertedCreditSlipIds) ? inv.convertedCreditSlipIds : []),
           inv.saleDate || now.slice(0, 10),
           inv.notes || '',
           Number(inv.printCount) || 0,
@@ -4454,6 +5012,182 @@ async function startServer() {
           adj.notes || '',
           adj.adjustmentDate || now.slice(0, 10),
           adj.createdAt || now
+        );
+      }
+
+      const insertPo = db.prepare(
+        `INSERT INTO purchase_orders (
+          id, bc_number, order_date, supplier_id, supplier_name, devis_number, shipped_to,
+          payment_method, items_json, total_ht, tva_rate, tva_amount, tax_extra,
+          shipping_handling, other_amount, total_ttc, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const po of payload.purchaseOrders || []) {
+        insertPo.run(
+          po.id,
+          po.bcNumber,
+          po.orderDate || now.slice(0, 10),
+          po.supplierId || '',
+          po.supplierName || '',
+          po.devisNumber || '',
+          po.shippedTo || '',
+          po.paymentMethod || 'cash',
+          JSON.stringify(Array.isArray(po.items) ? po.items : []),
+          Number(po.totalHt) || 0,
+          Number(po.tvaRate) || 20,
+          Number(po.tvaAmount) || 0,
+          Number(po.taxExtra) || 0,
+          Number(po.shippingHandling) || 0,
+          Number(po.otherAmount) || 0,
+          Number(po.totalTtc) || 0,
+          po.notes || '',
+          po.createdAt || now,
+          po.updatedAt || now
+        );
+      }
+
+      const insertBe = db.prepare(
+        `INSERT INTO entry_slips (
+          id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
+          warehouse_id, warehouse_name, product_id, product_code, product_name,
+          quantity, unit_cost, total_cost, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const be of payload.entrySlips || []) {
+        insertBe.run(
+          be.id,
+          be.beNumber,
+          be.entryDate || now.slice(0, 10),
+          be.supplierId || '',
+          be.supplierName || '',
+          be.devisNumber || '',
+          be.bcNumber || '',
+          be.warehouseId || '',
+          be.warehouseName || '',
+          be.productId || '',
+          be.productCode || '',
+          be.productName || '',
+          Number(be.quantity) || 1,
+          Number(be.unitCost) || 0,
+          Number(be.totalCost) || 0,
+          be.notes || '',
+          be.createdAt || now
+        );
+      }
+
+      const insertBs = db.prepare(
+        `INSERT INTO exit_slips (
+          id, bs_number, exit_date, bc_number, source_warehouse_id, source_warehouse_name,
+          target_warehouse_id, target_warehouse_name, client_label, items_json, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const bs of payload.exitSlips || []) {
+        insertBs.run(
+          bs.id,
+          bs.bsNumber,
+          bs.exitDate || now.slice(0, 10),
+          bs.bcNumber || '',
+          bs.sourceWarehouseId || '',
+          bs.sourceWarehouseName || '',
+          bs.targetWarehouseId || '',
+          bs.targetWarehouseName || '',
+          bs.clientLabel || '',
+          JSON.stringify(Array.isArray(bs.items) ? bs.items : []),
+          bs.notes || '',
+          bs.createdAt || now
+        );
+      }
+
+      const insertBcss = db.prepare(
+        `INSERT INTO cash_vouchers (
+          id, bcss_number, voucher_date, direction, category, items_json, total_amount, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const cv of payload.cashVouchers || []) {
+        insertBcss.run(
+          cv.id,
+          cv.bcssNumber,
+          cv.voucherDate || now.slice(0, 10),
+          cv.direction === 'in' ? 'in' : 'out',
+          cv.category || 'other',
+          JSON.stringify(Array.isArray(cv.items) ? cv.items : []),
+          Number(cv.totalAmount) || 0,
+          cv.notes || '',
+          cv.createdAt || now
+        );
+      }
+
+      const insertBcrt = db.prepare(
+        `INSERT INTO credit_slips (
+          id, bcrt_number, slip_date, client_order_number, customer_id, customer_name,
+          customer_address, customer_phone, items_json, total_amount, returned_amount,
+          converted_invoice_id, converted_invoice_number, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const cs of payload.creditSlips || []) {
+        insertBcrt.run(
+          cs.id,
+          cs.bcrtNumber,
+          cs.slipDate || now.slice(0, 10),
+          cs.clientOrderNumber || '',
+          cs.customerId || '',
+          cs.customerName || '',
+          cs.customerAddress || '',
+          cs.customerPhone || '',
+          JSON.stringify(Array.isArray(cs.items) ? cs.items : []),
+          Number(cs.totalAmount) || 0,
+          Number(cs.returnedAmount) || 0,
+          cs.convertedInvoiceId || '',
+          cs.convertedInvoiceNumber || '',
+          cs.notes || '',
+          cs.createdAt || now
+        );
+      }
+
+      const insertQuote = db.prepare(
+        `INSERT INTO sales_quotes (
+          id, quote_number, quote_date, customer_id, customer_name, customer_address,
+          customer_phone, items_json, total_price, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const q of payload.salesQuotes || []) {
+        insertQuote.run(
+          q.id,
+          q.quoteNumber,
+          q.quoteDate || now.slice(0, 10),
+          q.customerId || '',
+          q.customerName || '',
+          q.customerAddress || '',
+          q.customerPhone || '',
+          JSON.stringify(Array.isArray(q.items) ? q.items : []),
+          Number(q.totalPrice) || 0,
+          q.notes || '',
+          q.createdAt || now
+        );
+      }
+
+      const insertReturn = db.prepare(
+        `INSERT INTO return_slips (
+          id, return_number, return_type, return_date, source_document_id, source_document_number,
+          customer_id, customer_name, customer_address, customer_phone, items_json, total_amount, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const ret of payload.returnSlips || []) {
+        insertReturn.run(
+          ret.id,
+          ret.returnNumber,
+          ret.returnType || 'retour',
+          ret.returnDate || now.slice(0, 10),
+          ret.sourceDocumentId || '',
+          ret.sourceDocumentNumber || '',
+          ret.customerId || '',
+          ret.customerName || '',
+          ret.customerAddress || '',
+          ret.customerPhone || '',
+          JSON.stringify(Array.isArray(ret.items) ? ret.items : []),
+          Number(ret.totalAmount) || 0,
+          ret.notes || '',
+          ret.createdAt || now
         );
       }
 
@@ -7138,6 +7872,1228 @@ async function startServer() {
       return;
     }
     db.prepare('DELETE FROM inventory_adjustments WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Purchase Orders (BC) ---
+  app.get('/api/purchase-orders', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM purchase_orders ORDER BY order_date DESC, created_at DESC')
+      .all() as PurchaseOrderRow[];
+    res.json({ purchaseOrders: rows.map(mapPurchaseOrderRow) });
+  });
+
+  app.post('/api/purchase-orders', (req: Request, res: Response) => {
+    const body = req.body as {
+      bcNumber?: string;
+      orderDate?: string;
+      supplierId?: string;
+      supplierName?: string;
+      devisNumber?: string;
+      shippedTo?: string;
+      paymentMethod?: string;
+      items?: Array<{
+        productId?: string;
+        productCode?: string;
+        supplierCode?: string;
+        productName?: string;
+        unit?: string;
+        quantity?: number;
+        unitPrice?: number;
+      }>;
+      tvaRate?: number;
+      taxExtra?: number;
+      shippingHandling?: number;
+      otherAmount?: number;
+      notes?: string;
+      paymentInstrument?: {
+        instrumentType?: string;
+        holderName?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        receiptDate?: string;
+        dueDate?: string;
+        notes?: string;
+      };
+    };
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it.productName === 'string' && it.productName.trim())
+      .map((it) => {
+        const qty = Math.max(1, toInt(it.quantity, 1));
+        const unitPrice = Math.max(0, toNumber(it.unitPrice, 0));
+        return {
+          productId: typeof it.productId === 'string' ? it.productId.trim() : '',
+          productCode: typeof it.productCode === 'string' ? it.productCode.trim() : '',
+          supplierCode: typeof it.supplierCode === 'string' ? it.supplierCode.trim() : '',
+          productName: String(it.productName).trim(),
+          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'u',
+          quantity: qty,
+          unitPrice: Math.round(unitPrice * 100) / 100,
+          totalPrice: Math.round(qty * unitPrice * 100) / 100,
+        };
+      });
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'At least one purchase order item is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const orderDate =
+      typeof body?.orderDate === 'string' && body.orderDate.trim() ? body.orderDate.trim() : now.slice(0, 10);
+    let supplierId = typeof body?.supplierId === 'string' ? body.supplierId.trim() : '';
+    let supplierName = typeof body?.supplierName === 'string' ? body.supplierName.trim() : '';
+    if (supplierId) {
+      const sup = db.prepare('SELECT id, name FROM suppliers WHERE id = ?').get(supplierId) as
+        | { id: string; name: string }
+        | undefined;
+      if (sup) {
+        if (!supplierName) supplierName = sup.name;
+      } else {
+        supplierId = '';
+      }
+    }
+
+    const totalHt = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+    const tvaRate = toNumber(body?.tvaRate, 20);
+    const tvaAmount = Math.round(totalHt * (tvaRate / 100) * 100) / 100;
+    const taxExtra = Math.max(0, Math.round(toNumber(body?.taxExtra, 0) * 100) / 100);
+    const shippingHandling = Math.max(0, Math.round(toNumber(body?.shippingHandling, 0) * 100) / 100);
+    const otherAmount = Math.max(0, Math.round(toNumber(body?.otherAmount, 0) * 100) / 100);
+    const totalTtc = Math.round((totalHt + tvaAmount + taxExtra + shippingHandling + otherAmount) * 100) / 100;
+    const paymentMethod = typeof body?.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'cash';
+
+    let bcNumber =
+      typeof body?.bcNumber === 'string' && body.bcNumber.trim()
+        ? body.bcNumber.trim().toUpperCase()
+        : generateNextBcNumber(orderDate);
+    if (db.prepare('SELECT id FROM purchase_orders WHERE bc_number = ?').get(bcNumber)) {
+      bcNumber = generateNextBcNumber(orderDate);
+    }
+
+    const id = crypto.randomUUID();
+    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO purchase_orders (
+          id, bc_number, order_date, supplier_id, supplier_name, devis_number, shipped_to,
+          payment_method, items_json, total_ht, tva_rate, tva_amount, tax_extra,
+          shipping_handling, other_amount, total_ttc, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        bcNumber,
+        orderDate,
+        supplierId,
+        supplierName,
+        typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
+        typeof body?.shippedTo === 'string' ? body.shippedTo.trim() : '',
+        paymentMethod,
+        JSON.stringify(items),
+        totalHt,
+        tvaRate,
+        tvaAmount,
+        taxExtra,
+        shippingHandling,
+        otherAmount,
+        totalTtc,
+        notes,
+        now,
+        now
+      );
+
+      if (paymentMethod === 'check' || paymentMethod === 'bill_of_exchange') {
+        const inst = body?.paymentInstrument;
+        const receiptDate = inst?.receiptDate?.trim() || orderDate;
+        const dueDate = inst?.dueDate?.trim() || receiptDate;
+        db.prepare(
+          `INSERT INTO payment_instruments (
+            id, instrument_type, invoice_id, invoice_number, bl_number,
+            customer_id, customer_name, customer_phone,
+            holder_name, bank_name, instrument_number, amount,
+            receipt_date, due_date, status, notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
+        ).run(
+          crypto.randomUUID(),
+          paymentMethod,
+          id,
+          bcNumber,
+          bcNumber,
+          supplierName || 'Fournisseur',
+          inst?.holderName?.trim() || supplierName || 'Fournisseur',
+          inst?.bankName?.trim() || '',
+          inst?.instrumentNumber?.trim() || '',
+          Math.round((toNumber(inst?.amount, totalTtc) || totalTtc) * 100) / 100,
+          receiptDate,
+          dueDate,
+          `BC fournisseur ${bcNumber}${inst?.notes ? ` · ${inst.notes.trim()}` : ''}`,
+          now,
+          now
+        );
+      }
+    });
+    tx();
+
+    const created = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id) as PurchaseOrderRow;
+    res.status(201).json({ purchaseOrder: mapPurchaseOrderRow(created) });
+  });
+
+  app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(req.params.id) as PurchaseOrderRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Purchase order not found' });
+      return;
+    }
+    db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(req.params.id);
+    db.prepare('DELETE FROM payment_instruments WHERE invoice_id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Entry Slips (BE) ---
+  app.get('/api/entry-slips', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM entry_slips ORDER BY entry_date DESC, created_at DESC')
+      .all() as EntrySlipRow[];
+    res.json({ entrySlips: rows.map(mapEntrySlipRow) });
+  });
+
+  app.post('/api/entry-slips', (req: Request, res: Response) => {
+    const body = req.body as {
+      beNumber?: string;
+      entryDate?: string;
+      supplierId?: string;
+      supplierName?: string;
+      devisNumber?: string;
+      bcNumber?: string;
+      warehouseId?: string;
+      warehouseName?: string;
+      productId?: string;
+      productCode?: string;
+      productName?: string;
+      quantity?: number;
+      unitCost?: number;
+      notes?: string;
+    };
+
+    const now = new Date().toISOString();
+    const entryDate =
+      typeof body?.entryDate === 'string' && body.entryDate.trim() ? body.entryDate.trim() : now.slice(0, 10);
+    let beNumber =
+      typeof body?.beNumber === 'string' && body.beNumber.trim()
+        ? body.beNumber.trim().toUpperCase()
+        : generateNextBeNumber(entryDate);
+    if (db.prepare('SELECT id FROM entry_slips WHERE be_number = ?').get(beNumber)) {
+      beNumber = generateNextBeNumber(entryDate);
+    }
+
+    const quantity = Math.max(1, toInt(body?.quantity, 1));
+    const unitCost = Math.max(0, Math.round(toNumber(body?.unitCost, 0) * 100) / 100);
+    const totalCost = Math.round(quantity * unitCost * 100) / 100;
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO entry_slips (
+        id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
+        warehouse_id, warehouse_name, product_id, product_code, product_name,
+        quantity, unit_cost, total_cost, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      beNumber,
+      entryDate,
+      typeof body?.supplierId === 'string' ? body.supplierId.trim() : '',
+      typeof body?.supplierName === 'string' ? body.supplierName.trim() : '',
+      typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
+      typeof body?.bcNumber === 'string' ? body.bcNumber.trim() : '',
+      typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : '',
+      typeof body?.warehouseName === 'string' ? body.warehouseName.trim() : '',
+      typeof body?.productId === 'string' ? body.productId.trim() : '',
+      typeof body?.productCode === 'string' ? body.productCode.trim() : '',
+      typeof body?.productName === 'string' ? body.productName.trim() : '',
+      quantity,
+      unitCost,
+      totalCost,
+      typeof body?.notes === 'string' ? body.notes.trim() : '',
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(id) as EntrySlipRow;
+    res.status(201).json({ entrySlip: mapEntrySlipRow(created) });
+  });
+
+  app.delete('/api/entry-slips/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT id FROM entry_slips WHERE id = ?').get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Entry slip not found' });
+      return;
+    }
+    db.prepare('DELETE FROM entry_slips WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Exit Slips (BS - Transferts d'entrepôts) ---
+  app.get('/api/exit-slips', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM exit_slips ORDER BY exit_date DESC, created_at DESC')
+      .all() as ExitSlipRow[];
+    res.json({ exitSlips: rows.map(mapExitSlipRow) });
+  });
+
+  app.post('/api/exit-slips', (req: Request, res: Response) => {
+    const body = req.body as {
+      bsNumber?: string;
+      exitDate?: string;
+      bcNumber?: string;
+      sourceWarehouseId?: string;
+      targetWarehouseId?: string;
+      clientLabel?: string;
+      items?: Array<{ productId?: string; unit?: string; quantity?: number }>;
+      notes?: string;
+    };
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'At least one item is required' });
+      return;
+    }
+
+    const sourceWh = body?.sourceWarehouseId
+      ? (db.prepare('SELECT * FROM warehouses WHERE id = ?').get(body.sourceWarehouseId) as WarehouseRow | undefined)
+      : undefined;
+    const targetWh = body?.targetWarehouseId
+      ? (db.prepare('SELECT * FROM warehouses WHERE id = ?').get(body.targetWarehouseId) as WarehouseRow | undefined)
+      : undefined;
+
+    const now = new Date().toISOString();
+    const exitDate =
+      typeof body?.exitDate === 'string' && body.exitDate.trim() ? body.exitDate.trim() : now.slice(0, 10);
+    let bsNumber =
+      typeof body?.bsNumber === 'string' && body.bsNumber.trim()
+        ? body.bsNumber.trim().toUpperCase()
+        : generateNextBsNumber(exitDate);
+    if (db.prepare('SELECT id FROM exit_slips WHERE bs_number = ?').get(bsNumber)) {
+      bsNumber = generateNextBsNumber(exitDate);
+    }
+
+    const resolvedItems: Array<{
+      productRow: ProductRow;
+      unit: string;
+      quantity: number;
+    }> = [];
+
+    for (const item of rawItems) {
+      const prod =
+        typeof item?.productId === 'string'
+          ? (db.prepare('SELECT * FROM products WHERE id = ?').get(item.productId.trim()) as ProductRow | undefined)
+          : undefined;
+      if (!prod) {
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+      const qty = Math.max(1, toInt(item.quantity, 1));
+      if (prod.quantity < qty) {
+        res.status(409).json({
+          error: 'OUT_OF_STOCK',
+          productCode: prod.code,
+          availableQuantity: prod.quantity,
+        });
+        return;
+      }
+      resolvedItems.push({
+        productRow: prod,
+        unit: typeof item.unit === 'string' && item.unit.trim() ? item.unit.trim() : 'u',
+        quantity: qty,
+      });
+    }
+
+    const id = crypto.randomUUID();
+    const clientLabel =
+      typeof body?.clientLabel === 'string' && body.clientLabel.trim()
+        ? body.clientLabel.trim()
+        : targetWh?.name
+          ? `Entrepôts ${targetWh.name}`
+          : '';
+    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO exit_slips (
+          id, bs_number, exit_date, bc_number,
+          source_warehouse_id, source_warehouse_name,
+          target_warehouse_id, target_warehouse_name,
+          client_label, items_json, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        bsNumber,
+        exitDate,
+        typeof body?.bcNumber === 'string' ? body.bcNumber.trim() : '',
+        sourceWh?.id || resolvedItems[0].productRow.warehouse_id || '',
+        sourceWh?.name || resolvedItems[0].productRow.warehouse_name || '',
+        targetWh?.id || '',
+        targetWh?.name || clientLabel,
+        clientLabel,
+        JSON.stringify(
+          resolvedItems.map((entry) => ({
+            productId: entry.productRow.id,
+            productCode: entry.productRow.code,
+            productName: entry.productRow.name,
+            unit: entry.unit,
+            quantity: entry.quantity,
+          }))
+        ),
+        notes,
+        now
+      );
+
+      for (const entry of resolvedItems) {
+        const prod = entry.productRow;
+        const unitCost = (Number(prod.reference_price) || 0) + (Number(prod.expenses) || 0);
+        const totalValue = Math.round(entry.quantity * unitCost * 100) / 100;
+        const refNumber = generateNextAdjustmentRef();
+
+        if (targetWh) {
+          db.prepare(
+            'UPDATE products SET warehouse_id = ?, warehouse_name = ?, updated_at = ? WHERE id = ?'
+          ).run(targetWh.id, targetWh.name, now, prod.id);
+          db.prepare(
+            `INSERT INTO inventory_adjustments (
+              id, reference_number, adjustment_type,
+              warehouse_id, warehouse_name, target_warehouse_id, target_warehouse_name,
+              product_id, product_code, product_name, category, color,
+              supplier_id, supplier_name,
+              quantity_before, quantity_delta, quantity_after, unit_cost, total_value,
+              reason, notes, adjustment_date, created_at
+            ) VALUES (?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            crypto.randomUUID(),
+            refNumber,
+            sourceWh?.id || prod.warehouse_id || '',
+            sourceWh?.name || prod.warehouse_name || '',
+            targetWh.id,
+            targetWh.name,
+            prod.id,
+            prod.code,
+            prod.name,
+            prod.category || '',
+            prod.color || '',
+            prod.supplier_id || '',
+            prod.supplier || '',
+            prod.quantity,
+            entry.quantity,
+            prod.quantity,
+            unitCost,
+            totalValue,
+            bsNumber,
+            notes,
+            exitDate,
+            now
+          );
+          logProductHistory(
+            prod.id,
+            'transferred',
+            `${bsNumber} (${targetWh.name})`,
+            `${sourceWh?.name || prod.warehouse_name || ''} → ${targetWh.name} · Qté ${entry.quantity}`,
+            0,
+            prod.quantity,
+            now
+          );
+        } else {
+          const nextQty = Math.max(0, prod.quantity - entry.quantity);
+          db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(nextQty, now, prod.id);
+          logProductHistory(
+            prod.id,
+            'adjusted',
+            `${bsNumber} (-${entry.quantity})`,
+            clientLabel || notes,
+            -entry.quantity,
+            nextQty,
+            now
+          );
+        }
+      }
+    });
+    tx();
+
+    const created = db.prepare('SELECT * FROM exit_slips WHERE id = ?').get(id) as ExitSlipRow;
+    res.status(201).json({
+      exitSlip: mapExitSlipRow(created),
+      summary: getInventorySummary(),
+    });
+  });
+
+  app.delete('/api/exit-slips/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM exit_slips WHERE id = ?').get(req.params.id) as ExitSlipRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Exit slip not found' });
+      return;
+    }
+    db.prepare('DELETE FROM exit_slips WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Cash Vouchers (BCSS) ---
+  app.get('/api/cash-vouchers', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM cash_vouchers ORDER BY voucher_date DESC, created_at DESC')
+      .all() as CashVoucherRow[];
+    res.json({ cashVouchers: rows.map(mapCashVoucherRow) });
+  });
+
+  app.post('/api/cash-vouchers', (req: Request, res: Response) => {
+    const body = req.body as {
+      bcssNumber?: string;
+      voucherDate?: string;
+      direction?: string;
+      category?: string;
+      items?: Array<{ quantity?: number; designation?: string; amount?: number }>;
+      notes?: string;
+    };
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it.designation === 'string' && it.designation.trim())
+      .map((it) => {
+        const qty = Math.max(1, toInt(it.quantity, 1));
+        const amount = Math.max(0, Math.round(toNumber(it.amount, 0) * 100) / 100);
+        return {
+          quantity: qty,
+          designation: String(it.designation).trim(),
+          amount,
+          total: Math.round(qty * amount * 100) / 100,
+        };
+      });
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'At least one cash voucher line is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const voucherDate =
+      typeof body?.voucherDate === 'string' && body.voucherDate.trim() ? body.voucherDate.trim() : now.slice(0, 10);
+    let bcssNumber =
+      typeof body?.bcssNumber === 'string' && body.bcssNumber.trim()
+        ? body.bcssNumber.trim().toUpperCase()
+        : generateNextBcssNumber(voucherDate);
+    if (db.prepare('SELECT id FROM cash_vouchers WHERE bcss_number = ?').get(bcssNumber)) {
+      bcssNumber = generateNextBcssNumber(voucherDate);
+    }
+
+    const validCategories = new Set([
+      'electricity',
+      'phone',
+      'supplier',
+      'rent',
+      'transport',
+      'return',
+      'avoir',
+      'other',
+    ]);
+    const category =
+      typeof body?.category === 'string' && validCategories.has(body.category)
+        ? body.category
+        : 'other';
+    const direction = body?.direction === 'in' ? 'in' : 'out';
+    const totalAmount = Math.round(items.reduce((s, x) => s + x.total, 0) * 100) / 100;
+    const id = crypto.randomUUID();
+
+    db.prepare(
+      `INSERT INTO cash_vouchers (
+        id, bcss_number, voucher_date, direction, category, items_json, total_amount, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      bcssNumber,
+      voucherDate,
+      direction,
+      category,
+      JSON.stringify(items),
+      totalAmount,
+      typeof body?.notes === 'string' ? body.notes.trim() : '',
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM cash_vouchers WHERE id = ?').get(id) as CashVoucherRow;
+    res.status(201).json({ cashVoucher: mapCashVoucherRow(created) });
+  });
+
+  app.delete('/api/cash-vouchers/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM cash_vouchers WHERE id = ?').get(req.params.id) as CashVoucherRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Cash voucher not found' });
+      return;
+    }
+    db.prepare('DELETE FROM cash_vouchers WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Credit Slips (BCRT) & Convert to Invoice ---
+  app.get('/api/credit-slips', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM credit_slips ORDER BY slip_date DESC, created_at DESC')
+      .all() as CreditSlipRow[];
+    res.json({ creditSlips: rows.map(mapCreditSlipRow) });
+  });
+
+  app.post('/api/credit-slips', (req: Request, res: Response) => {
+    const body = req.body as {
+      bcrtNumber?: string;
+      slipDate?: string;
+      clientOrderNumber?: string;
+      customerId?: string;
+      items?: Array<{ productId?: string; unit?: string; quantity?: number; unitPrice?: number }>;
+      notes?: string;
+    };
+
+    const customerId = typeof body?.customerId === 'string' ? body.customerId.trim() : '';
+    const customer = customerId
+      ? (db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as CustomerRow | undefined)
+      : undefined;
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found' });
+      return;
+    }
+    if (!customer.credit_enabled && Number(customer.credit_limit_mad) <= 0) {
+      res.status(403).json({ error: 'CREDIT_NOT_AUTHORIZED' });
+      return;
+    }
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'At least one item is required' });
+      return;
+    }
+
+    const resolvedItems: Array<{
+      productRow: ProductRow;
+      unit: string;
+      quantity: number;
+      unitPrice: number;
+      totalPrice: number;
+      purchasePrice: number;
+    }> = [];
+    const neededQty = new Map<string, number>();
+
+    for (const rawItem of rawItems) {
+      const prod =
+        typeof rawItem?.productId === 'string'
+          ? (db.prepare('SELECT * FROM products WHERE id = ?').get(rawItem.productId.trim()) as ProductRow | undefined)
+          : undefined;
+      if (!prod) {
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+      const qty = Math.max(1, toInt(rawItem.quantity, 1));
+      const nextNeeded = (neededQty.get(prod.id) || 0) + qty;
+      if (prod.quantity < nextNeeded) {
+        res.status(409).json({
+          error: 'OUT_OF_STOCK',
+          productCode: prod.code,
+          availableQuantity: prod.quantity,
+        });
+        return;
+      }
+      neededQty.set(prod.id, nextNeeded);
+      const unitPrice =
+        typeof rawItem.unitPrice === 'number' && Number.isFinite(rawItem.unitPrice) && rawItem.unitPrice >= 0
+          ? rawItem.unitPrice
+          : prod.selling_price;
+      resolvedItems.push({
+        productRow: prod,
+        unit: typeof rawItem.unit === 'string' && rawItem.unit.trim() ? rawItem.unit.trim() : 'u',
+        quantity: qty,
+        unitPrice: Math.round(unitPrice * 100) / 100,
+        totalPrice: Math.round(qty * unitPrice * 100) / 100,
+        purchasePrice: (Number(prod.reference_price) || 0) + (Number(prod.expenses) || 0),
+      });
+    }
+
+    const now = new Date().toISOString();
+    const slipDate =
+      typeof body?.slipDate === 'string' && body.slipDate.trim() ? body.slipDate.trim() : now.slice(0, 10);
+    let bcrtNumber =
+      typeof body?.bcrtNumber === 'string' && body.bcrtNumber.trim()
+        ? body.bcrtNumber.trim().toUpperCase()
+        : generateNextBcrtNumber(slipDate);
+    if (db.prepare('SELECT id FROM credit_slips WHERE bcrt_number = ?').get(bcrtNumber)) {
+      bcrtNumber = generateNextBcrtNumber(slipDate);
+    }
+
+    const id = crypto.randomUUID();
+    const totalAmount = Math.round(resolvedItems.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+    const customerAddress = [customer.address, customer.city].filter(Boolean).join(', ');
+    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
+
+    const tx = db.transaction(() => {
+      for (const entry of resolvedItems) {
+        const fresh = db
+          .prepare('SELECT quantity FROM products WHERE id = ?')
+          .get(entry.productRow.id) as { quantity: number };
+        const nextQty = Math.max(0, fresh.quantity - entry.quantity);
+        db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(
+          nextQty,
+          now,
+          entry.productRow.id
+        );
+        logProductHistory(
+          entry.productRow.id,
+          'sold',
+          `${bcrtNumber} (-${entry.quantity})`,
+          `${customer.name} · Bon de crédit · ${entry.totalPrice} MAD`,
+          -entry.quantity,
+          nextQty,
+          now
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO credit_slips (
+          id, bcrt_number, slip_date, client_order_number,
+          customer_id, customer_name, customer_address, customer_phone,
+          items_json, total_amount, returned_amount, converted_invoice_id, converted_invoice_number, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`
+      ).run(
+        id,
+        bcrtNumber,
+        slipDate,
+        typeof body?.clientOrderNumber === 'string' ? body.clientOrderNumber.trim() : '',
+        customer.id,
+        customer.name,
+        customerAddress,
+        customer.phone || '',
+        JSON.stringify(
+          resolvedItems.map((entry) => ({
+            productId: entry.productRow.id,
+            productCode: entry.productRow.code,
+            productName: entry.productRow.name,
+            unit: entry.unit,
+            quantity: entry.quantity,
+            returnedQuantity: 0,
+            unitPrice: entry.unitPrice,
+            totalPrice: entry.totalPrice,
+            purchasePrice: entry.purchasePrice,
+          }))
+        ),
+        totalAmount,
+        notes,
+        now
+      );
+
+      db.prepare(
+        `INSERT INTO customer_credit_transactions (
+          id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
+        ) VALUES (?, ?, 'loan', ?, ?, 'credit', ?, ?, ?)`
+      ).run(
+        crypto.randomUUID(),
+        customer.id,
+        totalAmount,
+        slipDate,
+        bcrtNumber,
+        notes || `Bon de crédit ${bcrtNumber}`,
+        now
+      );
+      db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
+    });
+    tx();
+
+    const created = db.prepare('SELECT * FROM credit_slips WHERE id = ?').get(id) as CreditSlipRow;
+    res.status(201).json({
+      creditSlip: mapCreditSlipRow(created),
+      summary: getInventorySummary(),
+    });
+  });
+
+  app.post('/api/credit-slips/convert-to-invoice', (req: Request, res: Response) => {
+    const body = req.body as {
+      customerId?: string;
+      creditSlipIds?: string[];
+      startDate?: string;
+      endDate?: string;
+      paymentMethod?: string;
+      saleDate?: string;
+      notes?: string;
+    };
+
+    const customerId = typeof body?.customerId === 'string' ? body.customerId.trim() : '';
+    const customer = customerId
+      ? (db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as CustomerRow | undefined)
+      : undefined;
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found' });
+      return;
+    }
+
+    const allCustomerSlips = db
+      .prepare('SELECT * FROM credit_slips WHERE customer_id = ? ORDER BY slip_date ASC, created_at ASC')
+      .all(customerId) as CreditSlipRow[];
+
+    const requestedIds = Array.isArray(body?.creditSlipIds)
+      ? new Set(body.creditSlipIds.map((x) => String(x)))
+      : null;
+    const startDate = typeof body?.startDate === 'string' ? body.startDate.trim() : '';
+    const endDate = typeof body?.endDate === 'string' ? body.endDate.trim() : '';
+
+    const eligibleSlips = allCustomerSlips.filter((s) => {
+      if (s.converted_invoice_id) return false;
+      if (requestedIds && requestedIds.size > 0 && !requestedIds.has(s.id)) return false;
+      if (startDate && s.slip_date < startDate) return false;
+      if (endDate && s.slip_date > endDate) return false;
+      return Math.max(0, Number(s.total_amount) - Number(s.returned_amount)) > 0;
+    });
+
+    if (eligibleSlips.length === 0) {
+      res.status(400).json({ error: 'NO_ELIGIBLE_CREDIT_SLIPS' });
+      return;
+    }
+
+    const invoiceItems: SalesInvoiceItem[] = [];
+    for (const slip of eligibleSlips) {
+      const items = safeParseJsonArray<{
+        productId: string;
+        productCode: string;
+        productName: string;
+        quantity: number;
+        returnedQuantity?: number;
+        unitPrice: number;
+        totalPrice: number;
+        purchasePrice: number;
+      }>(slip.items_json);
+      for (const item of items) {
+        const netQty = Math.max(0, (Number(item.quantity) || 0) - (Number(item.returnedQuantity) || 0));
+        if (netQty <= 0) continue;
+        const unitPrice = Number(item.unitPrice) || 0;
+        invoiceItems.push({
+          productId: item.productId,
+          productCode: item.productCode,
+          productName: item.productName,
+          quantity: netQty,
+          unitPrice,
+          discountPercent: 0,
+          totalPrice: Math.round(netQty * unitPrice * 100) / 100,
+          purchasePrice: Number(item.purchasePrice) || 0,
+        });
+      }
+    }
+
+    if (invoiceItems.length === 0) {
+      res.status(400).json({ error: 'ALL_ITEMS_RETURNED' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const saleDate =
+      typeof body?.saleDate === 'string' && body.saleDate.trim() ? body.saleDate.trim() : now.slice(0, 10);
+    const invoiceId = crypto.randomUUID();
+    const invoiceNumber = generateNextInvoiceNumber(saleDate);
+    const totalQuantity = invoiceItems.reduce((s, i) => s + i.quantity, 0);
+    const grandTotalPrice = Math.round(invoiceItems.reduce((s, i) => s + i.totalPrice, 0) * 100) / 100;
+    const avgUnitPrice = totalQuantity > 0 ? Math.round((grandTotalPrice / totalQuantity) * 100) / 100 : 0;
+    const totalCost = invoiceItems.reduce((s, i) => s + i.purchasePrice * i.quantity, 0);
+    const avgCost = totalQuantity > 0 ? Math.round((totalCost / totalQuantity) * 100) / 100 : 0;
+    const customerAddress = [customer.address, customer.city].filter(Boolean).join(', ');
+    const slipIds = eligibleSlips.map((s) => s.id);
+    const slipNumbers = eligibleSlips.map((s) => s.bcrt_number).join(', ');
+    const paymentMethod = typeof body?.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'credit';
+    const notes = typeof body?.notes === 'string' && body.notes.trim() ? body.notes.trim() : `Regroupement crédit: ${slipNumbers}`;
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO sales_invoices (
+          id, invoice_number, document_type, bl_number, product_id, product_code, product_name,
+          category, warehouse_id, warehouse_name, items_json,
+          customer_id, customer_name, customer_address, customer_phone,
+          quantity, unit_price, total_price, purchase_price,
+          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, 'facture', ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      ).run(
+        invoiceId,
+        invoiceNumber,
+        slipNumbers,
+        invoiceItems[0].productId,
+        invoiceItems.map((i) => i.productCode).join(', '),
+        invoiceItems.length === 1 ? invoiceItems[0].productName : `${invoiceItems[0].productName} (+${invoiceItems.length - 1})`,
+        JSON.stringify(invoiceItems),
+        customer.id,
+        customer.name,
+        customerAddress,
+        customer.phone || '',
+        totalQuantity,
+        avgUnitPrice,
+        grandTotalPrice,
+        avgCost,
+        paymentMethod,
+        JSON.stringify([{ method: paymentMethod, amount: grandTotalPrice }]),
+        JSON.stringify(slipIds),
+        saleDate,
+        notes,
+        now
+      );
+
+      for (const slipId of slipIds) {
+        db.prepare(
+          'UPDATE credit_slips SET converted_invoice_id = ?, converted_invoice_number = ? WHERE id = ?'
+        ).run(invoiceId, invoiceNumber, slipId);
+      }
+    });
+    tx();
+
+    const invoiceRow = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(invoiceId) as SalesInvoiceRow;
+    const updatedSlips = db
+      .prepare('SELECT * FROM credit_slips ORDER BY slip_date DESC, created_at DESC')
+      .all() as CreditSlipRow[];
+    res.status(201).json({
+      invoice: mapSalesInvoiceRow(invoiceRow),
+      creditSlips: updatedSlips.map(mapCreditSlipRow),
+    });
+  });
+
+  app.delete('/api/credit-slips/:id', (req: Request, res: Response) => {
+    const slip = db.prepare('SELECT * FROM credit_slips WHERE id = ?').get(req.params.id) as CreditSlipRow | undefined;
+    if (!slip) {
+      res.status(404).json({ error: 'Credit slip not found' });
+      return;
+    }
+    const items = safeParseJsonArray<{ productId: string; quantity: number; returnedQuantity?: number }>(slip.items_json);
+    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM credit_slips WHERE id = ?').run(slip.id);
+      db.prepare('DELETE FROM customer_credit_transactions WHERE reference = ?').run(slip.bcrt_number);
+      for (const item of items) {
+        const netToRestore = Math.max(0, (Number(item.quantity) || 0) - (Number(item.returnedQuantity) || 0));
+        if (netToRestore <= 0) continue;
+        const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(item.productId) as ProductRow | undefined;
+        if (prod) {
+          const nextQty = prod.quantity + netToRestore;
+          db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(nextQty, now, prod.id);
+          logProductHistory(prod.id, 'restocked', `${slip.bcrt_number} (+${netToRestore})`, '', netToRestore, nextQty, now);
+        }
+      }
+    });
+    tx();
+    res.json({ ok: true, summary: getInventorySummary() });
+  });
+
+  // --- Sales Quotes (Devis - Zero stock & zero caisse impact) ---
+  app.get('/api/sales-quotes', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM sales_quotes ORDER BY quote_date DESC, created_at DESC')
+      .all() as SalesQuoteRow[];
+    res.json({ salesQuotes: rows.map(mapSalesQuoteRow) });
+  });
+
+  app.post('/api/sales-quotes', (req: Request, res: Response) => {
+    const body = req.body as {
+      quoteNumber?: string;
+      quoteDate?: string;
+      customerId?: string;
+      customerName?: string;
+      customerAddress?: string;
+      customerPhone?: string;
+      items?: Array<{
+        productId?: string;
+        productCode?: string;
+        productName?: string;
+        unit?: string;
+        quantity?: number;
+        unitPrice?: number;
+        discountPercent?: number;
+      }>;
+      notes?: string;
+    };
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it.productName === 'string' && it.productName.trim())
+      .map((it) => {
+        const qty = Math.max(1, toInt(it.quantity, 1));
+        const unitPrice = Math.max(0, Math.round(toNumber(it.unitPrice, 0) * 100) / 100);
+        const discountPercent = Math.max(0, Math.min(100, toNumber(it.discountPercent, 0)));
+        const totalPrice = Math.round(qty * unitPrice * (1 - discountPercent / 100) * 100) / 100;
+        return {
+          productId: typeof it.productId === 'string' ? it.productId.trim() : '',
+          productCode: typeof it.productCode === 'string' ? it.productCode.trim() : '',
+          productName: String(it.productName).trim(),
+          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'u',
+          quantity: qty,
+          unitPrice,
+          discountPercent,
+          totalPrice,
+        };
+      });
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'At least one quote item is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const quoteDate =
+      typeof body?.quoteDate === 'string' && body.quoteDate.trim() ? body.quoteDate.trim() : now.slice(0, 10);
+    let quoteNumber =
+      typeof body?.quoteNumber === 'string' && body.quoteNumber.trim()
+        ? body.quoteNumber.trim().toUpperCase()
+        : generateNextQuoteNumber(quoteDate);
+    if (db.prepare('SELECT id FROM sales_quotes WHERE quote_number = ?').get(quoteNumber)) {
+      quoteNumber = generateNextQuoteNumber(quoteDate);
+    }
+
+    let customerId = typeof body?.customerId === 'string' ? body.customerId.trim() : '';
+    let customerName = typeof body?.customerName === 'string' ? body.customerName.trim() : '';
+    let customerAddress = typeof body?.customerAddress === 'string' ? body.customerAddress.trim() : '';
+    let customerPhone = typeof body?.customerPhone === 'string' ? body.customerPhone.trim() : '';
+    if (customerId) {
+      const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as CustomerRow | undefined;
+      if (cust) {
+        if (!customerName) customerName = cust.name;
+        if (!customerPhone) customerPhone = cust.phone;
+        if (!customerAddress) customerAddress = [cust.address, cust.city].filter(Boolean).join(', ');
+      } else {
+        customerId = '';
+      }
+    }
+
+    const totalPrice = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO sales_quotes (
+        id, quote_number, quote_date, customer_id, customer_name, customer_address,
+        customer_phone, items_json, total_price, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      quoteNumber,
+      quoteDate,
+      customerId,
+      customerName,
+      customerAddress,
+      customerPhone,
+      JSON.stringify(items),
+      totalPrice,
+      typeof body?.notes === 'string' ? body.notes.trim() : '',
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM sales_quotes WHERE id = ?').get(id) as SalesQuoteRow;
+    res.status(201).json({ salesQuote: mapSalesQuoteRow(created) });
+  });
+
+  app.delete('/api/sales-quotes/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM sales_quotes WHERE id = ?').get(req.params.id) as SalesQuoteRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Quote not found' });
+      return;
+    }
+    db.prepare('DELETE FROM sales_quotes WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Return Slips (BR, BRC, BAV) ---
+  app.get('/api/return-slips', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM return_slips ORDER BY return_date DESC, created_at DESC')
+      .all() as ReturnSlipRow[];
+    res.json({ returnSlips: rows.map(mapReturnSlipRow) });
+  });
+
+  app.post('/api/return-slips', (req: Request, res: Response) => {
+    const body = req.body as {
+      returnType?: string;
+      returnDate?: string;
+      sourceDocumentId?: string;
+      items?: Array<{ productId?: string; unit?: string; quantity?: number; unitPrice?: number }>;
+      notes?: string;
+    };
+
+    const returnType: 'retour' | 'retour_credit' | 'avoir' =
+      body?.returnType === 'retour_credit'
+        ? 'retour_credit'
+        : body?.returnType === 'avoir'
+          ? 'avoir'
+          : 'retour';
+
+    const sourceId = typeof body?.sourceDocumentId === 'string' ? body.sourceDocumentId.trim() : '';
+    if (!sourceId) {
+      res.status(400).json({ error: 'Source document ID is required' });
+      return;
+    }
+
+    let sourceDocNumber = '';
+    let customerId = '';
+    let customerName = '';
+    let customerAddress = '';
+    let customerPhone = '';
+    let sourceItems: Array<{ productId: string; productCode: string; productName: string; quantity: number; unitPrice: number }> = [];
+    let creditSlipRow: CreditSlipRow | undefined;
+
+    if (returnType === 'retour_credit') {
+      creditSlipRow = db.prepare('SELECT * FROM credit_slips WHERE id = ?').get(sourceId) as CreditSlipRow | undefined;
+      if (!creditSlipRow) {
+        res.status(404).json({ error: 'Source BCRT credit slip not found' });
+        return;
+      }
+      sourceDocNumber = creditSlipRow.bcrt_number;
+      customerId = creditSlipRow.customer_id;
+      customerName = creditSlipRow.customer_name;
+      customerAddress = creditSlipRow.customer_address;
+      customerPhone = creditSlipRow.customer_phone;
+      sourceItems = safeParseJsonArray(creditSlipRow.items_json);
+    } else {
+      const inv = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(sourceId) as SalesInvoiceRow | undefined;
+      if (!inv) {
+        res.status(404).json({ error: 'Source document not found' });
+        return;
+      }
+      if (returnType === 'retour' && inv.document_type !== 'bl' && !inv.bl_number) {
+        res.status(400).json({ error: 'RETOUR_REQUIRES_BL' });
+        return;
+      }
+      if (returnType === 'avoir' && inv.document_type !== 'facture') {
+        res.status(400).json({ error: 'AVOIR_REQUIRES_FACTURE' });
+        return;
+      }
+      sourceDocNumber = inv.invoice_number;
+      customerId = inv.customer_id || '';
+      customerName = inv.customer_name || '';
+      customerAddress = inv.customer_address || '';
+      customerPhone = inv.customer_phone || '';
+      sourceItems = parseInvoiceItemsJson(inv);
+    }
+
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const items = rawItems
+      .filter((it) => it && typeof it.productId === 'string' && it.productId.trim() && toInt(it.quantity, 0) > 0)
+      .map((it) => {
+        const pid = String(it.productId).trim();
+        const match = sourceItems.find((s) => s.productId === pid);
+        const prod = db.prepare('SELECT id, code, name, selling_price FROM products WHERE id = ?').get(pid) as
+          | { id: string; code: string; name: string; selling_price: number }
+          | undefined;
+        const qty = Math.max(1, toInt(it.quantity, 1));
+        const unitPrice = Math.max(
+          0,
+          Math.round(toNumber(it.unitPrice, match?.unitPrice ?? prod?.selling_price ?? 0) * 100) / 100
+        );
+        return {
+          productId: pid,
+          productCode: match?.productCode || prod?.code || '',
+          productName: match?.productName || prod?.name || '',
+          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'u',
+          quantity: qty,
+          unitPrice,
+          totalPrice: Math.round(qty * unitPrice * 100) / 100,
+        };
+      });
+
+    if (items.length === 0) {
+      res.status(400).json({ error: 'At least one return item is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const returnDate =
+      typeof body?.returnDate === 'string' && body.returnDate.trim() ? body.returnDate.trim() : now.slice(0, 10);
+    const returnNumber = generateNextReturnNumber(returnType, returnDate);
+    const totalAmount = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
+    const id = crypto.randomUUID();
+    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO return_slips (
+          id, return_number, return_type, return_date, source_document_id, source_document_number,
+          customer_id, customer_name, customer_address, customer_phone, items_json, total_amount, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        returnNumber,
+        returnType,
+        returnDate,
+        sourceId,
+        sourceDocNumber,
+        customerId,
+        customerName,
+        customerAddress,
+        customerPhone,
+        JSON.stringify(items),
+        totalAmount,
+        notes,
+        now
+      );
+
+      for (const item of items) {
+        const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(item.productId) as ProductRow | undefined;
+        if (prod) {
+          const nextQty = prod.quantity + item.quantity;
+          db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(nextQty, now, prod.id);
+          logProductHistory(
+            prod.id,
+            'restocked',
+            `${returnNumber} (+${item.quantity})`,
+            `${sourceDocNumber}${customerName ? ` · ${customerName}` : ''}`,
+            item.quantity,
+            nextQty,
+            now
+          );
+        }
+      }
+
+      if (returnType === 'retour_credit' && creditSlipRow) {
+        const updatedSlipItems = safeParseJsonArray<Record<string, unknown>>(creditSlipRow.items_json).map((line) => {
+          const retMatch = items.find((i) => i.productId === line.productId);
+          if (!retMatch) return line;
+          const prevRet = Number(line.returnedQuantity) || 0;
+          const maxQty = Number(line.quantity) || 0;
+          return {
+            ...line,
+            returnedQuantity: Math.min(maxQty, prevRet + retMatch.quantity),
+          };
+        });
+        const newReturnedAmount = Math.min(
+          Number(creditSlipRow.total_amount) || 0,
+          Math.round(((Number(creditSlipRow.returned_amount) || 0) + totalAmount) * 100) / 100
+        );
+        db.prepare('UPDATE credit_slips SET returned_amount = ?, items_json = ? WHERE id = ?').run(
+          newReturnedAmount,
+          JSON.stringify(updatedSlipItems),
+          creditSlipRow.id
+        );
+        if (customerId) {
+          db.prepare(
+            `INSERT INTO customer_credit_transactions (
+              id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
+            ) VALUES (?, ?, 'repayment', ?, ?, 'other', ?, ?, ?)`
+          ).run(
+            crypto.randomUUID(),
+            customerId,
+            totalAmount,
+            returnDate,
+            returnNumber,
+            `Retour crédit ${returnNumber} (${sourceDocNumber})`,
+            now
+          );
+          db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customerId);
+        }
+      }
+    });
+    tx();
+
+    const created = db.prepare('SELECT * FROM return_slips WHERE id = ?').get(id) as ReturnSlipRow;
+    res.status(201).json({
+      returnSlip: mapReturnSlipRow(created),
+      summary: getInventorySummary(),
+    });
+  });
+
+  app.delete('/api/return-slips/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM return_slips WHERE id = ?').get(req.params.id) as ReturnSlipRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Return slip not found' });
+      return;
+    }
+    db.prepare('DELETE FROM return_slips WHERE id = ?').run(req.params.id);
     res.json({ ok: true });
   });
 
