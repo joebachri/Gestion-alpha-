@@ -435,9 +435,8 @@ export async function printCashVoucherDocument(
     title: `BON DE CAISSE ${bcss.bcssNumber}`,
     subtitle: bcss.voucherDate,
     storeName: sName,
-    generatedDate: bcss.voucherDate,
+    generatedDate: '',
     metaPairs: [
-      { label: 'Date', value: bcss.voucherDate },
       { label: 'N° de bon de caisse', value: bcss.bcssNumber },
       {
         label: 'Opération',
