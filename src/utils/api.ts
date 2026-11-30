@@ -45,6 +45,8 @@ import type {
   ReturnSlipPayload,
   SalesQuote,
   SalesQuotePayload,
+  SecurityOverview,
+  SecurityPolicy,
   ShopSettings,
   Supplier,
   SupplierGalleryPayload,
@@ -106,9 +108,12 @@ import {
   localDeleteUser,
   localDeleteWarehouse,
   localExportFullBackupZip,
+  localClearSecurityEvents,
+  localClearSecurityLockouts,
   localGetAuthStatus,
   localGetProductDigitalFile,
   localGetProductDigitalFileByQr,
+  localGetSecurityOverview,
   localGetSettings,
   localImportProducts,
   localListAdjustments,
@@ -132,6 +137,7 @@ import {
   localMarkInvoicePrinted,
   localNextCode,
   localRestoreFullBackupZip,
+  localRevokeSecuritySessions,
   localSaveSettings,
   localSetNextBlSequence,
   localSwitchBranch,
@@ -140,6 +146,7 @@ import {
   localUpdatePaymentInstrument,
   localUpdateProduct,
   localUpdatePurchase,
+  localUpdateSecurityPolicy,
   localUpdateSupplier,
   localUpdateSupplierPurchase,
   localUpdateUser,
@@ -188,16 +195,29 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
   return res;
 }
 
+export class ApiError extends Error {
+  retryAfterSeconds?: number;
+  constructor(message: string, retryAfterSeconds?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 async function throwIfHttpError(res: globalThis.Response, defaultCode: string): Promise<void> {
   if (res.ok) return;
   let errCode = defaultCode;
+  let retryAfterSeconds: number | undefined;
   try {
-    const body = (await res.json()) as { error?: string };
+    const body = (await res.json()) as { error?: string; retryAfterSeconds?: number };
     if (body?.error) errCode = body.error;
+    if (typeof body?.retryAfterSeconds === 'number') {
+      retryAfterSeconds = body.retryAfterSeconds;
+    }
   } catch {
     // ignore non-json
   }
-  throw new Error(errCode);
+  throw new ApiError(errCode, retryAfterSeconds);
 }
 
 function isAuthStatusError(res: globalThis.Response): boolean {
@@ -1700,3 +1720,74 @@ export async function deleteReturnSlipApi(id: string): Promise<void> {
   const res = await apiFetch(`/api/return-slips/${id}`, { method: 'DELETE' });
   await throwIfHttpError(res, 'Return slip delete failed');
 }
+
+// --- Anti-Intrusion Security Shield ---
+
+export async function fetchSecurityOverviewApi(): Promise<SecurityOverview> {
+  if (isNative()) {
+    return localGetSecurityOverview();
+  }
+  const res = await apiFetch('/api/security/overview', { cache: 'no-store' });
+  await throwIfHttpError(res, 'SECURITY_FETCH_FAILED');
+  return (await res.json()) as SecurityOverview;
+}
+
+export async function updateSecurityPolicyApi(
+  policy: Partial<SecurityPolicy>
+): Promise<{ ok: true; policy: SecurityPolicy }> {
+  if (isNative()) {
+    return localUpdateSecurityPolicy(policy);
+  }
+  const res = await apiFetch('/api/security/policy', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(policy),
+  });
+  await throwIfHttpError(res, 'SECURITY_POLICY_SAVE_FAILED');
+  return (await res.json()) as { ok: true; policy: SecurityPolicy };
+}
+
+export async function clearSecurityLockoutsApi(key?: string): Promise<{ ok: true }> {
+  if (isNative()) {
+    return localClearSecurityLockouts();
+  }
+  const res = await apiFetch('/api/security/lockouts/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(key ? { key } : { all: true }),
+  });
+  await throwIfHttpError(res, 'SECURITY_CLEAR_LOCKOUTS_FAILED');
+  return (await res.json()) as { ok: true };
+}
+
+export async function revokeSecuritySessionsApi(payload: {
+  sessionPrefix?: string;
+  sessionIdPrefix?: string;
+  all?: boolean;
+  keepCurrent?: boolean;
+}): Promise<{ ok: true; revoked: number; revokedCount?: number }> {
+  if (isNative()) {
+    return localRevokeSecuritySessions();
+  }
+  const res = await apiFetch('/api/security/sessions/revoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sessionIdPrefix: payload.sessionIdPrefix ?? payload.sessionPrefix,
+      all: payload.all,
+      keepCurrent: payload.keepCurrent,
+    }),
+  });
+  await throwIfHttpError(res, 'SECURITY_REVOKE_FAILED');
+  return (await res.json()) as { ok: true; revoked: number; revokedCount?: number };
+}
+
+export async function clearSecurityEventsApi(): Promise<{ ok: true }> {
+  if (isNative()) {
+    return localClearSecurityEvents();
+  }
+  const res = await apiFetch('/api/security/events', { method: 'DELETE' });
+  await throwIfHttpError(res, 'SECURITY_CLEAR_EVENTS_FAILED');
+  return (await res.json()) as { ok: true };
+}
+

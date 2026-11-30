@@ -1335,21 +1335,36 @@ function detectFieldFromHeader(header: string):
   return null;
 }
 
+const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_EXCEL_IMPORT_ROWS = 5000;
+const UNSAFE_CELL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeExcelCellText(val: unknown): string {
+  const s = String(val ?? '').trim();
+  return UNSAFE_CELL_KEYS.has(s) ? '' : s;
+}
+
 export async function parseProductsFromExcelFile(
   file: File,
   currency: string
 ): Promise<{ rows: ProductPayload[]; skippedEmpty: number }> {
+  if (file.size > MAX_EXCEL_FILE_BYTES) {
+    throw new Error('EXCEL_FILE_TOO_LARGE');
+  }
   const buf = await file.arrayBuffer();
   const workbook = XLSX.read(buf, { type: 'array', cellDates: true });
   const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return { rows: [], skippedEmpty: 0 };
+  if (!firstSheetName || UNSAFE_CELL_KEYS.has(firstSheetName)) {
+    return { rows: [], skippedEmpty: 0 };
+  }
 
   const sheet = workbook.Sheets[firstSheetName];
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+  const rawAoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: '',
     blankrows: false,
   });
+  const aoa = rawAoa.slice(0, MAX_EXCEL_IMPORT_ROWS + 5);
   if (aoa.length === 0) return { rows: [], skippedEmpty: 0 };
 
   // Find header row in first 5 rows (or assume row 0 is headers)
@@ -1377,9 +1392,9 @@ export async function parseProductsFromExcelFile(
     const headerRow = aoa[headerRowIdx] || [];
     const colFieldMap = headerRow.map((h) => detectFieldFromHeader(normalizeExcelHeader(h)));
 
-    for (let r = headerRowIdx + 1; r < aoa.length; r += 1) {
+    for (let r = headerRowIdx + 1; r < aoa.length && rows.length < MAX_EXCEL_IMPORT_ROWS; r += 1) {
       const cells = aoa[r] || [];
-      const firstNonEmpty = String(cells[0] ?? '').trim().toUpperCase();
+      const firstNonEmpty = sanitizeExcelCellText(cells[0]).toUpperCase();
       if (firstNonEmpty === 'TOTAL' || firstNonEmpty === 'المجموع') {
         continue;
       }
@@ -1410,7 +1425,7 @@ export async function parseProductsFromExcelFile(
         const field = colFieldMap[c];
         if (!field) continue;
         const val = cells[c];
-        const strVal = String(val ?? '').trim();
+        const strVal = sanitizeExcelCellText(val);
 
         if (field === 'code' && strVal) {
           draft.code = strVal;
@@ -1462,17 +1477,17 @@ export async function parseProductsFromExcelFile(
     }
   } else {
     // Headerless simple spreadsheet support: Col A = Code, Col B = Name (or Code only)
-    for (let r = 0; r < aoa.length; r += 1) {
+    for (let r = 0; r < aoa.length && rows.length < MAX_EXCEL_IMPORT_ROWS; r += 1) {
       const cells = aoa[r] || [];
-      const colA = String(cells[0] ?? '').trim();
-      const colB = String(cells[1] ?? '').trim();
+      const colA = sanitizeExcelCellText(cells[0]);
+      const colB = sanitizeExcelCellText(cells[1]);
       if (!colA && !colB) {
         skippedEmpty += 1;
         continue;
       }
       const code = colA;
       const name = colB || colA;
-      const qty = cells[2] !== undefined && String(cells[2]).trim() !== ''
+      const qty = cells[2] !== undefined && sanitizeExcelCellText(cells[2]) !== ''
         ? Math.max(0, Math.floor(parseExcelNumber(cells[2], 1)))
         : 1;
       const sell = cells[3] !== undefined ? convertToMad(Math.max(0, parseExcelNumber(cells[3], 0)), currency) : 0;

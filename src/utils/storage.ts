@@ -58,6 +58,8 @@ import type {
   SalesQuote,
   SalesQuotePayload,
   SavedPrinterProfile,
+  SecurityOverview,
+  SecurityPolicy,
   ShopSettings,
   Supplier,
   SupplierCategory,
@@ -4525,6 +4527,108 @@ export async function localDeleteUser(id: string): Promise<void> {
   const db = await openDb();
   await deleteFromStore(db, STORE_USERS, id);
 }
+
+const DEFAULT_LOCAL_SECURITY_POLICY: SecurityPolicy = {
+  maxFailedAttempts: 5,
+  lockoutMinutes: 15,
+  sessionIdleMinutes: 120,
+  blockSuspiciousProbes: true,
+  requireStrongPasswords: false,
+};
+
+async function readLocalSecurityPolicy(db: IDBDatabase): Promise<SecurityPolicy> {
+  const rec = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'security_policy'
+  );
+  if (!rec?.value) return { ...DEFAULT_LOCAL_SECURITY_POLICY };
+  try {
+    const parsed = JSON.parse(rec.value) as Partial<SecurityPolicy>;
+    return {
+      maxFailedAttempts: Math.max(3, Math.min(20, Number(parsed.maxFailedAttempts) || 5)),
+      lockoutMinutes: Math.max(1, Math.min(1440, Number(parsed.lockoutMinutes) || 15)),
+      sessionIdleMinutes: Math.max(5, Math.min(10080, Number(parsed.sessionIdleMinutes) || 120)),
+      blockSuspiciousProbes: parsed.blockSuspiciousProbes !== false,
+      requireStrongPasswords: Boolean(parsed.requireStrongPasswords),
+    };
+  } catch {
+    return { ...DEFAULT_LOCAL_SECURITY_POLICY };
+  }
+}
+
+export async function localGetSecurityOverview(): Promise<SecurityOverview> {
+  const db = await openDb();
+  const policy = await readLocalSecurityPolicy(db);
+  return {
+    policy,
+    lockedCount: 0,
+    blockedCount24h: 0,
+    activeSessionsCount: localAuthState.authenticated ? 1 : 0,
+    lockouts: [],
+    activeSessions: localAuthState.authenticated
+      ? [
+          {
+            sessionIdPrefix: 'local',
+            sessionType: localAuthState.adminUnlocked ? 'admin' : 'user',
+            userName: localAuthState.userName || 'Administrateur',
+            branchName: localAuthState.branchName || '',
+            ipAddress: 'local',
+            userAgent: 'Appareil local',
+            createdAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + policy.sessionIdleMinutes * 60_000).toISOString(),
+            isCurrent: true,
+          },
+        ]
+      : [],
+    recentEvents: [],
+  };
+}
+
+export async function localUpdateSecurityPolicy(
+  partial: Partial<SecurityPolicy>
+): Promise<{ ok: true; policy: SecurityPolicy }> {
+  const db = await openDb();
+  const current = await readLocalSecurityPolicy(db);
+  const next: SecurityPolicy = {
+    maxFailedAttempts: Math.max(
+      3,
+      Math.min(20, Number(partial.maxFailedAttempts ?? current.maxFailedAttempts) || 5)
+    ),
+    lockoutMinutes: Math.max(
+      1,
+      Math.min(1440, Number(partial.lockoutMinutes ?? current.lockoutMinutes) || 15)
+    ),
+    sessionIdleMinutes: Math.max(
+      5,
+      Math.min(10080, Number(partial.sessionIdleMinutes ?? current.sessionIdleMinutes) || 120)
+    ),
+    blockSuspiciousProbes:
+      partial.blockSuspiciousProbes !== undefined
+        ? Boolean(partial.blockSuspiciousProbes)
+        : current.blockSuspiciousProbes,
+    requireStrongPasswords:
+      partial.requireStrongPasswords !== undefined
+        ? Boolean(partial.requireStrongPasswords)
+        : current.requireStrongPasswords,
+  };
+  await putInStore(db, STORE_SETTINGS, { key: 'security_policy', value: JSON.stringify(next) });
+  return { ok: true, policy: next };
+}
+
+export async function localClearSecurityLockouts(): Promise<{ ok: true }> {
+  return { ok: true };
+}
+
+export async function localRevokeSecuritySessions(): Promise<{ ok: true; revoked: number }> {
+  return { ok: true, revoked: 0 };
+}
+
+export async function localClearSecurityEvents(): Promise<{ ok: true }> {
+  return { ok: true };
+}
+
 
 
 

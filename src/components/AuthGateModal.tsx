@@ -16,6 +16,7 @@ import {
 import type { AuthSessionInfo, Language } from '../types';
 import { translations } from '../i18n';
 import {
+  ApiError,
   lockAdminApi,
   loginAdminApi,
   loginUserApi,
@@ -118,6 +119,19 @@ export function AuthGateModal({
     setErrorMsg('');
   };
 
+  const formatAuthError = (err: unknown, fallbackMessage: string): string => {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'RATE_LIMITED_LOCKOUT') {
+      const seconds = err instanceof ApiError && err.retryAfterSeconds ? err.retryAfterSeconds : 60;
+      const mins = Math.max(1, Math.ceil(seconds / 60));
+      return `${t.securityLockoutError} ${mins} min`;
+    }
+    if (code === 'RATE_LIMITED') return t.securityRateLimitError;
+    if (code === 'WEAK_PASSWORD') return t.securityWeakPasswordError;
+    if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
+    return fallbackMessage;
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -139,9 +153,12 @@ export function AuthGateModal({
         await onAuthenticated(res.auth);
         if (mode === 'switcher') onClose?.();
       }
-    } catch {
+    } catch (err) {
       setErrorMsg(
-        loginKind === 'admin' ? t.adminWrongPasswordError : t.loginErrorInvalid
+        formatAuthError(
+          err,
+          loginKind === 'admin' ? t.adminWrongPasswordError : t.loginErrorInvalid
+        )
       );
     } finally {
       setSubmitting(false);
@@ -173,8 +190,8 @@ export function AuthGateModal({
       setRecoverKey('');
       setRecoverNewPassword('');
       setRecoverConfirmPassword('');
-    } catch {
-      setErrorMsg(t.adminRecoverError);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err, t.adminRecoverError));
     } finally {
       setSubmitting(false);
     }

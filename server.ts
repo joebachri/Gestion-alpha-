@@ -13,6 +13,12 @@ import type {
   AppFullBackupPayload,
   AppUserBackupRecord,
   Branch,
+  SecurityActiveSession,
+  SecurityEvent,
+  SecurityLockoutEntry,
+  SecurityOverview,
+  SecurityPolicy,
+  SecuritySeverity,
   UserGender,
   UserPermissions,
 } from './src/types.ts';
@@ -515,8 +521,24 @@ interface AuthSessionRow {
   admin_unlocked: number;
   active_branch_id: string;
   active_branch_name: string;
+  ip_address: string;
+  user_agent: string;
+  last_active_at: string;
   created_at: string;
   expires_at: string;
+}
+
+interface SecurityEventRow {
+  id: string;
+  event_type: string;
+  severity: string;
+  ip_address: string;
+  user_agent: string;
+  route_path: string;
+  username: string;
+  message: string;
+  blocked: number;
+  created_at: string;
 }
 
 const DATA_DIR = process.env.DATA_DIR?.trim()
@@ -938,10 +960,40 @@ db.exec(`
     admin_unlocked INTEGER NOT NULL DEFAULT 0,
     active_branch_id TEXT NOT NULL DEFAULT '',
     active_branch_name TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    last_active_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS security_events (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    ip_address TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    route_path TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    blocked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at DESC);
 `);
+
+const authSessionColumns = (
+  db.prepare('PRAGMA table_info(auth_sessions)').all() as Array<{ name: string }>
+).map((col) => col.name);
+if (!authSessionColumns.includes('ip_address')) {
+  db.exec("ALTER TABLE auth_sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT ''");
+}
+if (!authSessionColumns.includes('user_agent')) {
+  db.exec("ALTER TABLE auth_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT ''");
+}
+if (!authSessionColumns.includes('last_active_at')) {
+  db.exec("ALTER TABLE auth_sessions ADD COLUMN last_active_at TEXT NOT NULL DEFAULT ''");
+}
 
 const productTableColumns = (
   db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>
@@ -1119,6 +1171,7 @@ for (const table of AUDIT_TABLES) {
 interface AuditContext {
   authenticated: boolean;
   token: string;
+  rawToken: string;
   userId: string;
   userName: string;
   gender: UserGender;
@@ -1136,6 +1189,7 @@ function getCurrentAudit(): AuditContext {
     auditContextStorage.getStore() || {
       authenticated: false,
       token: '',
+      rawToken: '',
       userId: '',
       userName: '',
       gender: 'male',
@@ -1226,6 +1280,139 @@ function isMultiUserActive(): boolean {
     .prepare('SELECT COUNT(*) as cnt FROM app_users WHERE is_active = 1')
     .get() as { cnt: number };
   return (Number(cntRow?.cnt) || 0) > 0;
+}
+
+function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
+  maxFailedAttempts: 5,
+  lockoutMinutes: 15,
+  sessionIdleMinutes: 120,
+  blockSuspiciousProbes: true,
+  requireStrongPasswords: false,
+};
+
+function normalizeSecurityPolicy(raw: unknown): SecurityPolicy {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const clamp = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  return {
+    maxFailedAttempts: clamp(obj.maxFailedAttempts, DEFAULT_SECURITY_POLICY.maxFailedAttempts, 3, 20),
+    lockoutMinutes: clamp(obj.lockoutMinutes, DEFAULT_SECURITY_POLICY.lockoutMinutes, 1, 1440),
+    sessionIdleMinutes: clamp(obj.sessionIdleMinutes, DEFAULT_SECURITY_POLICY.sessionIdleMinutes, 5, 1440),
+    blockSuspiciousProbes:
+      typeof obj.blockSuspiciousProbes === 'boolean'
+        ? obj.blockSuspiciousProbes
+        : DEFAULT_SECURITY_POLICY.blockSuspiciousProbes,
+    requireStrongPasswords:
+      typeof obj.requireStrongPasswords === 'boolean'
+        ? obj.requireStrongPasswords
+        : DEFAULT_SECURITY_POLICY.requireStrongPasswords,
+  };
+}
+
+function getSecurityPolicy(): SecurityPolicy {
+  const raw = getShopSetting('security_policy_json');
+  if (!raw) return { ...DEFAULT_SECURITY_POLICY };
+  try {
+    return normalizeSecurityPolicy(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_SECURITY_POLICY };
+  }
+}
+
+function saveSecurityPolicy(policy: SecurityPolicy): SecurityPolicy {
+  const normalized = normalizeSecurityPolicy(policy);
+  setShopSetting('security_policy_json', JSON.stringify(normalized));
+  return normalized;
+}
+
+function isPasswordStrongEnough(password: string, requireStrong: boolean): boolean {
+  if (password.length < 4) return false;
+  if (!requireStrong) return true;
+  return password.length >= 8 && /[A-Za-z\u0600-\u06FF]/.test(password) && /\d/.test(password);
+}
+
+function getClientIp(req: Request): string {
+  const raw = String(req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  if (raw.startsWith('::ffff:')) return raw.slice(7);
+  return raw || 'unknown';
+}
+
+function sanitizeUntrustedObject(
+  input: unknown,
+  onForbiddenKey?: () => void
+): unknown {
+  if (input === null || input === undefined) return input;
+  if (Array.isArray(input)) {
+    return input.map((item) => sanitizeUntrustedObject(item, onForbiddenKey));
+  }
+  if (typeof input === 'object') {
+    const src = input as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const key of Object.keys(src)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        onForbiddenKey?.();
+        continue;
+      }
+      clean[key] = sanitizeUntrustedObject(src[key], onForbiddenKey);
+    }
+    return clean;
+  }
+  return input;
+}
+
+function resolveConfinedPath(baseDir: string, fileName: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, fileName);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw new Error('PATH_TRAVERSAL_BLOCKED');
+  }
+  return resolvedTarget;
+}
+
+function logSecurityEvent(params: {
+  eventType: string;
+  severity: SecuritySeverity;
+  ipAddress?: string;
+  userAgent?: string;
+  routePath?: string;
+  username?: string;
+  message: string;
+  blocked?: boolean;
+}): void {
+  try {
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO security_events (
+        id, event_type, severity, ip_address, user_agent, route_path, username, message, blocked, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      params.eventType.slice(0, 64),
+      params.severity,
+      (params.ipAddress || '').slice(0, 64),
+      (params.userAgent || '').slice(0, 200),
+      (params.routePath || '').slice(0, 200),
+      (params.username || '').slice(0, 120),
+      params.message.slice(0, 400),
+      params.blocked ? 1 : 0,
+      createdAt
+    );
+    db.prepare(
+      `DELETE FROM security_events WHERE id NOT IN (
+        SELECT id FROM security_events ORDER BY created_at DESC LIMIT 500
+      )`
+    ).run();
+  } catch {
+    // Never break request lifecycle if security logging fails
+  }
 }
 
 function generateNextBranchCode(): string {
@@ -1393,15 +1580,25 @@ function pruneTempMedia(): void {
       tempMediaStore.delete(token);
     }
   }
+  while (tempMediaStore.size >= 40) {
+    const oldestKey = tempMediaStore.keys().next().value;
+    if (!oldestKey) break;
+    tempMediaStore.delete(oldestKey);
+  }
 }
 
 function getBaseAppUrl(req?: Request): string {
   const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (envUrl) return envUrl;
   if (req) {
-    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-    const host = req.get('host') || 'localhost:3000';
-    return `${String(proto).split(',')[0].trim()}://${host}`;
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'https' ? 'https' : 'http';
+    const rawHost = String(req.get('host') || 'localhost:3000').trim();
+    const host = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : 'localhost:3000';
+    return `${proto}://${host}`;
   }
   return 'http://localhost:3000';
 }
@@ -3242,9 +3439,204 @@ function getCustomerSummary() {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase() === 'https'
+    ) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  const SUSPICIOUS_PATH_RE =
+    /(^|\/)(\.env|\.git|\.svn|\.hg|\.htaccess|\.htpasswd|wp-admin|wp-login\.php|wp-content|phpmyadmin|adminer|cgi-bin|etc\/passwd|proc\/self)(\/|$|\?)/i;
+  const PATH_TRAVERSAL_RE = /(\.\.[\\/]|%2e%2e[%2f\\])/i;
+  const SQLI_XSS_QUERY_RE =
+    /((\%27|\')\s*(or|and|union)\s+)|(\bunion\s+(all\s+)?select\b)|(\bdrop\s+table\b)|(\bsleep\s*\(\s*\d+\s*\))|(<script\b|javascript:|onerror\s*=)/i;
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const policy = getSecurityPolicy();
+    if (!policy.blockSuspiciousProbes) {
+      next();
+      return;
+    }
+    const rawUrl = req.originalUrl || req.url || '';
+    let decodedUrl = rawUrl;
+    try {
+      decodedUrl = decodeURIComponent(rawUrl);
+    } catch {
+      decodedUrl = rawUrl;
+    }
+    const hitPath =
+      SUSPICIOUS_PATH_RE.test(decodedUrl) ||
+      PATH_TRAVERSAL_RE.test(rawUrl) ||
+      PATH_TRAVERSAL_RE.test(decodedUrl);
+    const qIdx = decodedUrl.indexOf('?');
+    const queryPart = qIdx >= 0 ? decodedUrl.slice(qIdx) : '';
+    const hitQuery = queryPart ? SQLI_XSS_QUERY_RE.test(queryPart) : false;
+
+    if (hitPath || hitQuery) {
+      const ip = getClientIp(req);
+      logSecurityEvent({
+        eventType: 'PROBE_BLOCKED',
+        severity: 'high',
+        ipAddress: ip,
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: rawUrl.slice(0, 200),
+        message: hitPath
+          ? `Sonde / chemin sensible bloqué (${req.method} ${req.path})`
+          : `Tentative d'injection détectée dans la requête (${req.method} ${req.path})`,
+        blocked: true,
+      });
+      res.status(403).json({ error: 'SUSPICIOUS_REQUEST_BLOCKED' });
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '100mb' }));
 
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    let detected = false;
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+      req.body = sanitizeUntrustedObject(req.body, () => {
+        detected = true;
+      });
+    }
+    if (req.query && typeof req.query === 'object') {
+      const cleanQ = sanitizeUntrustedObject(req.query, () => {
+        detected = true;
+      }) as Request['query'];
+      try {
+        req.query = cleanQ;
+      } catch {
+        for (const k of ['__proto__', 'constructor', 'prototype']) {
+          if (Object.hasOwn(req.query, k)) {
+            delete (req.query as Record<string, unknown>)[k];
+          }
+        }
+      }
+    }
+    if (detected) {
+      logSecurityEvent({
+        eventType: 'PROTOTYPE_POLLUTION_ATTEMPT',
+        severity: 'high',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: req.path,
+        message: 'Charge utile suspecte (__proto__/constructor/prototype) neutralisée.',
+        blocked: true,
+      });
+    }
+    next();
+  });
+
   const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+  const API_RATE_WINDOW_MS = 60_000;
+  const API_RATE_MAX_REQUESTS = 300;
+  const apiRateWindowMap = new Map<
+    string,
+    { count: number; windowStart: number; lastLoggedAt: number }
+  >();
+  const authFailureMap = new Map<
+    string,
+    {
+      failedCount: number;
+      firstFailedAt: number;
+      lockedUntilMs: number;
+      lastIp: string;
+      reason: string;
+    }
+  >();
+
+  const getLockoutKeysForAuth = (
+    req: Request,
+    kind: 'admin' | 'user',
+    target?: string
+  ): string[] => {
+    const ip = getClientIp(req);
+    const keys = [`ip:${ip}`];
+    if (kind === 'admin') {
+      keys.push(`admin:${ip}`);
+    } else if (target) {
+      keys.push(`user:${ip}:${target.toLowerCase()}`);
+    }
+    return keys;
+  };
+
+  const getActiveLockoutRemainingSec = (keys: string[]): number => {
+    const now = Date.now();
+    let maxRemMs = 0;
+    for (const key of keys) {
+      const entry = authFailureMap.get(key);
+      if (!entry) continue;
+      if (entry.lockedUntilMs > now) {
+        maxRemMs = Math.max(maxRemMs, entry.lockedUntilMs - now);
+      } else if (entry.lockedUntilMs > 0 && entry.lockedUntilMs <= now) {
+        authFailureMap.delete(key);
+      }
+    }
+    return maxRemMs > 0 ? Math.ceil(maxRemMs / 1000) : 0;
+  };
+
+  const recordFailedAuthAttempt = (req: Request, keys: string[], reasonLabel: string) => {
+    const policy = getSecurityPolicy();
+    const now = Date.now();
+    const ip = getClientIp(req);
+    let triggeredLockout = false;
+    for (const key of keys) {
+      const prev = authFailureMap.get(key);
+      const windowExpired =
+        prev &&
+        now - prev.firstFailedAt > policy.lockoutMinutes * 60_000 &&
+        prev.lockedUntilMs <= now;
+      const nextCount = !prev || windowExpired ? 1 : prev.failedCount + 1;
+      const shouldLock = nextCount >= policy.maxFailedAttempts;
+      const lockedUntilMs = shouldLock
+        ? now + policy.lockoutMinutes * 60_000
+        : prev?.lockedUntilMs || 0;
+      if (shouldLock && (!prev || prev.lockedUntilMs <= now)) {
+        triggeredLockout = true;
+      }
+      authFailureMap.set(key, {
+        failedCount: nextCount,
+        firstFailedAt: !prev || windowExpired ? now : prev.firstFailedAt,
+        lockedUntilMs,
+        lastIp: ip,
+        reason: reasonLabel,
+      });
+    }
+    logSecurityEvent({
+      eventType: triggeredLockout ? 'BRUTE_FORCE_LOCKOUT' : 'LOGIN_FAILED',
+      severity: triggeredLockout ? 'critical' : 'medium',
+      ipAddress: ip,
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: reasonLabel,
+      message: triggeredLockout
+        ? `Blocage automatique déclenché après ${policy.maxFailedAttempts} échecs (${reasonLabel}).`
+        : `Échec d'authentification (${reasonLabel}).`,
+      blocked: triggeredLockout,
+    });
+  };
+
+  const clearFailedAuthAttempts = (keys: string[]) => {
+    for (const key of keys) {
+      authFailureMap.delete(key);
+    }
+  };
 
   const extractBearerToken = (req: Request): string => {
     const auth = req.headers.authorization || '';
@@ -3260,11 +3652,12 @@ async function startServer() {
   const resolveAuditContextForRequest = (req: Request): AuditContext => {
     cleanupExpiredSessions();
     const defBranch = ensureDefaultBranch();
-    const token = extractBearerToken(req);
-    if (!token) {
+    const rawToken = extractBearerToken(req);
+    if (!rawToken) {
       return {
         authenticated: false,
         token: '',
+        rawToken: '',
         userId: '',
         userName: '',
         gender: 'male',
@@ -3276,13 +3669,15 @@ async function startServer() {
       };
     }
 
+    const tokenHash = hashSessionToken(rawToken);
     const session = db
       .prepare('SELECT * FROM auth_sessions WHERE token = ?')
-      .get(token) as AuthSessionRow | undefined;
+      .get(tokenHash) as AuthSessionRow | undefined;
     if (!session) {
       return {
         authenticated: false,
         token: '',
+        rawToken: '',
         userId: '',
         userName: '',
         gender: 'male',
@@ -3292,6 +3687,43 @@ async function startServer() {
         adminUnlocked: false,
         permissions: null,
       };
+    }
+
+    const policy = getSecurityPolicy();
+    const lastActiveMs = Date.parse(session.last_active_at || session.created_at);
+    const nowMs = Date.now();
+    if (Number.isFinite(lastActiveMs) && nowMs - lastActiveMs > policy.sessionIdleMinutes * 60_000) {
+      db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(session.token);
+      logSecurityEvent({
+        eventType: 'SESSION_IDLE_EXPIRED',
+        severity: 'low',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: req.path,
+        username: session.user_name || session.user_id,
+        message: `Session expirée après ${policy.sessionIdleMinutes} min d'inactivité.`,
+        blocked: false,
+      });
+      return {
+        authenticated: false,
+        token: '',
+        rawToken: '',
+        userId: '',
+        userName: '',
+        gender: 'male',
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+        isAdmin: false,
+        adminUnlocked: false,
+        permissions: null,
+      };
+    }
+
+    if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs > 30_000) {
+      db.prepare('UPDATE auth_sessions SET last_active_at = ? WHERE token = ?').run(
+        new Date(nowMs).toISOString(),
+        session.token
+      );
     }
 
     let branchId = session.active_branch_id || defBranch.id;
@@ -3313,6 +3745,7 @@ async function startServer() {
       return {
         authenticated: true,
         token: session.token,
+        rawToken,
         userId: session.user_id || 'admin',
         userName: session.user_name || 'Administrateur',
         gender: session.user_gender === 'female' ? 'female' : 'male',
@@ -3334,6 +3767,7 @@ async function startServer() {
       return {
         authenticated: false,
         token: '',
+        rawToken: '',
         userId: '',
         userName: '',
         gender: 'male',
@@ -3349,6 +3783,7 @@ async function startServer() {
     return {
       authenticated: true,
       token: session.token,
+      rawToken,
       userId: mappedUser.id,
       userName: mappedUser.fullName,
       gender: mappedUser.gender,
@@ -3426,17 +3861,23 @@ async function startServer() {
     adminUnlocked: boolean;
     branchId: string;
     branchName: string;
-  }): string => {
-    const token = crypto.randomBytes(32).toString('hex');
+    req?: Request;
+  }): { rawToken: string; tokenHash: string } => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashSessionToken(rawToken);
     const now = new Date();
+    const nowIso = now.toISOString();
     const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+    const ipAddress = params.req ? getClientIp(params.req) : '';
+    const userAgent = params.req ? String(params.req.headers['user-agent'] || '').slice(0, 200) : '';
     db.prepare(
       `INSERT INTO auth_sessions (
         token, session_type, user_id, user_name, user_gender,
-        is_admin, admin_unlocked, active_branch_id, active_branch_name, created_at, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        is_admin, admin_unlocked, active_branch_id, active_branch_name,
+        ip_address, user_agent, last_active_at, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      token,
+      tokenHash,
       params.sessionType,
       params.userId,
       params.userName,
@@ -3445,10 +3886,13 @@ async function startServer() {
       params.adminUnlocked ? 1 : 0,
       params.branchId,
       params.branchName,
-      now.toISOString(),
+      ipAddress,
+      userAgent,
+      nowIso,
+      nowIso,
       expiresAt
     );
-    return token;
+    return { rawToken, tokenHash };
   };
 
   const isPublicApiRoute = (method: string, routePath: string): boolean => {
@@ -3555,7 +3999,10 @@ async function startServer() {
     if (method === 'POST' && routePath === '/auth/switch-branch') {
       return Boolean(perms.canSwitchBranch);
     }
-    if (method === 'GET' && (routePath.startsWith('/export/') || routePath === '/backup/export-zip')) {
+    if (method === 'GET' && routePath === '/backup/export-zip') {
+      return Boolean(perms.visibleSections?.settings);
+    }
+    if (method === 'GET' && routePath.startsWith('/export/')) {
       return Boolean(
         perms.visibleSections?.reports ||
           perms.visibleSections?.inventory ||
@@ -3566,9 +4013,84 @@ async function startServer() {
   };
 
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-    const ctx = resolveAuditContextForRequest(req);
-    const routePath = req.path || '/';
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const rateEntry = apiRateWindowMap.get(ip);
+    if (!rateEntry || now - rateEntry.windowStart >= API_RATE_WINDOW_MS) {
+      apiRateWindowMap.set(ip, { count: 1, windowStart: now, lastLoggedAt: 0 });
+    } else {
+      rateEntry.count += 1;
+      if (rateEntry.count > API_RATE_MAX_REQUESTS) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((rateEntry.windowStart + API_RATE_WINDOW_MS - now) / 1000)
+        );
+        if (now - rateEntry.lastLoggedAt > 15_000) {
+          rateEntry.lastLoggedAt = now;
+          logSecurityEvent({
+            eventType: 'RATE_LIMIT_EXCEEDED',
+            severity: 'high',
+            ipAddress: ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            routePath: req.path,
+            message: `Rafale excessive de requêtes API bloquée (${rateEntry.count} req/min).`,
+            blocked: true,
+          });
+        }
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        res.status(429).json({ error: 'RATE_LIMITED', retryAfterSeconds });
+        return;
+      }
+    }
+
     const method = req.method.toUpperCase();
+    const routePath = req.path || '/';
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
+      originHeader &&
+      originHeader !== 'null'
+    ) {
+      try {
+        const parsedOriginHost = new URL(originHeader).host.toLowerCase();
+        const reqHost = String(req.get('host') || '').trim().toLowerCase();
+        const envAppHost = (() => {
+          const env = (process.env.APP_URL || '').trim();
+          if (!env) return '';
+          try {
+            return new URL(env).host.toLowerCase();
+          } catch {
+            return '';
+          }
+        })();
+        const isLocalOrigin =
+          parsedOriginHost.startsWith('localhost:') ||
+          parsedOriginHost === 'localhost' ||
+          parsedOriginHost.startsWith('127.0.0.1:');
+        const allowedOrigin =
+          (reqHost && parsedOriginHost === reqHost) ||
+          (envAppHost && parsedOriginHost === envAppHost) ||
+          (isLocalOrigin && (!reqHost || reqHost.startsWith('localhost:') || reqHost.startsWith('127.0.0.1:')));
+        if (!allowedOrigin) {
+          logSecurityEvent({
+            eventType: 'CSRF_ORIGIN_MISMATCH',
+            severity: 'high',
+            ipAddress: ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            routePath,
+            message: `Origine externe refusée : ${originHeader}`,
+            blocked: true,
+          });
+          res.status(403).json({ error: 'FORBIDDEN_ORIGIN' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'FORBIDDEN_ORIGIN' });
+        return;
+      }
+    }
+
+    const ctx = resolveAuditContextForRequest(req);
     const multiUser = isMultiUserActive();
     const adminConf = isAdminConfigured();
 
@@ -3584,11 +4106,22 @@ async function startServer() {
         ((method === 'POST' || method === 'PUT' || method === 'DELETE') &&
           (routePath === '/branches' || routePath.startsWith('/branches/'))) ||
         (routePath === '/users' || routePath.startsWith('/users/')) ||
+        routePath.startsWith('/security/') ||
         (method === 'POST' && routePath.startsWith('/backup/restore-zip'));
 
       if (isAdminOnlyRoute) {
         const hasAdminAccess = adminConf ? ctx.adminUnlocked : !multiUser || ctx.isAdmin;
         if (!hasAdminAccess) {
+          logSecurityEvent({
+            eventType: 'ADMIN_ACCESS_DENIED',
+            severity: 'high',
+            ipAddress: ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            routePath,
+            username: ctx.userName || 'anonymous',
+            message: `Accès administrateur refusé sur ${method} ${routePath}.`,
+            blocked: true,
+          });
           res.status(403).json({ error: 'ADMIN_REQUIRED' });
           return;
         }
@@ -3596,6 +4129,16 @@ async function startServer() {
 
       if (ctx.authenticated && !ctx.isAdmin && ctx.permissions) {
         if (!hasPermissionForRoute(method, routePath, ctx.permissions)) {
+          logSecurityEvent({
+            eventType: 'PERMISSION_DENIED',
+            severity: 'medium',
+            ipAddress: ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            routePath,
+            username: ctx.userName,
+            message: `Action non autorisée refusée pour ${ctx.userName} sur ${method} ${routePath}.`,
+            blocked: true,
+          });
           res.status(403).json({ error: 'FORBIDDEN_PERMISSION' });
           return;
         }
@@ -3629,8 +4172,13 @@ async function startServer() {
       typeof body?.recoveryQuestion === 'string' ? body.recoveryQuestion.trim().slice(0, 160) : '';
     const recoveryAnswer = normalizeRecoveryAnswer(body?.recoveryAnswer || '');
 
+    const policy = getSecurityPolicy();
     if (password.length < 4) {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+    if (!isPasswordStrongEnough(password, policy.requireStrongPasswords)) {
+      res.status(400).json({ error: 'WEAK_PASSWORD' });
       return;
     }
     if (!recoveryQuestion || !recoveryAnswer) {
@@ -3655,12 +4203,13 @@ async function startServer() {
     tx();
 
     const cur = getCurrentAudit();
-    let token = cur.token;
-    if (token) {
-      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    let tokenHash = cur.token;
+    let rawToken = cur.rawToken;
+    if (tokenHash) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(tokenHash);
     } else {
       const defBranch = ensureDefaultBranch();
-      token = createSessionRow({
+      const createdSession = createSessionRow({
         sessionType: 'admin',
         userId: 'admin',
         userName: 'Administrateur',
@@ -3669,13 +4218,28 @@ async function startServer() {
         adminUnlocked: true,
         branchId: defBranch.id,
         branchName: defBranch.name,
+        req,
       });
+      tokenHash = createdSession.tokenHash;
+      rawToken = createdSession.rawToken;
     }
+
+    logSecurityEvent({
+      eventType: 'ADMIN_SETUP',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: 'Administrateur',
+      message: 'Protection Administrateur initialisée.',
+      blocked: false,
+    });
 
     const updatedCtx: AuditContext = {
       ...cur,
       authenticated: true,
-      token,
+      token: tokenHash,
+      rawToken,
       userId: cur.userId || 'admin',
       userName: cur.userName || 'Administrateur',
       isAdmin: cur.userId ? cur.isAdmin : true,
@@ -3684,7 +4248,7 @@ async function startServer() {
 
     res.status(201).json({
       ok: true,
-      token,
+      token: rawToken,
       recoveryKey,
       auth: buildAuthStatusPayload(updatedCtx),
     });
@@ -3695,20 +4259,31 @@ async function startServer() {
       res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
       return;
     }
+    const lockKeys = getLockoutKeysForAuth(req, 'admin');
+    const retryAfterSeconds = getActiveLockoutRemainingSec(lockKeys);
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({ error: 'RATE_LIMITED_LOCKOUT', retryAfterSeconds });
+      return;
+    }
+
     const body = req.body as { password?: string };
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!verifyAdminPassword(password)) {
+      recordFailedAuthAttempt(req, lockKeys, 'admin:unlock');
       res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
       return;
     }
 
+    clearFailedAuthAttempts(lockKeys);
     const cur = getCurrentAudit();
-    let token = cur.token;
-    if (token && cur.authenticated) {
-      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    let tokenHash = cur.token;
+    let rawToken = cur.rawToken;
+    if (tokenHash && cur.authenticated) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(tokenHash);
     } else {
       const defBranch = ensureDefaultBranch();
-      token = createSessionRow({
+      const createdSession = createSessionRow({
         sessionType: 'admin',
         userId: 'admin',
         userName: 'Administrateur',
@@ -3717,13 +4292,28 @@ async function startServer() {
         adminUnlocked: true,
         branchId: cur.branchId || defBranch.id,
         branchName: cur.branchName || defBranch.name,
+        req,
       });
+      tokenHash = createdSession.tokenHash;
+      rawToken = createdSession.rawToken;
     }
+
+    logSecurityEvent({
+      eventType: 'ADMIN_UNLOCKED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: 'Session Administrateur déverrouillée.',
+      blocked: false,
+    });
 
     const nextCtx: AuditContext = {
       ...cur,
       authenticated: true,
-      token,
+      token: tokenHash,
+      rawToken,
       userId: cur.authenticated && cur.userId ? cur.userId : 'admin',
       userName: cur.authenticated && cur.userName ? cur.userName : 'Administrateur',
       isAdmin: cur.authenticated ? cur.isAdmin : true,
@@ -3732,7 +4322,7 @@ async function startServer() {
 
     res.json({
       ok: true,
-      token,
+      token: rawToken,
       auth: buildAuthStatusPayload(nextCtx),
     });
   });
@@ -3742,13 +4332,23 @@ async function startServer() {
       res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
       return;
     }
+    const lockKeys = getLockoutKeysForAuth(req, 'admin');
+    const retryAfterSeconds = getActiveLockoutRemainingSec(lockKeys);
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({ error: 'RATE_LIMITED_LOCKOUT', retryAfterSeconds });
+      return;
+    }
+
     const body = req.body as { password?: string; branchId?: string };
     const password = typeof body?.password === 'string' ? body.password : '';
     if (!verifyAdminPassword(password)) {
+      recordFailedAuthAttempt(req, lockKeys, 'admin:login');
       res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
       return;
     }
 
+    clearFailedAuthAttempts(lockKeys);
     const defBranch = ensureDefaultBranch();
     const requestedBranch =
       typeof body?.branchId === 'string' && body.branchId.trim()
@@ -3758,7 +4358,7 @@ async function startServer() {
         : undefined;
     const branch = requestedBranch || defBranch;
 
-    const token = createSessionRow({
+    const { rawToken, tokenHash } = createSessionRow({
       sessionType: 'admin',
       userId: 'admin',
       userName: 'Administrateur',
@@ -3767,11 +4367,24 @@ async function startServer() {
       adminUnlocked: true,
       branchId: branch.id,
       branchName: branch.name,
+      req,
+    });
+
+    logSecurityEvent({
+      eventType: 'ADMIN_LOGIN',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: 'Administrateur',
+      message: `Connexion Administrateur réussie (${branch.name}).`,
+      blocked: false,
     });
 
     const nextCtx: AuditContext = {
       authenticated: true,
-      token,
+      token: tokenHash,
+      rawToken,
       userId: 'admin',
       userName: 'Administrateur',
       gender: 'male',
@@ -3784,7 +4397,7 @@ async function startServer() {
 
     res.json({
       ok: true,
-      token,
+      token: rawToken,
       auth: buildAuthStatusPayload(nextCtx),
     });
   });
@@ -3804,6 +4417,7 @@ async function startServer() {
           auth: buildAuthStatusPayload({
             authenticated: false,
             token: '',
+            rawToken: '',
             userId: '',
             userName: '',
             gender: 'male',
@@ -3820,7 +4434,7 @@ async function startServer() {
     }
     res.json({
       ok: true,
-      token: cur.token,
+      token: cur.rawToken,
       auth: buildAuthStatusPayload({ ...cur, adminUnlocked: false }),
     });
   });
@@ -3830,6 +4444,14 @@ async function startServer() {
       res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
       return;
     }
+    const lockKeys = getLockoutKeysForAuth(req, 'admin');
+    const retryAfterSeconds = getActiveLockoutRemainingSec(lockKeys);
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({ error: 'RATE_LIMITED_LOCKOUT', retryAfterSeconds });
+      return;
+    }
+
     const body = req.body as {
       method?: 'security_question' | 'recovery_key';
       answer?: string;
@@ -3837,8 +4459,13 @@ async function startServer() {
       newPassword?: string;
     };
     const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    const policy = getSecurityPolicy();
     if (newPassword.length < 4) {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+    if (!isPasswordStrongEnough(newPassword, policy.requireStrongPasswords)) {
+      res.status(400).json({ error: 'WEAK_PASSWORD' });
       return;
     }
 
@@ -3860,10 +4487,12 @@ async function startServer() {
     }
 
     if (!verified) {
+      recordFailedAuthAttempt(req, lockKeys, 'admin:recover');
       res.status(401).json({ error: 'INVALID_RECOVERY_PROOF' });
       return;
     }
 
+    clearFailedAuthAttempts(lockKeys);
     const pwdHashed = hashSecret(newPassword);
     const newRecoveryKey = generateRecoveryKeyCode();
     const keyHashed = hashSecret(newRecoveryKey.toUpperCase());
@@ -3877,12 +4506,13 @@ async function startServer() {
     tx();
 
     const cur = getCurrentAudit();
-    let token = cur.token;
-    if (token && cur.authenticated) {
-      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    let tokenHash = cur.token;
+    let rawToken = cur.rawToken;
+    if (tokenHash && cur.authenticated) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(tokenHash);
     } else {
       const defBranch = ensureDefaultBranch();
-      token = createSessionRow({
+      const createdSession = createSessionRow({
         sessionType: 'admin',
         userId: 'admin',
         userName: 'Administrateur',
@@ -3891,17 +4521,32 @@ async function startServer() {
         adminUnlocked: true,
         branchId: cur.branchId || defBranch.id,
         branchName: cur.branchName || defBranch.name,
+        req,
       });
+      tokenHash = createdSession.tokenHash;
+      rawToken = createdSession.rawToken;
     }
+
+    logSecurityEvent({
+      eventType: 'ADMIN_RECOVERED',
+      severity: 'medium',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: 'Administrateur',
+      message: 'Mot de passe Administrateur réinitialisé via récupération.',
+      blocked: false,
+    });
 
     res.json({
       ok: true,
-      token,
+      token: rawToken,
       recoveryKey: newRecoveryKey,
       auth: buildAuthStatusPayload({
         ...cur,
         authenticated: true,
-        token,
+        token: tokenHash,
+        rawToken,
         userId: cur.authenticated && cur.userId ? cur.userId : 'admin',
         userName: cur.authenticated && cur.userName ? cur.userName : 'Administrateur',
         isAdmin: cur.authenticated ? cur.isAdmin : true,
@@ -3919,13 +4564,34 @@ async function startServer() {
       regenerateRecoveryKey?: boolean;
     };
     const curPwd = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
-    if (isAdminConfigured() && curPwd && !verifyAdminPassword(curPwd)) {
+    const hasSensitiveChanges = Boolean(
+      (typeof body?.newPassword === 'string' && body.newPassword.length > 0) ||
+        (typeof body?.recoveryQuestion === 'string' && body.recoveryQuestion.trim()) ||
+        (typeof body?.recoveryAnswer === 'string' && normalizeRecoveryAnswer(body.recoveryAnswer)) ||
+        body?.regenerateRecoveryKey
+    );
+    if (isAdminConfigured() && (hasSensitiveChanges || curPwd) && !verifyAdminPassword(curPwd)) {
+      logSecurityEvent({
+        eventType: 'ADMIN_UPDATE_DENIED',
+        severity: 'high',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: req.path,
+        username: getCurrentAudit().userName || 'Administrateur',
+        message: 'Modification de sécurité refusée (mot de passe actuel manquant ou invalide).',
+        blocked: true,
+      });
       res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
       return;
     }
+    const policy = getSecurityPolicy();
     if (typeof body?.newPassword === 'string' && body.newPassword.length > 0) {
       if (body.newPassword.length < 4) {
         res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+        return;
+      }
+      if (!isPasswordStrongEnough(body.newPassword, policy.requireStrongPasswords)) {
+        res.status(400).json({ error: 'WEAK_PASSWORD' });
         return;
       }
       const hashed = hashSecret(body.newPassword);
@@ -3948,6 +4614,17 @@ async function startServer() {
       setShopSetting('admin_recovery_key_salt', keyHashed.salt);
     }
 
+    logSecurityEvent({
+      eventType: 'ADMIN_SECURITY_UPDATED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: getCurrentAudit().userName || 'Administrateur',
+      message: 'Paramètres de sécurité Administrateur mis à jour.',
+      blocked: false,
+    });
+
     res.json({
       ok: true,
       recoveryKey,
@@ -3965,6 +4642,14 @@ async function startServer() {
     const password = typeof body?.password === 'string' ? body.password : '';
     const userId = typeof body?.userId === 'string' ? body.userId.trim() : '';
     const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const targetLabel = username || userId || 'unknown';
+    const lockKeys = getLockoutKeysForAuth(req, 'user', targetLabel);
+    const retryAfterSeconds = getActiveLockoutRemainingSec(lockKeys);
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({ error: 'RATE_LIMITED_LOCKOUT', retryAfterSeconds });
+      return;
+    }
 
     const userRow = userId
       ? (db
@@ -3979,10 +4664,12 @@ async function startServer() {
         : undefined;
 
     if (!userRow || !verifySecret(password, userRow.password_hash, userRow.password_salt)) {
+      recordFailedAuthAttempt(req, lockKeys, userRow?.full_name || targetLabel);
       res.status(401).json({ error: 'INVALID_CREDENTIALS' });
       return;
     }
 
+    clearFailedAuthAttempts(lockKeys);
     const mappedUser = mapAppUserRow(userRow);
     const defBranch = ensureDefaultBranch();
     const targetBranchId =
@@ -3999,7 +4686,7 @@ async function startServer() {
       db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(cur.token);
     }
 
-    const token = createSessionRow({
+    const { rawToken, tokenHash } = createSessionRow({
       sessionType: 'user',
       userId: mappedUser.id,
       userName: mappedUser.fullName,
@@ -4008,11 +4695,24 @@ async function startServer() {
       adminUnlocked: false,
       branchId: branchRow.id,
       branchName: branchRow.name,
+      req,
+    });
+
+    logSecurityEvent({
+      eventType: 'USER_LOGIN',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: mappedUser.fullName,
+      message: `Connexion utilisateur ${mappedUser.fullName} (${branchRow.name}).`,
+      blocked: false,
     });
 
     const nextCtx: AuditContext = {
       authenticated: true,
-      token,
+      token: tokenHash,
+      rawToken,
       userId: mappedUser.id,
       userName: mappedUser.fullName,
       gender: mappedUser.gender,
@@ -4025,7 +4725,7 @@ async function startServer() {
 
     res.json({
       ok: true,
-      token,
+      token: rawToken,
       auth: buildAuthStatusPayload(nextCtx),
     });
   });
@@ -4041,6 +4741,7 @@ async function startServer() {
       auth: buildAuthStatusPayload({
         authenticated: false,
         token: '',
+        rawToken: '',
         userId: '',
         userName: '',
         gender: 'male',
@@ -4079,6 +4780,182 @@ async function startServer() {
         branchName: branch.name,
       }),
     });
+  });
+
+  // --- Admin Intrusion Shield & Security Monitoring Routes ---
+  const buildSecurityOverviewPayload = (currentTokenHash: string): SecurityOverview => {
+    cleanupExpiredSessions();
+    const policy = getSecurityPolicy();
+    const nowMs = Date.now();
+    const lockouts: SecurityLockoutEntry[] = [];
+    for (const [key, entry] of authFailureMap.entries()) {
+      if (entry.lockedUntilMs > nowMs) {
+        lockouts.push({
+          key,
+          reason: entry.reason || key,
+          failedCount: entry.failedCount,
+          lockedUntil: new Date(entry.lockedUntilMs).toISOString(),
+          lastIp: entry.lastIp,
+        });
+      }
+    }
+
+    const sessionRows = db
+      .prepare('SELECT * FROM auth_sessions ORDER BY created_at DESC LIMIT 100')
+      .all() as AuthSessionRow[];
+    const activeSessions: SecurityActiveSession[] = sessionRows.map((s) => ({
+      sessionIdPrefix: s.token.slice(0, 10),
+      sessionType: s.session_type === 'admin' ? 'admin' : 'user',
+      userName: s.user_name || s.user_id || 'Utilisateur',
+      branchName: s.active_branch_name || '',
+      ipAddress: s.ip_address || '—',
+      userAgent: s.user_agent || '',
+      createdAt: s.created_at,
+      lastActiveAt: s.last_active_at || s.created_at,
+      expiresAt: s.expires_at,
+      isCurrent: Boolean(currentTokenHash && s.token === currentTokenHash),
+    }));
+
+    const since24h = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+    const blockedCountRow = db
+      .prepare('SELECT COUNT(*) as cnt FROM security_events WHERE blocked = 1 AND created_at >= ?')
+      .get(since24h) as { cnt: number };
+
+    const eventRows = db
+      .prepare('SELECT * FROM security_events ORDER BY created_at DESC LIMIT 60')
+      .all() as SecurityEventRow[];
+    const recentEvents: SecurityEvent[] = eventRows.map((r) => ({
+      id: r.id,
+      eventType: r.event_type,
+      severity: (['low', 'medium', 'high', 'critical'].includes(r.severity)
+        ? r.severity
+        : 'medium') as SecuritySeverity,
+      ipAddress: r.ip_address || '',
+      userAgent: r.user_agent || '',
+      routePath: r.route_path || '',
+      username: r.username || '',
+      message: r.message || '',
+      blocked: Boolean(r.blocked),
+      createdAt: r.created_at,
+    }));
+
+    return {
+      policy,
+      lockedCount: lockouts.length,
+      blockedCount24h: Number(blockedCountRow?.cnt) || 0,
+      activeSessionsCount: activeSessions.length,
+      lockouts,
+      activeSessions,
+      recentEvents,
+    };
+  };
+
+  app.get('/api/security/overview', (_req: Request, res: Response) => {
+    const cur = getCurrentAudit();
+    res.json(buildSecurityOverviewPayload(cur.token));
+  });
+
+  app.put('/api/security/policy', (req: Request, res: Response) => {
+    const nextPolicy = saveSecurityPolicy(req.body as SecurityPolicy);
+    const cur = getCurrentAudit();
+    logSecurityEvent({
+      eventType: 'SECURITY_POLICY_UPDATED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: `Politique mise à jour : max ${nextPolicy.maxFailedAttempts} tentatives, blocage ${nextPolicy.lockoutMinutes} min.`,
+      blocked: false,
+    });
+    res.json({ ok: true, policy: nextPolicy, overview: buildSecurityOverviewPayload(cur.token) });
+  });
+
+  app.post('/api/security/lockouts/clear', (req: Request, res: Response) => {
+    const body = req.body as { key?: string };
+    const key = typeof body?.key === 'string' ? body.key.trim() : '';
+    const cur = getCurrentAudit();
+    if (key) {
+      authFailureMap.delete(key);
+    } else {
+      authFailureMap.clear();
+    }
+    logSecurityEvent({
+      eventType: 'LOCKOUT_CLEARED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: key ? `Blocage levé pour ${key}.` : 'Tous les blocages temporaires ont été levés.',
+      blocked: false,
+    });
+    res.json({ ok: true, overview: buildSecurityOverviewPayload(cur.token) });
+  });
+
+  app.post('/api/security/sessions/revoke', (req: Request, res: Response) => {
+    const body = req.body as {
+      sessionIdPrefix?: string;
+      sessionPrefix?: string;
+      all?: boolean;
+      keepCurrent?: boolean;
+    };
+    const cur = getCurrentAudit();
+    const rawPrefix = body?.sessionIdPrefix ?? body?.sessionPrefix;
+    const prefix = typeof rawPrefix === 'string' ? rawPrefix.trim() : '';
+    let revokedCount = 0;
+
+    if (body?.all) {
+      if (body.keepCurrent && cur.token) {
+        const result = db.prepare('DELETE FROM auth_sessions WHERE token != ?').run(cur.token);
+        revokedCount = result.changes;
+      } else {
+        const result = db.prepare('DELETE FROM auth_sessions').run();
+        revokedCount = result.changes;
+      }
+    } else if (/^[a-f0-9]{6,64}$/i.test(prefix)) {
+      const result = db.prepare('DELETE FROM auth_sessions WHERE token LIKE ?').run(`${prefix}%`);
+      revokedCount = result.changes;
+    } else {
+      res.status(400).json({ error: 'INVALID_SESSION_SELECTOR' });
+      return;
+    }
+
+    logSecurityEvent({
+      eventType: 'SESSIONS_REVOKED',
+      severity: 'medium',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: body?.all
+        ? `Verrouillage d'urgence : ${revokedCount} session(s) révoquée(s).`
+        : `${revokedCount} session révoquée (${prefix}...).`,
+      blocked: false,
+    });
+
+    res.json({
+      ok: true,
+      revoked: revokedCount,
+      revokedCount,
+      overview: buildSecurityOverviewPayload(cur.token),
+    });
+  });
+
+  app.delete('/api/security/events', (req: Request, res: Response) => {
+    const cur = getCurrentAudit();
+    db.prepare('DELETE FROM security_events').run();
+    logSecurityEvent({
+      eventType: 'SECURITY_LOG_CLEARED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: 'Journal des événements de sécurité réinitialisé par l’administrateur.',
+      blocked: false,
+    });
+    res.json({ ok: true, overview: buildSecurityOverviewPayload(cur.token) });
   });
 
   // --- Branches Management ---
@@ -4312,6 +5189,10 @@ async function startServer() {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
       return;
     }
+    if (!isPasswordStrongEnough(password, getSecurityPolicy().requireStrongPasswords)) {
+      res.status(400).json({ error: 'WEAK_PASSWORD' });
+      return;
+    }
 
     let username =
       rawUsername ||
@@ -4426,6 +5307,10 @@ async function startServer() {
     if (typeof body?.password === 'string' && body.password.length > 0) {
       if (body.password.length < 4) {
         res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+        return;
+      }
+      if (!isPasswordStrongEnough(body.password, getSecurityPolicy().requireStrongPasswords)) {
+        res.status(400).json({ error: 'WEAK_PASSWORD' });
         return;
       }
       const nextPwd = hashSecret(body.password);
@@ -4965,6 +5850,10 @@ async function startServer() {
     const items = Array.isArray(body?.items) ? body.items : [];
     if (items.length === 0) {
       res.status(400).json({ error: 'No items provided' });
+      return;
+    }
+    if (items.length > 5000) {
+      res.status(400).json({ error: 'IMPORT_TOO_MANY_ROWS' });
       return;
     }
 
@@ -7244,7 +8133,7 @@ async function startServer() {
 
   app.post('/api/backup/restore-zip-init', (_req: Request, res: Response) => {
     const uploadId = crypto.randomUUID();
-    const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+    const tmpFile = resolveConfinedPath(RESTORE_TMP_DIR, `${uploadId}.zip`);
     fs.writeFileSync(tmpFile, Buffer.alloc(0));
     res.json({ uploadId });
   });
@@ -7261,7 +8150,7 @@ async function startServer() {
         res.status(400).json({ error: 'Missing uploadId' });
         return;
       }
-      const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+      const tmpFile = resolveConfinedPath(RESTORE_TMP_DIR, `${uploadId}.zip`);
       if (!fs.existsSync(tmpFile)) {
         res.status(404).json({ error: 'Upload session not found' });
         return;
@@ -7281,7 +8170,7 @@ async function startServer() {
       res.status(400).json({ error: 'Missing uploadId' });
       return;
     }
-    const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+    const tmpFile = resolveConfinedPath(RESTORE_TMP_DIR, `${uploadId}.zip`);
     if (!fs.existsSync(tmpFile)) {
       res.status(404).json({ error: 'Upload session not found' });
       return;
@@ -7452,7 +8341,7 @@ async function startServer() {
   <body style="font-family:sans-serif;padding:24px;text-align:center;background:#F7FAF8;color:#0B1F16;">
     <script>
       if (window.opener) {
-        window.opener.postMessage(${safeJson}, '*');
+        window.opener.postMessage(${safeJson}, window.location.origin);
         window.close();
       } else {
         window.location.href = '/';
@@ -7662,7 +8551,12 @@ async function startServer() {
 
   app.get('/api/media/temp/:token', (req: Request, res: Response) => {
     pruneTempMedia();
-    const entry = tempMediaStore.get(req.params.token);
+    const token = String(req.params.token || '');
+    if (!/^[a-f0-9-]{16,80}$/i.test(token)) {
+      res.status(404).end();
+      return;
+    }
+    const entry = tempMediaStore.get(token);
     if (!entry) {
       res.status(404).end();
       return;
@@ -11269,7 +12163,7 @@ async function startServer() {
       const payload = collectFullBackupPayload();
       const zipBytes = await generateBackupZipUint8Array(payload);
       const filename = buildBackupFilename(now, 'sauvegarde-auto');
-      fs.writeFileSync(path.join(BACKUPS_DIR, filename), Buffer.from(zipBytes));
+      fs.writeFileSync(resolveConfinedPath(BACKUPS_DIR, filename), Buffer.from(zipBytes));
       db.prepare(
         "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('server_last_auto_backup_at', ?)"
       ).run(now.toISOString());
@@ -11282,7 +12176,7 @@ async function startServer() {
       while (archiveFiles.length > 14) {
         const oldest = archiveFiles.shift();
         if (oldest) {
-          fs.unlinkSync(path.join(BACKUPS_DIR, oldest));
+          fs.unlinkSync(resolveConfinedPath(BACKUPS_DIR, oldest));
         }
       }
     } catch (err) {

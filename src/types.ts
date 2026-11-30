@@ -1224,4 +1224,56 @@ export interface AppFullBackupPayload {
   };
 }
 
+export type SecuritySeverity = 'low' | 'medium' | 'high' | 'critical';
 
+export interface SecurityEvent {
+  id: string;
+  eventType: string;
+  severity: SecuritySeverity;
+  ipAddress: string;
+  userAgent: string;
+  routePath: string;
+  username: string;
+  message: string;
+  blocked: boolean;
+  createdAt: string;
+}
+
+export interface SecurityPolicy {
+  maxFailedAttempts: number;
+  lockoutMinutes: number;
+  sessionIdleMinutes: number;
+  blockSuspiciousProbes: boolean;
+  requireStrongPasswords: boolean;
+}
+
+export interface SecurityActiveSession {
+  sessionIdPrefix: string;
+  sessionType: 'admin' | 'user';
+  userName: string;
+  branchName: string;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface SecurityLockoutEntry {
+  key: string;
+  reason: string;
+  failedCount: number;
+  lockedUntil: string;
+  lastIp: string;
+}
+
+export interface SecurityOverview {
+  policy: SecurityPolicy;
+  lockedCount: number;
+  blockedCount24h: number;
+  activeSessionsCount: number;
+  lockouts: SecurityLockoutEntry[];
+  activeSessions: SecurityActiveSession[];
+  recentEvents: SecurityEvent[];
+}

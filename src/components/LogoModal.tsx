@@ -35,6 +35,7 @@ import { compressImageBlob } from '../utils/image';
 import { convertFromMad, SUPPORTED_CURRENCIES } from '../utils/currency';
 import { normalizeBackupTime } from '../utils/backup';
 import {
+  ApiError,
   lockAdminApi,
   recoverAdminPasswordApi,
   setupAdminPasswordApi,
@@ -350,6 +351,19 @@ export function LogoModal({
   const isLocked = Boolean(authInfo?.adminConfigured && !authInfo?.adminUnlocked);
   const isWideTab = !isLocked && activeTab !== 'general';
 
+  const formatSecurityAuthError = (err: unknown, fallbackMessage: string): string => {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'RATE_LIMITED_LOCKOUT') {
+      const seconds = err instanceof ApiError && err.retryAfterSeconds ? err.retryAfterSeconds : 60;
+      const mins = Math.max(1, Math.ceil(seconds / 60));
+      return `${t.securityLockoutError} ${mins} min`;
+    }
+    if (code === 'RATE_LIMITED') return t.securityRateLimitError;
+    if (code === 'WEAK_PASSWORD') return t.securityWeakPasswordError;
+    if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
+    return fallbackMessage;
+  };
+
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setUnlockError('');
@@ -358,8 +372,8 @@ export function LogoModal({
       await unlockAdminApi(unlockPassword);
       setUnlockPassword('');
       await onRefreshAuth?.();
-    } catch {
-      setUnlockError(t.adminWrongPasswordError);
+    } catch (err) {
+      setUnlockError(formatSecurityAuthError(err, t.adminWrongPasswordError));
     } finally {
       setUnlockSubmitting(false);
     }
@@ -392,8 +406,8 @@ export function LogoModal({
       setRecoverConfirmPassword('');
       await onRefreshAuth?.();
       onNotify?.(t.adminSecurityUpdatedToast);
-    } catch {
-      setUnlockError(t.adminRecoverError);
+    } catch (err) {
+      setUnlockError(formatSecurityAuthError(err, t.adminRecoverError));
     } finally {
       setUnlockSubmitting(false);
     }
@@ -430,7 +444,9 @@ export function LogoModal({
       await onRefreshAuth?.();
       onNotify?.(t.adminSecurityUpdatedToast);
     } catch (err) {
-      setUnlockError(err instanceof Error ? err.message : 'Erreur');
+      setUnlockError(
+        formatSecurityAuthError(err, err instanceof Error ? err.message : 'Erreur')
+      );
     } finally {
       setUnlockSubmitting(false);
     }
