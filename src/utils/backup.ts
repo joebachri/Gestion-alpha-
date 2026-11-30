@@ -2,6 +2,8 @@ import JSZip from 'jszip';
 import type {
   AppFullBackupManifest,
   AppFullBackupPayload,
+  AppUserBackupRecord,
+  Branch,
   CashVoucher,
   CreditSlip,
   Customer,
@@ -85,6 +87,8 @@ export function createBackupManifest(
       creditSlips: (data.creditSlips || []).length,
       salesQuotes: (data.salesQuotes || []).length,
       returnSlips: (data.returnSlips || []).length,
+      branches: (data.branches || []).length,
+      users: (data.users || []).length,
     },
   };
 }
@@ -198,6 +202,17 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
     )
   );
   zip.file(
+    'data/administration.json',
+    JSON.stringify(
+      {
+        branches: payload.branches || [],
+        users: payload.users || [],
+      },
+      null,
+      2
+    )
+  );
+  zip.file(
     'data/parametres.json',
     JSON.stringify(
       {
@@ -220,6 +235,8 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
     `- Produits / Stocks : ${payload.manifest.counts.products}`,
     `- Historique produits : ${payload.manifest.counts.productHistory}`,
     `- Entrepôts : ${payload.manifest.counts.warehouses}`,
+    `- Succursales : ${payload.manifest.counts.branches ?? 0}`,
+    `- Utilisateurs : ${payload.manifest.counts.users ?? 0}`,
     `- Ajustements stock : ${payload.manifest.counts.inventoryAdjustments}`,
     `- Clients : ${payload.manifest.counts.customers} (${payload.manifest.counts.customerPurchases} achats, ${payload.manifest.counts.customerCreditTransactions} opérations crédit)`,
     `- Fournisseurs : ${payload.manifest.counts.suppliers} (${payload.manifest.counts.supplierPurchases} approvisionnements)`,
@@ -296,6 +313,7 @@ export async function parseBackupZip(
       const fournisseursEntry = zip.file('data/fournisseurs.json');
       const portefeuilleEntry = zip.file('data/portefeuille.json');
       const parametresEntry = zip.file('data/parametres.json');
+      const administrationEntry = zip.file('data/administration.json');
       const manifestEntry = zip.file('manifest.json');
       if (!stocksEntry && !clientsEntry && !ventesEntry) {
         throw new Error('INVALID_BACKUP_ARCHIVE');
@@ -313,6 +331,9 @@ export async function parseBackupZip(
           ? JSON.parse(await portefeuilleEntry.async('string'))
           : {};
         const parametres = parametresEntry ? JSON.parse(await parametresEntry.async('string')) : {};
+        const administration = administrationEntry
+          ? JSON.parse(await administrationEntry.async('string'))
+          : {};
         const manifest = manifestEntry ? JSON.parse(await manifestEntry.async('string')) : undefined;
         rawData = {
           manifest,
@@ -331,6 +352,8 @@ export async function parseBackupZip(
           customers: clients.customers || [],
           suppliers: fournisseurs.suppliers || [],
           paymentInstruments: portefeuille.paymentInstruments || [],
+          branches: administration.branches || [],
+          users: administration.users || [],
           settings: parametres.settings || { customLogo: '', currency: 'MAD' },
           rawShopSettings: parametres.rawShopSettings || [],
           metaConnections: parametres.metaConnections || [],
@@ -391,6 +414,8 @@ export async function parseBackupZip(
   const returnSlips = (
     Array.isArray(rawData.returnSlips) ? rawData.returnSlips : []
   ) as ReturnSlip[];
+  const branches = (Array.isArray(rawData.branches) ? rawData.branches : []) as Branch[];
+  const users = (Array.isArray(rawData.users) ? rawData.users : []) as AppUserBackupRecord[];
   const rawSettingsObj = isObjectRecord(rawData.settings) ? rawData.settings : {};
   const settings: ShopSettings = {
     customLogo: typeof rawSettingsObj.customLogo === 'string' ? rawSettingsObj.customLogo : '',
@@ -483,6 +508,8 @@ export async function parseBackupZip(
     creditSlips,
     salesQuotes,
     returnSlips,
+    branches,
+    users,
     settings,
     rawShopSettings,
     metaConnections,

@@ -3,30 +3,44 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
+  Building2,
   Camera,
   Check,
   Clock,
   Download,
+  KeyRound,
   Languages,
+  Lock,
   Moon,
   RotateCcw,
+  Shield,
   Store,
   Sun,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import type {
+  AuthSessionInfo,
   Language,
   MetaAuthStatus,
   PrinterMode,
   PrinterPaperFormat,
   SavedPrinterProfile,
   ShopSettings,
+  Warehouse,
 } from '../types';
 import { formatNumber, translations } from '../i18n';
 import { compressImageBlob } from '../utils/image';
 import { convertFromMad, SUPPORTED_CURRENCIES } from '../utils/currency';
 import { normalizeBackupTime } from '../utils/backup';
+import {
+  lockAdminApi,
+  recoverAdminPasswordApi,
+  setupAdminPasswordApi,
+  unlockAdminApi,
+} from '../utils/api';
+import { AdminManagementPanel } from './AdminManagementPanel';
 import { CameraModal } from './CameraModal';
 import { MetaAccountCard } from './MetaAccountCard';
 import { PrinterSettingsCard } from './PrinterSettingsCard';
@@ -60,6 +74,9 @@ interface LogoModalProps {
   autoBackupTime?: string;
   lastAutoBackupAt?: string;
   metaStatus: MetaAuthStatus;
+  authInfo?: AuthSessionInfo;
+  warehouses?: Warehouse[];
+  onRefreshAuth?: () => Promise<void>;
   onRefreshMetaStatus: () => Promise<void>;
   onNotify?: (message: string) => void;
   onOpenGuide?: () => void;
@@ -104,6 +121,9 @@ export function LogoModal({
   autoBackupTime = '23:00',
   lastAutoBackupAt = '',
   metaStatus,
+  authInfo,
+  warehouses = [],
+  onRefreshAuth,
   onRefreshMetaStatus,
   onNotify,
   onOpenGuide,
@@ -119,6 +139,25 @@ export function LogoModal({
   const t = translations[lang];
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'branches' | 'users' | 'security'>('general');
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockSubmitting, setUnlockSubmitting] = useState(false);
+  const [recoverOpen, setRecoverOpen] = useState(false);
+  const [recoverMethod, setRecoverMethod] = useState<'security_question' | 'recovery_key'>(
+    'security_question'
+  );
+  const [recoverAnswer, setRecoverAnswer] = useState('');
+  const [recoverKeyInput, setRecoverKeyInput] = useState('');
+  const [recoverNewPassword, setRecoverNewPassword] = useState('');
+  const [recoverConfirmPassword, setRecoverConfirmPassword] = useState('');
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirm, setSetupConfirm] = useState('');
+  const [setupQuestion, setSetupQuestion] = useState('');
+  const [setupAnswer, setSetupAnswer] = useState('');
+  const [issuedRecoveryKey, setIssuedRecoveryKey] = useState('');
+
   const [draftLogo, setDraftLogo] = useState(customLogo);
   const [draftStoreName, setDraftStoreName] = useState(storeName);
   const [draftCurrency, setDraftCurrency] = useState(currency);
@@ -149,6 +188,21 @@ export function LogoModal({
 
   useEffect(() => {
     if (isOpen) {
+      setActiveTab('general');
+      setUnlockPassword('');
+      setUnlockError('');
+      setRecoverOpen(false);
+      setRecoverMethod(authInfo?.adminRecoveryQuestion ? 'security_question' : 'recovery_key');
+      setRecoverAnswer('');
+      setRecoverKeyInput('');
+      setRecoverNewPassword('');
+      setRecoverConfirmPassword('');
+      setSetupOpen(false);
+      setSetupPassword('');
+      setSetupConfirm('');
+      setSetupQuestion('');
+      setSetupAnswer('');
+      setIssuedRecoveryKey('');
       setDraftLogo(customLogo);
       setDraftStoreName(storeName);
       setDraftCurrency(currency);
@@ -293,6 +347,105 @@ export function LogoModal({
     });
   })();
 
+  const isLocked = Boolean(authInfo?.adminConfigured && !authInfo?.adminUnlocked);
+  const isWideTab = !isLocked && activeTab !== 'general';
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError('');
+    setUnlockSubmitting(true);
+    try {
+      await unlockAdminApi(unlockPassword);
+      setUnlockPassword('');
+      await onRefreshAuth?.();
+    } catch {
+      setUnlockError(t.adminWrongPasswordError);
+    } finally {
+      setUnlockSubmitting(false);
+    }
+  };
+
+  const handleRecoverAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError('');
+    if (recoverNewPassword.length < 4) {
+      setUnlockError(t.adminPasswordMinError);
+      return;
+    }
+    if (recoverNewPassword !== recoverConfirmPassword) {
+      setUnlockError(t.adminPasswordMismatchError);
+      return;
+    }
+    setUnlockSubmitting(true);
+    try {
+      const res = await recoverAdminPasswordApi({
+        method: recoverMethod,
+        answer: recoverMethod === 'security_question' ? recoverAnswer : undefined,
+        recoveryKey: recoverMethod === 'recovery_key' ? recoverKeyInput : undefined,
+        newPassword: recoverNewPassword,
+      });
+      setIssuedRecoveryKey(res.recoveryKey || '');
+      setRecoverOpen(false);
+      setRecoverAnswer('');
+      setRecoverKeyInput('');
+      setRecoverNewPassword('');
+      setRecoverConfirmPassword('');
+      await onRefreshAuth?.();
+      onNotify?.(t.adminSecurityUpdatedToast);
+    } catch {
+      setUnlockError(t.adminRecoverError);
+    } finally {
+      setUnlockSubmitting(false);
+    }
+  };
+
+  const handleInitialAdminSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlockError('');
+    if (setupPassword.length < 4) {
+      setUnlockError(t.adminPasswordMinError);
+      return;
+    }
+    if (setupPassword !== setupConfirm) {
+      setUnlockError(t.adminPasswordMismatchError);
+      return;
+    }
+    if (!setupQuestion.trim() || !setupAnswer.trim()) {
+      setUnlockError(t.adminRecoveryAnswerLabel);
+      return;
+    }
+    setUnlockSubmitting(true);
+    try {
+      const res = await setupAdminPasswordApi({
+        password: setupPassword,
+        recoveryQuestion: setupQuestion.trim(),
+        recoveryAnswer: setupAnswer.trim(),
+      });
+      setIssuedRecoveryKey(res.recoveryKey || '');
+      setSetupOpen(false);
+      setSetupPassword('');
+      setSetupConfirm('');
+      setSetupQuestion('');
+      setSetupAnswer('');
+      await onRefreshAuth?.();
+      onNotify?.(t.adminSecurityUpdatedToast);
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Erreur');
+    } finally {
+      setUnlockSubmitting(false);
+    }
+  };
+
+  const handleLockAdmin = async () => {
+    try {
+      await lockAdminApi();
+      await onRefreshAuth?.();
+      setActiveTab('general');
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <>
       <div
@@ -301,26 +454,348 @@ export function LogoModal({
         onClick={onClose}
       >
         <div
-          className="pb-safe max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-[#DCE7E0] bg-white p-6 shadow-xl sm:rounded-3xl dark:border-[#1E3A2D] dark:bg-[#0F2119]"
+          className={`pb-safe max-h-[92dvh] w-full ${
+            isWideTab ? 'max-w-2xl' : 'max-w-md'
+          } overflow-y-auto rounded-t-3xl border border-[#DCE7E0] bg-white p-6 shadow-xl sm:rounded-3xl dark:border-[#1E3A2D] dark:bg-[#0F2119]`}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-[#DCE7E0] sm:hidden dark:bg-[#1E3A2D]" />
 
-          <div className="mb-5 flex items-center justify-between gap-2">
+          <div className="mb-4 flex items-center justify-between gap-2">
             <h2 className="font-display text-xl font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
               {t.logoModalTitle}
             </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t.close}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#335947] hover:bg-[#ECF7F1] dark:text-[#9EC0AE] dark:hover:bg-[#162E23]"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              {authInfo?.adminConfigured && authInfo?.adminUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => void handleLockAdmin()}
+                  title={t.adminLockButton}
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#34D399]"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>{t.adminLockButton}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t.close}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#335947] hover:bg-[#ECF7F1] dark:text-[#9EC0AE] dark:hover:bg-[#162E23]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
-          {(onOpenGuide || onToggleLanguage || onToggleTheme) && (
+          {issuedRecoveryKey && (
+            <div className="mb-4 rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-700/60 dark:bg-amber-950/30">
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                {t.adminRecoveryKeyBannerTitle}
+              </p>
+              <p className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
+                {t.adminRecoveryKeyBannerHint}
+              </p>
+              <p
+                dir="ltr"
+                className="font-mono-code mt-2 select-all rounded-xl border border-amber-300 bg-white px-3 py-2 text-center text-sm font-bold tracking-wider text-[#0B1F16] dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+              >
+                {issuedRecoveryKey}
+              </p>
+            </div>
+          )}
+
+          {isLocked ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                <div className="mb-3 flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      {t.adminLockTitle}
+                    </h3>
+                    <p className="text-xs text-[#335947] dark:text-[#9EC0AE]">{t.adminLockHint}</p>
+                  </div>
+                </div>
+
+                {unlockError && (
+                  <div className="mb-3 flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>{unlockError}</span>
+                  </div>
+                )}
+
+                {recoverOpen ? (
+                  <form onSubmit={handleRecoverAdmin} className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                        <KeyRound className="h-4 w-4" />
+                        <span>{t.adminRecoverTitle}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecoverOpen(false);
+                          setUnlockError('');
+                        }}
+                        className="text-xs font-semibold text-[#335947] underline dark:text-[#9EC0AE]"
+                      >
+                        {t.cancel}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {authInfo?.adminRecoveryQuestion && (
+                        <button
+                          type="button"
+                          onClick={() => setRecoverMethod('security_question')}
+                          className={`min-h-[40px] rounded-xl border px-2 text-xs font-semibold ${
+                            recoverMethod === 'security_question'
+                              ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                              : 'border-[#DCE7E0] bg-white text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
+                          }`}
+                        >
+                          {t.adminRecoverMethodQuestion}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setRecoverMethod('recovery_key')}
+                        className={`min-h-[40px] rounded-xl border px-2 text-xs font-semibold ${
+                          recoverMethod === 'recovery_key'
+                            ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                            : 'border-[#DCE7E0] bg-white text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
+                        }`}
+                      >
+                        {t.adminRecoverMethodKey}
+                      </button>
+                    </div>
+
+                    {recoverMethod === 'security_question' && authInfo?.adminRecoveryQuestion ? (
+                      <div>
+                        <p className="mb-1 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {authInfo.adminRecoveryQuestion}
+                        </p>
+                        <input
+                          type="text"
+                          required
+                          value={recoverAnswer}
+                          onChange={(e) => setRecoverAnswer(e.target.value)}
+                          placeholder={t.adminRecoveryAnswerPlaceholder}
+                          className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                          {t.adminRecoveryKeyInputLabel}
+                        </label>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          required
+                          value={recoverKeyInput}
+                          onChange={(e) => setRecoverKeyInput(e.target.value)}
+                          placeholder="GA-XXXX-XXXX-XXXX"
+                          className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm uppercase text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                        />
+                      </div>
+                    )}
+
+                    <input
+                      type="password"
+                      required
+                      value={recoverNewPassword}
+                      onChange={(e) => setRecoverNewPassword(e.target.value)}
+                      placeholder={t.adminNewPasswordLabel}
+                      className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                    />
+                    <input
+                      type="password"
+                      required
+                      value={recoverConfirmPassword}
+                      onChange={(e) => setRecoverConfirmPassword(e.target.value)}
+                      placeholder={t.adminPasswordConfirmLabel}
+                      className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={unlockSubmitting}
+                      className="min-h-[46px] w-full rounded-xl bg-[#115E3B] text-sm font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                    >
+                      {t.adminRecoverSubmitButton}
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleUnlockSubmit} className="space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {t.adminPasswordLabel}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        autoFocus
+                        value={unlockPassword}
+                        onChange={(e) => setUnlockPassword(e.target.value)}
+                        placeholder={t.adminPasswordPlaceholder}
+                        className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3.5 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecoverOpen(true);
+                          setUnlockError('');
+                        }}
+                        className="text-xs font-semibold text-[#115E3B] underline dark:text-[#34D399]"
+                      >
+                        {t.adminForgotPasswordLink}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={unlockSubmitting}
+                        className="min-h-[44px] rounded-xl bg-[#115E3B] px-5 text-sm font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                      >
+                        {t.adminUnlockButton}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Settings Category Tabs */}
+              {authInfo && (
+                <div className="mb-5 grid grid-cols-4 gap-1.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                  {(
+                    [
+                      { id: 'general', label: t.settingsTabGeneral, icon: Store },
+                      { id: 'branches', label: t.settingsTabBranches, icon: Building2 },
+                      { id: 'users', label: t.settingsTabUsers, icon: Users },
+                      { id: 'security', label: t.settingsTabSecurity, icon: Shield },
+                    ] as const
+                  ).map((tab) => {
+                    const TabIcon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-[#115E3B] text-white shadow-xs dark:bg-[#10B981] dark:text-[#052E1C]'
+                            : 'text-[#335947] hover:bg-white dark:text-[#9EC0AE] dark:hover:bg-[#132B20]'
+                        }`}
+                      >
+                        <TabIcon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* First-time Admin Password Setup Card if not yet configured */}
+              {authInfo && !authInfo.adminConfigured && (activeTab === 'security' || activeTab === 'branches' || activeTab === 'users' || setupOpen) && (
+                <div className="mb-5 rounded-2xl border border-[#115E3B]/35 bg-[#ECF7F1]/65 p-4 dark:border-[#10B981]/35 dark:bg-[#0C2118]">
+                  <h3 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    <Shield className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                    <span>{t.adminSetupTitle}</span>
+                  </h3>
+                  <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
+                    {t.adminSetupBannerHint}
+                  </p>
+                  {unlockError && (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-2.5 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>{unlockError}</span>
+                    </div>
+                  )}
+                  <form onSubmit={handleInitialAdminSetup} className="mt-3 space-y-2.5">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="password"
+                        required
+                        value={setupPassword}
+                        onChange={(e) => setSetupPassword(e.target.value)}
+                        placeholder={t.adminPasswordLabel}
+                        className="min-h-[42px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      />
+                      <input
+                        type="password"
+                        required
+                        value={setupConfirm}
+                        onChange={(e) => setSetupConfirm(e.target.value)}
+                        placeholder={t.adminPasswordConfirmLabel}
+                        className="min-h-[42px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={setupQuestion}
+                      onChange={(e) => setSetupQuestion(e.target.value)}
+                      placeholder={t.adminRecoveryQuestionPlaceholder}
+                      className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={setupAnswer}
+                      onChange={(e) => setSetupAnswer(e.target.value)}
+                      placeholder={t.adminRecoveryAnswerPlaceholder}
+                      className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={unlockSubmitting}
+                      className="min-h-[44px] w-full rounded-xl bg-[#115E3B] text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+                    >
+                      {t.adminSetupSaveButton}
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {activeTab !== 'general' && authInfo && authInfo.adminConfigured ? (
+                <AdminManagementPanel
+                  lang={lang}
+                  activeTab={activeTab}
+                  authInfo={authInfo}
+                  warehouses={warehouses}
+                  onRefreshAuth={onRefreshAuth || (async () => {})}
+                  onNotify={onNotify}
+                  onShowRecoveryKey={(k) => setIssuedRecoveryKey(k)}
+                />
+              ) : activeTab === 'general' ? (
+                <>
+                  {authInfo && !authInfo.adminConfigured && !setupOpen && (
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/65 p-3.5 dark:border-[#10B981]/30 dark:bg-[#0C2118]">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {t.adminSetupBannerTitle}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                          {t.adminSetupBannerHint}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSetupOpen(true)}
+                        className="min-h-[40px] shrink-0 rounded-xl bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                      >
+                        {t.adminSetupStartButton}
+                      </button>
+                    </div>
+                  )}
+
+                  {(onOpenGuide || onToggleLanguage || onToggleTheme) && (
             <div className="mb-5 grid grid-cols-3 gap-2.5">
               {onOpenGuide && (
                 <button
@@ -869,6 +1344,10 @@ export function LogoModal({
               <span>{saving ? t.saving : t.saveSettings}</span>
             </button>
           </div>
+                </>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
 

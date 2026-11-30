@@ -14,7 +14,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { Language } from '../types';
+import type { AppSectionKey, Language } from '../types';
 import { formatNumber, translations } from '../i18n';
 
 interface LauncherHomeProps {
@@ -25,6 +25,7 @@ interface LauncherHomeProps {
   totalInvoices: number;
   portfolioPendingCount?: number;
   totalPurchaseOrders?: number;
+  visibleSections?: Record<AppSectionKey, boolean>;
   onOpenInventory: () => void;
   onOpenAddProduct: () => void;
   onOpenCaisse: () => void;
@@ -42,6 +43,7 @@ interface LauncherHomeProps {
 
 interface LauncherAppItem {
   id: string;
+  sectionKey: AppSectionKey;
   label: string;
   subtitle?: string;
   icon: LucideIcon;
@@ -58,6 +60,7 @@ export function LauncherHome({
   totalInvoices,
   portfolioPendingCount = 0,
   totalPurchaseOrders = 0,
+  visibleSections,
   onOpenInventory,
   onOpenAddProduct,
   onOpenCaisse,
@@ -77,6 +80,7 @@ export function LauncherHome({
   const items: LauncherAppItem[] = [
     {
       id: 'inventory',
+      sectionKey: 'inventory',
       label: t.tabInventory,
       subtitle: `${formatNumber(totalProducts, lang)} ${t.referencesUnit}`,
       icon: Package,
@@ -86,6 +90,7 @@ export function LauncherHome({
     },
     {
       id: 'add-product',
+      sectionKey: 'addProduct',
       label: t.addProduct,
       icon: PlusSquare,
       toneClass:
@@ -94,6 +99,7 @@ export function LauncherHome({
     },
     {
       id: 'caisse',
+      sectionKey: 'caisse',
       label: t.launcherCashierLabel,
       subtitle: t.launcherCashierSubtitle,
       icon: Banknote,
@@ -103,6 +109,7 @@ export function LauncherHome({
     },
     {
       id: 'invoices',
+      sectionKey: 'invoices',
       label: t.launcherInvoicesLabel,
       subtitle: `${formatNumber(totalInvoices, lang)} ${t.launcherInvoicesUnit}`,
       icon: Receipt,
@@ -112,6 +119,7 @@ export function LauncherHome({
     },
     {
       id: 'portfolio',
+      sectionKey: 'portfolio',
       label: t.portfolioNavLabel,
       subtitle:
         portfolioPendingCount > 0
@@ -124,6 +132,7 @@ export function LauncherHome({
     },
     {
       id: 'qr-scanner',
+      sectionKey: 'qrScanner',
       label: t.qrScanButtonLabel,
       icon: QrCode,
       toneClass:
@@ -132,6 +141,7 @@ export function LauncherHome({
     },
     {
       id: 'customers',
+      sectionKey: 'customers',
       label: t.tabCustomers,
       subtitle: `${formatNumber(totalCustomers, lang)} ${t.launcherCustomersUnit}`,
       icon: Users,
@@ -141,6 +151,7 @@ export function LauncherHome({
     },
     {
       id: 'suppliers',
+      sectionKey: 'suppliers',
       label: t.suppliersNavLabel,
       subtitle: `${formatNumber(totalSuppliers, lang)} ${t.launcherSuppliersUnit}`,
       icon: Truck,
@@ -152,6 +163,7 @@ export function LauncherHome({
       ? [
           {
             id: 'achats',
+            sectionKey: 'purchases' as AppSectionKey,
             label: t.achatsNavLabel,
             subtitle: `${formatNumber(totalPurchaseOrders, lang)} BC`,
             icon: ShoppingCart,
@@ -163,6 +175,7 @@ export function LauncherHome({
       : []),
     {
       id: 'adjustments',
+      sectionKey: 'adjustments',
       label: t.adjustmentsNavLabel,
       icon: ArrowRightLeft,
       toneClass:
@@ -171,6 +184,7 @@ export function LauncherHome({
     },
     {
       id: 'reports',
+      sectionKey: 'reports',
       label: t.reportsNavLabel,
       icon: Printer,
       toneClass:
@@ -179,6 +193,7 @@ export function LauncherHome({
     },
     {
       id: 'calculator',
+      sectionKey: 'calculator',
       label: t.calculatorButtonLabel,
       icon: Calculator,
       toneClass:
@@ -187,6 +202,7 @@ export function LauncherHome({
     },
     {
       id: 'settings',
+      sectionKey: 'settings',
       label: t.settingsButtonLabel,
       icon: Settings,
       toneClass:
@@ -195,13 +211,17 @@ export function LauncherHome({
     },
   ];
 
+  const filteredItems = visibleSections
+    ? items.filter((item) => visibleSections[item.sectionKey] !== false)
+    : items;
+
   return (
     <section
       aria-label={t.launcherSectionTitle}
       className="mx-auto flex min-h-[calc(100dvh-110px)] max-w-5xl flex-col justify-center py-4 sm:py-8"
     >
       <div className="grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-6 sm:gap-y-8 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-4">
-        {items.map((item) => {
+        {filteredItems.map((item) => {
           const Icon = item.icon;
           return (
             <button

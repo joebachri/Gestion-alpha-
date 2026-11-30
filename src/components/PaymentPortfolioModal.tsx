@@ -43,6 +43,7 @@ interface PaymentPortfolioModalProps {
     payload: Partial<PaymentInstrumentPayload>
   ) => Promise<void>;
   onDeleteInstrument: (id: string) => Promise<void>;
+  canDeleteRecords?: boolean;
   onNotify?: (message: string) => void;
 }
 
@@ -79,6 +80,7 @@ export function PaymentPortfolioModal({
   onCreateInstrument,
   onUpdateInstrument,
   onDeleteInstrument,
+  canDeleteRecords = true,
   onNotify,
 }: PaymentPortfolioModalProps) {
   const t = translations[lang];
@@ -749,6 +751,16 @@ export function PaymentPortfolioModal({
                             {inst.notes}
                           </p>
                         )}
+                        {(inst.createdByUserName || inst.branchName) && (
+                          <p className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {[
+                              inst.createdByUserName ? `${t.operatorLabel}: ${inst.createdByUserName}` : '',
+                              inst.branchName ? `${t.branchMetaLabel}: ${inst.branchName}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
                       </div>
 
                       {/* Right Amount + Status + Actions */}
@@ -787,33 +799,34 @@ export function PaymentPortfolioModal({
                           <Edit3 className="h-4 w-4" />
                         </button>
 
-                        {confirmDeleteId === inst.id ? (
-                          <div className="flex items-center gap-1">
+                        {canDeleteRecords &&
+                          (confirmDeleteId === inst.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(inst.id)}
+                                className="min-h-[40px] rounded-xl bg-[#DC2626] px-2.5 text-xs font-bold text-white"
+                              >
+                                {t.confirmDeleteAction}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-[40px] rounded-xl border border-[#DCE7E0] px-2 text-xs font-semibold text-[#335947] dark:border-[#1E3A2D] dark:text-[#9EC0AE]"
+                              >
+                                {t.cancel}
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => void handleDelete(inst.id)}
-                              className="min-h-[40px] rounded-xl bg-[#DC2626] px-2.5 text-xs font-bold text-white"
+                              onClick={() => setConfirmDeleteId(inst.id)}
+                              aria-label={t.delete}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#DCE7E0] text-[#DC2626] hover:bg-[#FEE2E2] dark:border-[#1E3A2D] dark:text-[#F87171] dark:hover:bg-[#2F1114]"
                             >
-                              {t.confirmDeleteAction}
+                              <Trash2 className="h-4 w-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="min-h-[40px] rounded-xl border border-[#DCE7E0] px-2 text-xs font-semibold text-[#335947] dark:border-[#1E3A2D] dark:text-[#9EC0AE]"
-                            >
-                              {t.cancel}
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(inst.id)}
-                            aria-label={t.delete}
-                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#DCE7E0] text-[#DC2626] hover:bg-[#FEE2E2] dark:border-[#1E3A2D] dark:text-[#F87171] dark:hover:bg-[#2F1114]"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
+                          ))}
                       </div>
                     </div>
                   </article>

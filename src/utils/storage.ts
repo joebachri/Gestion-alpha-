@@ -2,6 +2,12 @@ import type {
   AdjustmentType,
   AppFullBackupManifest,
   AppFullBackupPayload,
+  AppUser,
+  AppUserBackupRecord,
+  AppUserPayload,
+  AuthSessionInfo,
+  Branch,
+  BranchPayload,
   CashVoucher,
   CashVoucherPayload,
   CreditSlip,
@@ -61,6 +67,8 @@ import type {
   SupplierPurchase,
   SupplierPurchasePayload,
   SupplierSummary,
+  UserGender,
+  UserPermissions,
   Warehouse,
   WarehousePayload,
 } from '../types';
@@ -77,6 +85,7 @@ import {
   getYYMM,
 } from './docNumbers';
 import { extractPrefixLetter } from './image';
+import { createFullPermissions, normalizeUserPermissions } from './permissions';
 import { populateBilingualProductFields } from './productTranslation';
 import lanternImg from '../assets/images/antique_copper_lantern_1794787509666.jpg';
 import chestImg from '../assets/images/antique_berber_chest_1794787509355.jpg';
@@ -84,7 +93,7 @@ import ceramicImg from '../assets/images/antique_fez_ceramic_1794787509914.jpg';
 import teaServiceImg from '../assets/images/antique_silver_tea_service_1794787510384.jpg';
 
 const DB_NAME = 'gestion_antiquites_db';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 const STORE_PRODUCTS = 'products';
 const STORE_SETTINGS = 'settings';
 const STORE_CUSTOMERS = 'customers';
@@ -101,6 +110,8 @@ const STORE_CASH_VOUCHERS = 'cash_vouchers';
 const STORE_CREDIT_SLIPS = 'credit_slips';
 const STORE_SALES_QUOTES = 'sales_quotes';
 const STORE_RETURN_SLIPS = 'return_slips';
+const STORE_BRANCHES = 'branches';
+const STORE_USERS = 'users';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -154,6 +165,12 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_RETURN_SLIPS)) {
         db.createObjectStore(STORE_RETURN_SLIPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_BRANCHES)) {
+        db.createObjectStore(STORE_BRANCHES, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_USERS)) {
+        db.createObjectStore(STORE_USERS, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -240,12 +257,48 @@ function computeSummary(products: Product[]): InventorySummary {
   };
 }
 
+let localAuthState = {
+  authenticated: false,
+  userId: '',
+  userName: '',
+  isAdmin: false,
+  adminUnlocked: false,
+  branchId: '',
+  branchName: '',
+};
+
+function getLocalAuditStamp(): {
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
+} {
+  if (
+    !localAuthState.userId &&
+    !localAuthState.userName &&
+    !localAuthState.branchId &&
+    !localAuthState.branchName
+  ) {
+    return {};
+  }
+  return {
+    createdByUserId: localAuthState.userId || undefined,
+    createdByUserName: localAuthState.userName || undefined,
+    branchId: localAuthState.branchId || undefined,
+    branchName: localAuthState.branchName || undefined,
+  };
+}
+
 async function appendHistoryEvent(
   db: IDBDatabase,
   event: Omit<ProductHistoryEvent, 'id'>
 ): Promise<void> {
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
-  await putInStore<ProductHistoryEvent>(db, STORE_HISTORY, { id, ...event });
+  await putInStore<ProductHistoryEvent>(db, STORE_HISTORY, {
+    id,
+    ...getLocalAuditStamp(),
+    ...event,
+  });
 }
 
 function normalizeProductRecord(p: Product): Product {
@@ -607,6 +660,7 @@ export async function localCreateProduct(payload: ProductPayload): Promise<Produ
     addedDate: payload.addedDate || now.slice(0, 10),
     createdAt: now,
     updatedAt: now,
+    ...getLocalAuditStamp(),
     photos,
   };
 
@@ -2130,6 +2184,7 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
     notes: (payload.notes || '').trim(),
     printCount: 0,
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_INVOICES, invoice);
 
@@ -2379,6 +2434,7 @@ export async function localCreatePaymentInstrument(
     notes: (payload.notes || '').trim(),
     createdAt: now,
     updatedAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_PAYMENT_INSTRUMENTS, instrument);
   const all = await getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS);
@@ -2873,6 +2929,7 @@ export async function localCreateAdjustment(
     notes: (payload.notes || '').trim(),
     adjustmentDate,
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
 
   await putInStore(db, STORE_ADJUSTMENTS, adjustment);
@@ -2936,6 +2993,8 @@ export async function localExportFullBackupZip(options?: {
     products,
     productHistory,
     warehouses,
+    branches,
+    users,
     suppliers,
     customers,
     salesInvoices,
@@ -2954,6 +3013,8 @@ export async function localExportFullBackupZip(options?: {
     getAllFromStore<Product>(db, STORE_PRODUCTS),
     getAllFromStore<ProductHistoryEvent>(db, STORE_HISTORY),
     getAllFromStore<Warehouse>(db, STORE_WAREHOUSES),
+    getAllFromStore<Branch>(db, STORE_BRANCHES),
+    getAllFromStore<AppUserBackupRecord>(db, STORE_USERS),
     getAllFromStore<Supplier>(db, STORE_SUPPLIERS),
     getAllFromStore<Customer>(db, STORE_CUSTOMERS),
     getAllFromStore<PosInvoice>(db, STORE_INVOICES),
@@ -2975,6 +3036,8 @@ export async function localExportFullBackupZip(options?: {
     products: normalizedProducts,
     productHistory,
     warehouses,
+    branches,
+    users,
     suppliers,
     customers,
     salesInvoices,
@@ -3023,6 +3086,8 @@ export async function localRestoreFullBackupZip(
     STORE_PRODUCTS,
     STORE_HISTORY,
     STORE_WAREHOUSES,
+    STORE_BRANCHES,
+    STORE_USERS,
     STORE_SUPPLIERS,
     STORE_CUSTOMERS,
     STORE_INVOICES,
@@ -3057,6 +3122,16 @@ export async function localRestoreFullBackupZip(
     const warehousesStore = tx.objectStore(STORE_WAREHOUSES);
     for (const w of payload.warehouses || []) {
       warehousesStore.put(w);
+    }
+
+    const branchesStore = tx.objectStore(STORE_BRANCHES);
+    for (const b of payload.branches || []) {
+      branchesStore.put(b);
+    }
+
+    const usersStore = tx.objectStore(STORE_USERS);
+    for (const u of payload.users || []) {
+      usersStore.put(u);
     }
 
     const suppliersStore = tx.objectStore(STORE_SUPPLIERS);
@@ -3232,6 +3307,7 @@ export async function localCreatePurchaseOrder(
     notes: (payload.notes || '').trim(),
     createdAt: now,
     updatedAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_PURCHASE_ORDERS, purchaseOrder);
 
@@ -3330,6 +3406,7 @@ export async function localCreateEntrySlip(
     totalCost: Math.round(quantity * unitCost * 100) / 100,
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_ENTRY_SLIPS, entrySlip);
   return { entrySlip };
@@ -3398,6 +3475,7 @@ export async function localCreateExitSlip(
     items: payload.items || [],
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_EXIT_SLIPS, exitSlip);
   const refreshed = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
@@ -3448,6 +3526,7 @@ export async function localCreateCashVoucher(
     totalAmount,
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_CASH_VOUCHERS, cashVoucher);
   return { cashVoucher };
@@ -3535,6 +3614,7 @@ export async function localCreateCreditSlip(
     convertedInvoiceNumber: '',
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_CREDIT_SLIPS, creditSlip);
 
@@ -3648,6 +3728,7 @@ export async function localConvertCreditSlipsToInvoice(payload: {
     notes: payload.notes || `Regroupement crédit: ${eligible.map((s) => s.bcrtNumber).join(', ')}`,
     printCount: 0,
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_INVOICES, invoice);
 
@@ -3737,6 +3818,7 @@ export async function localCreateSalesQuote(
     totalPrice,
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_SALES_QUOTES, salesQuote);
   return { salesQuote };
@@ -3837,6 +3919,7 @@ export async function localCreateReturnSlip(
     totalAmount,
     notes: (payload.notes || '').trim(),
     createdAt: now,
+    ...getLocalAuditStamp(),
   };
   await putInStore(db, STORE_RETURN_SLIPS, returnSlip);
 
@@ -3885,6 +3968,564 @@ export async function localDeleteReturnSlip(id: string): Promise<void> {
   const db = await openDb();
   await deleteFromStore(db, STORE_RETURN_SLIPS, id);
 }
+
+// --- Local Multi-Branch, Multi-User & Admin Protection (Capacitor / Offline fallback) ---
+
+async function hashLocalSecret(
+  plain: string,
+  saltHex?: string
+): Promise<{ hash: string; salt: string }> {
+  const saltBytes = saltHex
+    ? new Uint8Array(saltHex.match(/.{1,2}/g)?.map((b) => parseInt(b, 16)) || [])
+    : crypto.getRandomValues(new Uint8Array(16));
+  const salt = Array.from(saltBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(plain),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const hash = Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return { hash, salt };
+}
+
+async function verifyLocalSecret(
+  plain: string,
+  expectedHash: string,
+  salt: string
+): Promise<boolean> {
+  if (!plain || !expectedHash || !salt) return false;
+  const derived = await hashLocalSecret(plain, salt);
+  if (derived.hash.length !== expectedHash.length) return false;
+  let diff = 0;
+  for (let i = 0; i < derived.hash.length; i += 1) {
+    diff |= derived.hash.charCodeAt(i) ^ expectedHash.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function generateLocalRecoveryKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+  return `GA-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+}
+
+async function ensureDefaultLocalBranch(db: IDBDatabase): Promise<Branch> {
+  const all = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  const def = all.find((b) => b.isDefault && b.isActive) || all.find((b) => b.isActive) || all[0];
+  if (def) return def;
+  const defWh = await ensureDefaultLocalWarehouse(db);
+  const now = new Date().toISOString();
+  const created: Branch = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `suc-${Date.now()}`,
+    code: 'SUC0001',
+    name: 'Succursale Principale',
+    address: '',
+    phone: '',
+    managerName: '',
+    warehouseId: defWh.id,
+    warehouseName: defWh.name,
+    notes: '',
+    isActive: true,
+    isDefault: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await putInStore(db, STORE_BRANCHES, created);
+  return created;
+}
+
+export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
+  const db = await openDb();
+  const defBranch = await ensureDefaultLocalBranch(db);
+  const branches = (await getAllFromStore<Branch>(db, STORE_BRANCHES))
+    .filter((b) => b.isActive)
+    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+  const usersRaw = (await getAllFromStore<AppUserBackupRecord>(db, STORE_USERS)).filter(
+    (u) => u.isActive
+  );
+  const adminHash = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_hash'))?.value || '';
+  const recoveryQuestion = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_question'))?.value || '';
+  const adminConfigured = Boolean(adminHash);
+
+  let activeUser: AppUser | null = null;
+  if (localAuthState.authenticated && localAuthState.userId) {
+    if (localAuthState.userId === 'admin') {
+      activeUser = {
+        id: 'admin',
+        username: 'admin',
+        fullName: localAuthState.userName || 'Administrateur',
+        gender: 'male',
+        isAdmin: true,
+        isActive: true,
+        defaultBranchId: localAuthState.branchId || defBranch.id,
+        permissions: createFullPermissions(),
+        createdAt: '',
+        updatedAt: '',
+      };
+    } else {
+      const matched = usersRaw.find((u) => u.id === localAuthState.userId);
+      if (matched) {
+        activeUser = {
+          id: matched.id,
+          username: matched.username,
+          fullName: matched.fullName,
+          gender: matched.gender,
+          isAdmin: matched.isAdmin,
+          isActive: matched.isActive,
+          defaultBranchId: matched.defaultBranchId,
+          permissions: normalizeUserPermissions(matched.permissions, matched.isAdmin),
+          createdAt: matched.createdAt,
+          updatedAt: matched.updatedAt,
+        };
+      }
+    }
+  }
+
+  return {
+    adminConfigured,
+    adminRecoveryQuestion: recoveryQuestion,
+    multiUserActive: usersRaw.length > 0,
+    authenticated: localAuthState.authenticated,
+    adminUnlocked: localAuthState.adminUnlocked || !adminConfigured,
+    activeUser,
+    activeBranchId: localAuthState.branchId || defBranch.id,
+    activeBranchName: localAuthState.branchName || defBranch.name,
+    branches,
+    usersSummary: usersRaw.map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      gender: u.gender,
+      defaultBranchId: u.defaultBranchId || defBranch.id,
+      isAdmin: u.isAdmin,
+    })),
+  };
+}
+
+export async function localAdminSetup(payload: {
+  password: string;
+  recoveryQuestion: string;
+  recoveryAnswer: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const defBranch = await ensureDefaultLocalBranch(db);
+  const pwd = await hashLocalSecret(payload.password);
+  const ans = await hashLocalSecret(payload.recoveryAnswer.trim().toLowerCase());
+  const recoveryKey = generateLocalRecoveryKey();
+  const rKeyHash = await hashLocalSecret(recoveryKey.toUpperCase());
+
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_hash', value: pwd.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_salt', value: pwd.salt });
+  await putInStore(db, STORE_SETTINGS, {
+    key: 'admin_recovery_question',
+    value: payload.recoveryQuestion.trim(),
+  });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_answer_hash', value: ans.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_answer_salt', value: ans.salt });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_hash', value: rKeyHash.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_salt', value: rKeyHash.salt });
+
+  localAuthState = {
+    authenticated: true,
+    userId: localAuthState.userId || 'admin',
+    userName: localAuthState.userName || 'Administrateur',
+    isAdmin: localAuthState.userId ? localAuthState.isAdmin : true,
+    adminUnlocked: true,
+    branchId: localAuthState.branchId || defBranch.id,
+    branchName: localAuthState.branchName || defBranch.name,
+  };
+  return {
+    ok: true,
+    token: 'local-session',
+    recoveryKey,
+    auth: await localGetAuthStatus(),
+  };
+}
+
+export async function localAdminUnlock(
+  password: string
+): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const hash = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_hash'))?.value || '';
+  const salt = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_salt'))?.value || '';
+  if (!(await verifyLocalSecret(password, hash, salt))) {
+    throw new Error('INVALID_ADMIN_PASSWORD');
+  }
+  const defBranch = await ensureDefaultLocalBranch(db);
+  localAuthState = {
+    authenticated: true,
+    userId: localAuthState.userId || 'admin',
+    userName: localAuthState.userName || 'Administrateur',
+    isAdmin: localAuthState.userId ? localAuthState.isAdmin : true,
+    adminUnlocked: true,
+    branchId: localAuthState.branchId || defBranch.id,
+    branchName: localAuthState.branchName || defBranch.name,
+  };
+  return { ok: true, token: 'local-session', auth: await localGetAuthStatus() };
+}
+
+export async function localAdminLogin(
+  password: string,
+  branchId?: string
+): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const hash = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_hash'))?.value || '';
+  const salt = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_salt'))?.value || '';
+  if (!(await verifyLocalSecret(password, hash, salt))) {
+    throw new Error('INVALID_ADMIN_PASSWORD');
+  }
+  const defBranch = await ensureDefaultLocalBranch(db);
+  const branches = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  const target = (branchId && branches.find((b) => b.id === branchId && b.isActive)) || defBranch;
+  localAuthState = {
+    authenticated: true,
+    userId: 'admin',
+    userName: 'Administrateur',
+    isAdmin: true,
+    adminUnlocked: true,
+    branchId: target.id,
+    branchName: target.name,
+  };
+  return { ok: true, token: 'local-session', auth: await localGetAuthStatus() };
+}
+
+export async function localAdminLock(): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  localAuthState = { ...localAuthState, adminUnlocked: false };
+  return { ok: true, token: 'local-session', auth: await localGetAuthStatus() };
+}
+
+export async function localAdminRecover(payload: {
+  method: 'security_question' | 'recovery_key';
+  answer?: string;
+  recoveryKey?: string;
+  newPassword: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const ok =
+    payload.method === 'recovery_key'
+      ? await verifyLocalSecret(
+          (payload.recoveryKey || '').trim().toUpperCase(),
+          (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_key_hash'))?.value || '',
+          (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_key_salt'))?.value || ''
+        )
+      : await verifyLocalSecret(
+          (payload.answer || '').trim().toLowerCase(),
+          (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_answer_hash'))?.value || '',
+          (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_answer_salt'))?.value || ''
+        );
+  if (!ok) throw new Error('INVALID_RECOVERY_PROOF');
+
+  const pwd = await hashLocalSecret(payload.newPassword);
+  const newRecoveryKey = generateLocalRecoveryKey();
+  const keyHash = await hashLocalSecret(newRecoveryKey.toUpperCase());
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_hash', value: pwd.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_salt', value: pwd.salt });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_hash', value: keyHash.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_salt', value: keyHash.salt });
+
+  const defBranch = await ensureDefaultLocalBranch(db);
+  localAuthState = {
+    authenticated: true,
+    userId: localAuthState.userId || 'admin',
+    userName: localAuthState.userName || 'Administrateur',
+    isAdmin: localAuthState.userId ? localAuthState.isAdmin : true,
+    adminUnlocked: true,
+    branchId: localAuthState.branchId || defBranch.id,
+    branchName: localAuthState.branchName || defBranch.name,
+  };
+  return { ok: true, token: 'local-session', recoveryKey: newRecoveryKey, auth: await localGetAuthStatus() };
+}
+
+export async function localAdminUpdate(payload: {
+  currentPassword?: string;
+  newPassword?: string;
+  recoveryQuestion?: string;
+  recoveryAnswer?: string;
+  regenerateRecoveryKey?: boolean;
+}): Promise<{ ok: true; recoveryKey?: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  if (payload.currentPassword) {
+    const hash = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_hash'))?.value || '';
+    const salt = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_salt'))?.value || '';
+    if (hash && !(await verifyLocalSecret(payload.currentPassword, hash, salt))) {
+      throw new Error('INVALID_ADMIN_PASSWORD');
+    }
+  }
+  if (payload.newPassword && payload.newPassword.length >= 4) {
+    const pwd = await hashLocalSecret(payload.newPassword);
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_password_hash', value: pwd.hash });
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_password_salt', value: pwd.salt });
+  }
+  if (payload.recoveryQuestion?.trim()) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'admin_recovery_question',
+      value: payload.recoveryQuestion.trim(),
+    });
+  }
+  if (payload.recoveryAnswer?.trim()) {
+    const ans = await hashLocalSecret(payload.recoveryAnswer.trim().toLowerCase());
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_answer_hash', value: ans.hash });
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_answer_salt', value: ans.salt });
+  }
+  let recoveryKey: string | undefined;
+  if (payload.regenerateRecoveryKey) {
+    recoveryKey = generateLocalRecoveryKey();
+    const keyHash = await hashLocalSecret(recoveryKey.toUpperCase());
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_hash', value: keyHash.hash });
+    await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_salt', value: keyHash.salt });
+  }
+  return { ok: true, recoveryKey, auth: await localGetAuthStatus() };
+}
+
+export async function localLoginUser(payload: {
+  userId?: string;
+  username?: string;
+  password: string;
+  branchId?: string;
+}): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const users = await getAllFromStore<AppUserBackupRecord>(db, STORE_USERS);
+  const needle = (payload.username || '').trim().toLowerCase();
+  const matched = payload.userId
+    ? users.find((u) => u.id === payload.userId && u.isActive)
+    : users.find(
+        (u) =>
+          u.isActive &&
+          (u.username.toLowerCase() === needle || u.fullName.toLowerCase() === needle)
+      );
+  if (
+    !matched ||
+    !(await verifyLocalSecret(payload.password, matched.passwordHash || '', matched.passwordSalt || ''))
+  ) {
+    throw new Error('INVALID_CREDENTIALS');
+  }
+  const defBranch = await ensureDefaultLocalBranch(db);
+  const branches = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  const targetBranch =
+    branches.find((b) => b.id === (payload.branchId || matched.defaultBranchId) && b.isActive) ||
+    defBranch;
+  localAuthState = {
+    authenticated: true,
+    userId: matched.id,
+    userName: matched.fullName,
+    isAdmin: matched.isAdmin,
+    adminUnlocked: false,
+    branchId: targetBranch.id,
+    branchName: targetBranch.name,
+  };
+  return { ok: true, token: 'local-session', auth: await localGetAuthStatus() };
+}
+
+export async function localLogoutUser(): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const defBranch = await ensureDefaultLocalBranch(db);
+  localAuthState = {
+    authenticated: false,
+    userId: '',
+    userName: '',
+    isAdmin: false,
+    adminUnlocked: false,
+    branchId: defBranch.id,
+    branchName: defBranch.name,
+  };
+  return { ok: true, auth: await localGetAuthStatus() };
+}
+
+export async function localSwitchBranch(
+  branchId: string
+): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const branch = await getFromStore<Branch>(db, STORE_BRANCHES, branchId);
+  if (!branch || !branch.isActive) throw new Error('Branch not found');
+  localAuthState = {
+    ...localAuthState,
+    branchId: branch.id,
+    branchName: branch.name,
+  };
+  return { ok: true, auth: await localGetAuthStatus() };
+}
+
+export async function localListBranches(): Promise<{ branches: Branch[] }> {
+  const db = await openDb();
+  await ensureDefaultLocalBranch(db);
+  const rows = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  rows.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.createdAt.localeCompare(b.createdAt));
+  return { branches: rows };
+}
+
+export async function localCreateBranch(payload: BranchPayload): Promise<Branch> {
+  const db = await openDb();
+  const existing = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
+  const wh = payload.warehouseId ? warehouses.find((w) => w.id === payload.warehouseId) : undefined;
+  const now = new Date().toISOString();
+  if (payload.isDefault) {
+    for (const b of existing) {
+      if (b.isDefault) await putInStore(db, STORE_BRANCHES, { ...b, isDefault: false });
+    }
+  }
+  const branch: Branch = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `suc-${Date.now()}`,
+    code:
+      payload.code?.trim().toUpperCase() ||
+      `SUC${String(existing.length + 1).padStart(4, '0')}`,
+    name: payload.name.trim(),
+    address: (payload.address || '').trim(),
+    phone: (payload.phone || '').trim(),
+    managerName: (payload.managerName || '').trim(),
+    warehouseId: wh?.id || '',
+    warehouseName: wh?.name || '',
+    notes: (payload.notes || '').trim(),
+    isActive: payload.isActive !== false,
+    isDefault: Boolean(payload.isDefault),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await putInStore(db, STORE_BRANCHES, branch);
+  return branch;
+}
+
+export async function localUpdateBranch(id: string, payload: BranchPayload): Promise<Branch> {
+  const db = await openDb();
+  const existing = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  const target = existing.find((b) => b.id === id);
+  if (!target) throw new Error('Branch not found');
+  const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
+  const wh = payload.warehouseId ? warehouses.find((w) => w.id === payload.warehouseId) : undefined;
+  if (payload.isDefault) {
+    for (const b of existing) {
+      if (b.id !== id && b.isDefault) {
+        await putInStore(db, STORE_BRANCHES, { ...b, isDefault: false });
+      }
+    }
+  }
+  const updated: Branch = {
+    ...target,
+    name: payload.name.trim(),
+    address: payload.address.trim(),
+    phone: payload.phone.trim(),
+    managerName: payload.managerName.trim(),
+    warehouseId: wh?.id || '',
+    warehouseName: wh?.name || '',
+    notes: payload.notes.trim(),
+    isDefault: payload.isDefault !== undefined ? payload.isDefault : target.isDefault,
+    isActive:
+      payload.isDefault || target.isDefault
+        ? true
+        : payload.isActive !== undefined
+          ? payload.isActive
+          : target.isActive,
+    updatedAt: new Date().toISOString(),
+  };
+  await putInStore(db, STORE_BRANCHES, updated);
+  return updated;
+}
+
+export async function localDeleteBranch(id: string): Promise<void> {
+  const db = await openDb();
+  const all = await getAllFromStore<Branch>(db, STORE_BRANCHES);
+  if (all.length <= 1) throw new Error('CANNOT_DELETE_LAST_BRANCH');
+  await deleteFromStore(db, STORE_BRANCHES, id);
+  await ensureDefaultLocalBranch(db);
+}
+
+export async function localListUsers(): Promise<{ users: AppUser[] }> {
+  const db = await openDb();
+  const rows = await getAllFromStore<AppUserBackupRecord>(db, STORE_USERS);
+  rows.sort((a, b) => Number(b.isAdmin) - Number(a.isAdmin) || a.createdAt.localeCompare(b.createdAt));
+  return {
+    users: rows.map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      gender: (u.gender === 'female' ? 'female' : 'male') as UserGender,
+      isAdmin: u.isAdmin,
+      isActive: u.isActive,
+      defaultBranchId: u.defaultBranchId || '',
+      permissions: normalizeUserPermissions(u.permissions, u.isAdmin),
+      createdAt: u.createdAt,
+      updatedAt: u.updatedAt,
+    })),
+  };
+}
+
+export async function localCreateUser(payload: AppUserPayload): Promise<AppUser> {
+  const db = await openDb();
+  const defBranch = await ensureDefaultLocalBranch(db);
+  const pwd = await hashLocalSecret(payload.password || '1234');
+  const now = new Date().toISOString();
+  const isAdmin = Boolean(payload.isAdmin);
+  const record: AppUserBackupRecord = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `usr-${Date.now()}`,
+    username:
+      payload.username?.trim() ||
+      payload.fullName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '.') ||
+      `user${Date.now()}`,
+    fullName: payload.fullName.trim(),
+    gender: payload.gender === 'female' ? 'female' : 'male',
+    isAdmin,
+    isActive: payload.isActive !== false,
+    defaultBranchId: payload.defaultBranchId || defBranch.id,
+    permissions: normalizeUserPermissions(payload.permissions, isAdmin),
+    passwordHash: pwd.hash,
+    passwordSalt: pwd.salt,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await putInStore(db, STORE_USERS, record);
+  const { passwordHash: _ph, passwordSalt: _ps, ...clean } = record;
+  return clean;
+}
+
+export async function localUpdateUser(id: string, payload: AppUserPayload): Promise<AppUser> {
+  const db = await openDb();
+  const existing = await getFromStore<AppUserBackupRecord>(db, STORE_USERS, id);
+  if (!existing) throw new Error('User not found');
+  const isAdmin = payload.isAdmin !== undefined ? Boolean(payload.isAdmin) : existing.isAdmin;
+  let passwordHash = existing.passwordHash;
+  let passwordSalt = existing.passwordSalt;
+  if (payload.password && payload.password.length >= 4) {
+    const pwd = await hashLocalSecret(payload.password);
+    passwordHash = pwd.hash;
+    passwordSalt = pwd.salt;
+  }
+  const updated: AppUserBackupRecord = {
+    ...existing,
+    username: payload.username?.trim() || existing.username,
+    fullName: payload.fullName.trim() || existing.fullName,
+    gender: payload.gender === 'female' ? 'female' : 'male',
+    isAdmin,
+    isActive: payload.isActive !== undefined ? payload.isActive : existing.isActive,
+    defaultBranchId: payload.defaultBranchId ?? existing.defaultBranchId,
+    permissions: normalizeUserPermissions(payload.permissions, isAdmin),
+    passwordHash,
+    passwordSalt,
+    updatedAt: new Date().toISOString(),
+  };
+  await putInStore(db, STORE_USERS, updated);
+  const { passwordHash: _ph, passwordSalt: _ps, ...clean } = updated;
+  return clean;
+}
+
+export async function localDeleteUser(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_USERS, id);
+}
+
 
 
 

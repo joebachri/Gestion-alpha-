@@ -1,6 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import type {
   AppFullBackupManifest,
+  AppUser,
+  AppUserPayload,
+  AuthSessionInfo,
+  Branch,
+  BranchPayload,
   CashVoucher,
   CashVoucherPayload,
   CreditSlip,
@@ -55,15 +60,21 @@ import {
   localAddPurchase,
   localAddSupplierGalleryImages,
   localAddSupplierPurchase,
+  localAdminLock,
+  localAdminLogin,
+  localAdminRecover,
+  localAdminSetup,
+  localAdminUnlock,
+  localAdminUpdate,
   localConvertBlToInvoice,
   localConvertCreditSlipsToInvoice,
   localCreateAdjustment,
+  localCreateBranch,
   localCreateCashVoucher,
   localCreateCreditSlip,
   localCreateCustomer,
   localCreateEntrySlip,
   localCreateExitSlip,
-  localDeleteCustomerCreditTransaction,
   localCreatePaymentInstrument,
   localCreatePosSale,
   localCreateProduct,
@@ -71,11 +82,14 @@ import {
   localCreateReturnSlip,
   localCreateSalesQuote,
   localCreateSupplier,
+  localCreateUser,
   localCreateWarehouse,
   localDeleteAdjustment,
+  localDeleteBranch,
   localDeleteCashVoucher,
   localDeleteCreditSlip,
   localDeleteCustomer,
+  localDeleteCustomerCreditTransaction,
   localDeleteCustomerGalleryImage,
   localDeleteEntrySlip,
   localDeleteExitSlip,
@@ -89,14 +103,16 @@ import {
   localDeleteSupplier,
   localDeleteSupplierGalleryImage,
   localDeleteSupplierPurchase,
+  localDeleteUser,
   localDeleteWarehouse,
   localExportFullBackupZip,
+  localGetAuthStatus,
   localGetProductDigitalFile,
   localGetProductDigitalFileByQr,
   localGetSettings,
-  localRestoreFullBackupZip,
   localImportProducts,
   localListAdjustments,
+  localListBranches,
   localListCashVouchers,
   localListCreditSlips,
   localListCustomers,
@@ -109,23 +125,337 @@ import {
   localListReturnSlips,
   localListSalesQuotes,
   localListSuppliers,
+  localListUsers,
   localListWarehouses,
+  localLoginUser,
+  localLogoutUser,
   localMarkInvoicePrinted,
   localNextCode,
+  localRestoreFullBackupZip,
   localSaveSettings,
   localSetNextBlSequence,
+  localSwitchBranch,
+  localUpdateBranch,
   localUpdateCustomer,
   localUpdatePaymentInstrument,
   localUpdateProduct,
   localUpdatePurchase,
   localUpdateSupplier,
   localUpdateSupplierPurchase,
+  localUpdateUser,
   localUpdateWarehouse,
 } from './storage';
 import { getExchangeRates, setExchangeRates } from './currency';
 import { buildDigitalFileFromQrSnapshot } from './qr';
 
 const isNative = () => Capacitor.isNativePlatform();
+
+// Session token held strictly in JS memory (never in localStorage or sessionStorage)
+let inMemoryAuthToken = '';
+let authUnauthorizedListener: (() => void) | null = null;
+
+export function setAuthToken(token: string): void {
+  inMemoryAuthToken = (token || '').trim();
+}
+
+export function getAuthToken(): string {
+  return inMemoryAuthToken;
+}
+
+export function setUnauthorizedListener(listener: (() => void) | null): void {
+  authUnauthorizedListener = listener;
+}
+
+export async function apiFetch(input: string, init?: RequestInit): Promise<globalThis.Response> {
+  const headers = new Headers(init?.headers || undefined);
+  if (inMemoryAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
+  const res = await fetch(input, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+  if (
+    res.status === 401 &&
+    !input.startsWith('/api/auth/login') &&
+    !input.startsWith('/api/auth/admin/unlock') &&
+    !input.startsWith('/api/auth/admin/login') &&
+    !input.startsWith('/api/auth/admin/recover')
+  ) {
+    authUnauthorizedListener?.();
+  }
+  return res;
+}
+
+async function throwIfHttpError(res: globalThis.Response, defaultCode: string): Promise<void> {
+  if (res.ok) return;
+  let errCode = defaultCode;
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body?.error) errCode = body.error;
+  } catch {
+    // ignore non-json
+  }
+  throw new Error(errCode);
+}
+
+function isAuthStatusError(res: globalThis.Response): boolean {
+  return res.status === 401 || res.status === 403;
+}
+
+// --- Auth, Admin Protection, Branches & Users API ---
+
+export async function fetchAuthStatusApi(): Promise<AuthSessionInfo> {
+  if (isNative()) {
+    return localGetAuthStatus();
+  }
+  try {
+    const res = await apiFetch('/api/auth/status', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as AuthSessionInfo;
+  } catch {
+    return localGetAuthStatus();
+  }
+}
+
+export async function setupAdminPasswordApi(payload: {
+  password: string;
+  recoveryQuestion: string;
+  recoveryAnswer: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminSetup(payload);
+  }
+  const res = await apiFetch('/api/auth/admin/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'ADMIN_SETUP_FAILED');
+  const data = (await res.json()) as {
+    ok: true;
+    token: string;
+    recoveryKey: string;
+    auth: AuthSessionInfo;
+  };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function unlockAdminApi(
+  password: string
+): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminUnlock(password);
+  }
+  const res = await apiFetch('/api/auth/admin/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  await throwIfHttpError(res, 'INVALID_ADMIN_PASSWORD');
+  const data = (await res.json()) as { ok: true; token: string; auth: AuthSessionInfo };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function loginAdminApi(
+  password: string,
+  branchId?: string
+): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminLogin(password, branchId);
+  }
+  const res = await apiFetch('/api/auth/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, branchId }),
+  });
+  await throwIfHttpError(res, 'INVALID_ADMIN_PASSWORD');
+  const data = (await res.json()) as { ok: true; token: string; auth: AuthSessionInfo };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function lockAdminApi(): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminLock();
+  }
+  const res = await apiFetch('/api/auth/admin/lock', { method: 'POST' });
+  await throwIfHttpError(res, 'ADMIN_LOCK_FAILED');
+  const data = (await res.json()) as { ok: true; token: string; auth: AuthSessionInfo };
+  setAuthToken(data.token || '');
+  return data;
+}
+
+export async function recoverAdminPasswordApi(payload: {
+  method: 'security_question' | 'recovery_key';
+  answer?: string;
+  recoveryKey?: string;
+  newPassword: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminRecover(payload);
+  }
+  const res = await apiFetch('/api/auth/admin/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'INVALID_RECOVERY_PROOF');
+  const data = (await res.json()) as {
+    ok: true;
+    token: string;
+    recoveryKey: string;
+    auth: AuthSessionInfo;
+  };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function updateAdminSecurityApi(payload: {
+  currentPassword?: string;
+  newPassword?: string;
+  recoveryQuestion?: string;
+  recoveryAnswer?: string;
+  regenerateRecoveryKey?: boolean;
+}): Promise<{ ok: true; recoveryKey?: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localAdminUpdate(payload);
+  }
+  const res = await apiFetch('/api/auth/admin/update', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'ADMIN_UPDATE_FAILED');
+  return (await res.json()) as { ok: true; recoveryKey?: string; auth: AuthSessionInfo };
+}
+
+export async function loginUserApi(payload: {
+  userId?: string;
+  username?: string;
+  password: string;
+  branchId?: string;
+}): Promise<{ ok: true; token: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localLoginUser(payload);
+  }
+  const res = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'INVALID_CREDENTIALS');
+  const data = (await res.json()) as { ok: true; token: string; auth: AuthSessionInfo };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function logoutUserApi(): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localLogoutUser();
+  }
+  const res = await apiFetch('/api/auth/logout', { method: 'POST' });
+  setAuthToken('');
+  await throwIfHttpError(res, 'LOGOUT_FAILED');
+  return (await res.json()) as { ok: true; auth: AuthSessionInfo };
+}
+
+export async function switchBranchApi(
+  branchId: string
+): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localSwitchBranch(branchId);
+  }
+  const res = await apiFetch('/api/auth/switch-branch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ branchId }),
+  });
+  await throwIfHttpError(res, 'SWITCH_BRANCH_FAILED');
+  return (await res.json()) as { ok: true; auth: AuthSessionInfo };
+}
+
+export async function fetchBranchesApi(): Promise<{ branches: Branch[] }> {
+  if (isNative()) {
+    return localListBranches();
+  }
+  const res = await apiFetch('/api/branches');
+  if (isAuthStatusError(res)) {
+    throw new Error('AUTH_REQUIRED');
+  }
+  if (!res.ok) throw new Error('HTTP error');
+  return (await res.json()) as { branches: Branch[] };
+}
+
+export async function saveBranchApi(
+  payload: BranchPayload,
+  editingId?: string
+): Promise<Branch> {
+  if (isNative()) {
+    return editingId ? localUpdateBranch(editingId, payload) : localCreateBranch(payload);
+  }
+  const url = editingId ? `/api/branches/${editingId}` : '/api/branches';
+  const method = editingId ? 'PUT' : 'POST';
+  const res = await apiFetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'BRANCH_SAVE_FAILED');
+  const data = (await res.json()) as { branch: Branch };
+  return data.branch;
+}
+
+export async function deleteBranchApi(branchId: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteBranch(branchId);
+    return;
+  }
+  const res = await apiFetch(`/api/branches/${branchId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'BRANCH_DELETE_FAILED');
+}
+
+export async function fetchUsersApi(): Promise<{ users: AppUser[] }> {
+  if (isNative()) {
+    return localListUsers();
+  }
+  const res = await apiFetch('/api/users');
+  await throwIfHttpError(res, 'USERS_FETCH_FAILED');
+  return (await res.json()) as { users: AppUser[] };
+}
+
+export async function saveUserApi(
+  payload: AppUserPayload,
+  editingId?: string
+): Promise<AppUser> {
+  if (isNative()) {
+    return editingId ? localUpdateUser(editingId, payload) : localCreateUser(payload);
+  }
+  const url = editingId ? `/api/users/${editingId}` : '/api/users';
+  const method = editingId ? 'PUT' : 'POST';
+  const res = await apiFetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'USER_SAVE_FAILED');
+  const data = (await res.json()) as { user: AppUser };
+  return data.user;
+}
+
+export async function deleteUserApi(userId: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteUser(userId);
+    return;
+  }
+  const res = await apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'USER_DELETE_FAILED');
+}
+
+// --- Products API ---
 
 export async function fetchProductsApi(
   query: string
@@ -136,10 +466,12 @@ export async function fetchProductsApi(
   try {
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
-    const res = await fetch(`/api/products?${params.toString()}`);
+    const res = await apiFetch(`/api/products?${params.toString()}`);
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { products: Product[]; summary: InventorySummary };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListProducts(query);
   }
 }
@@ -151,7 +483,7 @@ export async function fetchNextCodeApi(name: string, excludeId?: string): Promis
   try {
     const params = new URLSearchParams({ name: name || 'A' });
     if (excludeId) params.set('excludeId', excludeId);
-    const res = await fetch(`/api/next-code?${params.toString()}`);
+    const res = await apiFetch(`/api/next-code?${params.toString()}`);
     if (!res.ok) throw new Error('HTTP error');
     const data = (await res.json()) as { code: string };
     return data.code;
@@ -177,14 +509,12 @@ export async function saveProductWithEntryApi(
   }
   const url = editingId ? `/api/products/${editingId}` : '/api/products';
   const method = editingId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    throw new Error('Save failed');
-  }
+  await throwIfHttpError(res, 'Save failed');
   return (await res.json()) as { product: Product; entrySlip?: EntrySlip | null };
 }
 
@@ -198,8 +528,8 @@ export async function deleteProductApi(productId: string): Promise<void> {
     await localDeleteProduct(productId);
     return;
   }
-  const res = await fetch(`/api/products/${productId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Delete failed');
+  const res = await apiFetch(`/api/products/${productId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Delete failed');
 }
 
 export async function importProductsExcelApi(
@@ -209,14 +539,12 @@ export async function importProductsExcelApi(
   if (isNative()) {
     return localImportProducts(items, mode);
   }
-  const res = await fetch('/api/products/import', {
+  const res = await apiFetch('/api/products/import', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items, mode }),
   });
-  if (!res.ok) {
-    throw new Error('Import failed');
-  }
+  await throwIfHttpError(res, 'Import failed');
   return (await res.json()) as ExcelImportResult;
 }
 
@@ -225,7 +553,7 @@ export async function fetchSettingsApi(): Promise<ShopSettings> {
     return localGetSettings();
   }
   try {
-    const res = await fetch('/api/settings');
+    const res = await apiFetch('/api/settings');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as ShopSettings;
   } catch {
@@ -237,12 +565,12 @@ export async function saveSettingsApi(settings: ShopSettings): Promise<ShopSetti
   if (isNative()) {
     return localSaveSettings(settings);
   }
-  const res = await fetch('/api/settings', {
+  const res = await apiFetch('/api/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settings),
   });
-  if (!res.ok) throw new Error('Settings save failed');
+  await throwIfHttpError(res, 'Settings save failed');
   return (await res.json()) as ShopSettings;
 }
 
@@ -255,7 +583,7 @@ export async function fetchMetaAuthStatusApi(): Promise<MetaAuthStatus> {
   };
   if (isNative()) return fallback;
   try {
-    const res = await fetch('/api/auth/meta/status', { credentials: 'same-origin' });
+    const res = await apiFetch('/api/auth/meta/status');
     if (!res.ok) return fallback;
     return (await res.json()) as MetaAuthStatus;
   } catch {
@@ -264,7 +592,7 @@ export async function fetchMetaAuthStatusApi(): Promise<MetaAuthStatus> {
 }
 
 export async function startMetaOAuthPopup(): Promise<{ ok: boolean; error?: string }> {
-  const res = await fetch('/api/auth/meta/url', { credentials: 'same-origin' });
+  const res = await apiFetch('/api/auth/meta/url');
   const data = (await res.json()) as { url?: string; error?: string; callbackUrl?: string };
   if (!res.ok || !data.url) {
     return { ok: false, error: data.error || 'META_OAUTH_NOT_CONFIGURED' };
@@ -326,29 +654,26 @@ export async function selectMetaTargetsApi(
   selectedIgId?: string
 ): Promise<void> {
   if (isNative()) return;
-  await fetch('/api/auth/meta/select', {
+  await apiFetch('/api/auth/meta/select', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
     body: JSON.stringify({ selectedPageId, selectedIgId }),
   });
 }
 
 export async function disconnectMetaAuthApi(): Promise<void> {
   if (isNative()) return;
-  await fetch('/api/auth/meta/disconnect', {
+  await apiFetch('/api/auth/meta/disconnect', {
     method: 'POST',
-    credentials: 'same-origin',
   });
 }
 
 export async function publishFacebookApi(
   payload: FacebookPublishPayload
 ): Promise<{ ok: boolean; postId?: string; postUrl?: string; error?: string }> {
-  const res = await fetch('/api/social/publish/facebook', {
+  const res = await apiFetch('/api/social/publish/facebook', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
     body: JSON.stringify(payload),
   });
   const data = (await res.json()) as {
@@ -366,10 +691,9 @@ export async function publishFacebookApi(
 export async function publishInstagramApi(
   payload: InstagramPublishPayload
 ): Promise<{ ok: boolean; mediaId?: string; permalink?: string; error?: string }> {
-  const res = await fetch('/api/social/publish/instagram', {
+  const res = await apiFetch('/api/social/publish/instagram', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
     body: JSON.stringify(payload),
   });
   const data = (await res.json()) as {
@@ -389,7 +713,7 @@ export async function fetchExchangeRatesApi(): Promise<Record<string, number>> {
     return getExchangeRates();
   }
   try {
-    const res = await fetch('/api/exchange-rates');
+    const res = await apiFetch('/api/exchange-rates');
     if (!res.ok) return getExchangeRates();
     const data = (await res.json()) as { rates?: Record<string, number> };
     if (data.rates) {
@@ -412,10 +736,12 @@ export async function fetchCustomersApi(
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (category && category !== 'all') params.set('category', category);
-    const res = await fetch(`/api/customers?${params.toString()}`);
+    const res = await apiFetch(`/api/customers?${params.toString()}`);
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { customers: Customer[]; summary: CustomerSummary };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListCustomers(query, category);
   }
 }
@@ -429,12 +755,12 @@ export async function saveCustomerApi(
   }
   const url = editingId ? `/api/customers/${editingId}` : '/api/customers';
   const method = editingId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Customer save failed');
+  await throwIfHttpError(res, 'Customer save failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -444,8 +770,8 @@ export async function deleteCustomerApi(customerId: string): Promise<void> {
     await localDeleteCustomer(customerId);
     return;
   }
-  const res = await fetch(`/api/customers/${customerId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Customer delete failed');
+  const res = await apiFetch(`/api/customers/${customerId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Customer delete failed');
 }
 
 export async function saveCustomerPurchaseApi(
@@ -462,12 +788,12 @@ export async function saveCustomerPurchaseApi(
     ? `/api/customers/${customerId}/purchases/${editingPurchaseId}`
     : `/api/customers/${customerId}/purchases`;
   const method = editingPurchaseId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Purchase save failed');
+  await throwIfHttpError(res, 'Purchase save failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -479,10 +805,10 @@ export async function deleteCustomerPurchaseApi(
   if (isNative()) {
     return localDeletePurchase(customerId, purchaseId);
   }
-  const res = await fetch(`/api/customers/${customerId}/purchases/${purchaseId}`, {
+  const res = await apiFetch(`/api/customers/${customerId}/purchases/${purchaseId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Purchase delete failed');
+  await throwIfHttpError(res, 'Purchase delete failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -494,12 +820,12 @@ export async function saveCustomerCreditTransactionApi(
   if (isNative()) {
     return localAddCustomerCreditTransaction(customerId, payload);
   }
-  const res = await fetch(`/api/customers/${customerId}/credit-transactions`, {
+  const res = await apiFetch(`/api/customers/${customerId}/credit-transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Credit transaction save failed');
+  await throwIfHttpError(res, 'Credit transaction save failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -511,10 +837,10 @@ export async function deleteCustomerCreditTransactionApi(
   if (isNative()) {
     return localDeleteCustomerCreditTransaction(customerId, txId);
   }
-  const res = await fetch(`/api/customers/${customerId}/credit-transactions/${txId}`, {
+  const res = await apiFetch(`/api/customers/${customerId}/credit-transactions/${txId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Credit transaction delete failed');
+  await throwIfHttpError(res, 'Credit transaction delete failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -528,14 +854,13 @@ export async function saveCustomerGalleryImagesApi(
     const customer = await localAddCustomerGalleryImages(customerId, items);
     return { customer, addedCount: items.length };
   }
-  const res = await fetch(`/api/customers/${customerId}/gallery`, {
+  const res = await apiFetch(`/api/customers/${customerId}/gallery`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items, customerSnapshot }),
   });
-  if (!res.ok) throw new Error('Gallery save failed');
-  const data = (await res.json()) as { customer: Customer; addedCount: number };
-  return data;
+  await throwIfHttpError(res, 'Gallery save failed');
+  return (await res.json()) as { customer: Customer; addedCount: number };
 }
 
 export async function deleteCustomerGalleryImageApi(
@@ -545,10 +870,10 @@ export async function deleteCustomerGalleryImageApi(
   if (isNative()) {
     return localDeleteCustomerGalleryImage(customerId, imageId);
   }
-  const res = await fetch(`/api/customers/${customerId}/gallery/${imageId}`, {
+  const res = await apiFetch(`/api/customers/${customerId}/gallery/${imageId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Gallery delete failed');
+  await throwIfHttpError(res, 'Gallery delete failed');
   const data = (await res.json()) as { customer: Customer };
   return data.customer;
 }
@@ -569,7 +894,7 @@ export async function lookupProductByQrApi(
   try {
     const params = new URLSearchParams({ code: codeOrUrl });
     if (logScan) params.set('logScan', '1');
-    const res = await fetch(`/api/products/by-qr?${params.toString()}`);
+    const res = await apiFetch(`/api/products/by-qr?${params.toString()}`);
     if (res.ok) {
       return (await res.json()) as ProductDigitalFile;
     }
@@ -594,7 +919,7 @@ export async function fetchProductDigitalFileApi(
   }
   const params = new URLSearchParams();
   if (logScan) params.set('logScan', '1');
-  const res = await fetch(`/api/products/${productId}/digital-file?${params.toString()}`);
+  const res = await apiFetch(`/api/products/${productId}/digital-file?${params.toString()}`);
   if (!res.ok) {
     throw new Error('NOT_FOUND');
   }
@@ -609,13 +934,15 @@ export async function fetchPosSalesApi(): Promise<{
     return localListPosSales();
   }
   try {
-    const res = await fetch('/api/pos/sales');
+    const res = await apiFetch('/api/pos/sales');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as {
       invoices: PosInvoice[];
       summary: PosSummary;
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListPosSales();
   }
 }
@@ -629,7 +956,7 @@ export async function createPosSaleApi(payload: PosSalePayload): Promise<{
   if (isNative()) {
     return localCreatePosSale(payload);
   }
-  const res = await fetch('/api/pos/sales', {
+  const res = await apiFetch('/api/pos/sales', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -637,9 +964,7 @@ export async function createPosSaleApi(payload: PosSalePayload): Promise<{
   if (res.status === 409) {
     throw new Error('OUT_OF_STOCK');
   }
-  if (!res.ok) {
-    throw new Error('POS_SALE_FAILED');
-  }
+  await throwIfHttpError(res, 'POS_SALE_FAILED');
   return (await res.json()) as {
     invoice: PosInvoice;
     digitalFile: ProductDigitalFile;
@@ -654,29 +979,25 @@ export async function setNextBlSequenceApi(
   if (isNative()) {
     return localSetNextBlSequence(nextSeqOrLabel);
   }
-  try {
-    const res = await fetch('/api/pos/bl-sequence', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        typeof nextSeqOrLabel === 'number'
-          ? { nextSeq: nextSeqOrLabel }
-          : { blNumber: nextSeqOrLabel }
-      ),
-    });
-    if (!res.ok) throw new Error('HTTP error');
-    return (await res.json()) as { nextBlSeq: number; blNumber: string };
-  } catch {
-    return localSetNextBlSequence(nextSeqOrLabel);
-  }
+  const res = await apiFetch('/api/pos/bl-sequence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(
+      typeof nextSeqOrLabel === 'number'
+        ? { nextSeq: nextSeqOrLabel }
+        : { blNumber: nextSeqOrLabel }
+    ),
+  });
+  await throwIfHttpError(res, 'BL_SEQUENCE_FAILED');
+  return (await res.json()) as { nextBlSeq: number; blNumber: string };
 }
 
 export async function convertBlToInvoiceApi(invoiceId: string): Promise<PosInvoice> {
   if (isNative()) {
     return localConvertBlToInvoice(invoiceId);
   }
-  const res = await fetch(`/api/pos/sales/${invoiceId}/convert`, { method: 'POST' });
-  if (!res.ok) throw new Error('Convert BL failed');
+  const res = await apiFetch(`/api/pos/sales/${invoiceId}/convert`, { method: 'POST' });
+  await throwIfHttpError(res, 'Convert BL failed');
   const data = (await res.json()) as { invoice: PosInvoice };
   return data.invoice;
 }
@@ -686,8 +1007,8 @@ export async function deletePosSaleApi(invoiceId: string): Promise<void> {
     await localDeletePosSale(invoiceId);
     return;
   }
-  const res = await fetch(`/api/pos/sales/${invoiceId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Delete invoice failed');
+  const res = await apiFetch(`/api/pos/sales/${invoiceId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Delete invoice failed');
 }
 
 export async function markInvoicePrintedApi(invoiceId: string): Promise<PosInvoice> {
@@ -695,7 +1016,7 @@ export async function markInvoicePrintedApi(invoiceId: string): Promise<PosInvoi
     return localMarkInvoicePrinted(invoiceId);
   }
   try {
-    const res = await fetch(`/api/pos/sales/${invoiceId}/print`, { method: 'POST' });
+    const res = await apiFetch(`/api/pos/sales/${invoiceId}/print`, { method: 'POST' });
     if (!res.ok) throw new Error('HTTP error');
     const data = (await res.json()) as { invoice: PosInvoice };
     return data.invoice;
@@ -710,10 +1031,12 @@ export async function fetchWarehousesApi(): Promise<{ warehouses: Warehouse[] }>
     return localListWarehouses();
   }
   try {
-    const res = await fetch('/api/warehouses');
+    const res = await apiFetch('/api/warehouses');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { warehouses: Warehouse[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListWarehouses();
   }
 }
@@ -727,12 +1050,12 @@ export async function saveWarehouseApi(
   }
   const url = editingId ? `/api/warehouses/${editingId}` : '/api/warehouses';
   const method = editingId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Warehouse save failed');
+  await throwIfHttpError(res, 'Warehouse save failed');
   const data = (await res.json()) as { warehouse: Warehouse };
   return data.warehouse;
 }
@@ -742,8 +1065,8 @@ export async function deleteWarehouseApi(warehouseId: string): Promise<void> {
     await localDeleteWarehouse(warehouseId);
     return;
   }
-  const res = await fetch(`/api/warehouses/${warehouseId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Warehouse delete failed');
+  const res = await apiFetch(`/api/warehouses/${warehouseId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Warehouse delete failed');
 }
 
 // Suppliers API
@@ -758,10 +1081,12 @@ export async function fetchSuppliersApi(
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (category && category !== 'all') params.set('category', category);
-    const res = await fetch(`/api/suppliers?${params.toString()}`);
+    const res = await apiFetch(`/api/suppliers?${params.toString()}`);
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { suppliers: Supplier[]; summary: SupplierSummary };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListSuppliers(query, category);
   }
 }
@@ -775,12 +1100,12 @@ export async function saveSupplierApi(
   }
   const url = editingId ? `/api/suppliers/${editingId}` : '/api/suppliers';
   const method = editingId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Supplier save failed');
+  await throwIfHttpError(res, 'Supplier save failed');
   const data = (await res.json()) as { supplier: Supplier };
   return data.supplier;
 }
@@ -790,8 +1115,8 @@ export async function deleteSupplierApi(supplierId: string): Promise<void> {
     await localDeleteSupplier(supplierId);
     return;
   }
-  const res = await fetch(`/api/suppliers/${supplierId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Supplier delete failed');
+  const res = await apiFetch(`/api/suppliers/${supplierId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Supplier delete failed');
 }
 
 export async function saveSupplierPurchaseApi(
@@ -808,12 +1133,12 @@ export async function saveSupplierPurchaseApi(
     ? `/api/suppliers/${supplierId}/purchases/${editingPurchaseId}`
     : `/api/suppliers/${supplierId}/purchases`;
   const method = editingPurchaseId ? 'PUT' : 'POST';
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Supplier purchase save failed');
+  await throwIfHttpError(res, 'Supplier purchase save failed');
   const data = (await res.json()) as { supplier: Supplier };
   return data.supplier;
 }
@@ -825,10 +1150,10 @@ export async function deleteSupplierPurchaseApi(
   if (isNative()) {
     return localDeleteSupplierPurchase(supplierId, purchaseId);
   }
-  const res = await fetch(`/api/suppliers/${supplierId}/purchases/${purchaseId}`, {
+  const res = await apiFetch(`/api/suppliers/${supplierId}/purchases/${purchaseId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Supplier purchase delete failed');
+  await throwIfHttpError(res, 'Supplier purchase delete failed');
   const data = (await res.json()) as { supplier: Supplier };
   return data.supplier;
 }
@@ -841,12 +1166,12 @@ export async function saveSupplierGalleryImagesApi(
     const supplier = await localAddSupplierGalleryImages(supplierId, items);
     return { supplier, addedCount: items.length };
   }
-  const res = await fetch(`/api/suppliers/${supplierId}/gallery`, {
+  const res = await apiFetch(`/api/suppliers/${supplierId}/gallery`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ items }),
   });
-  if (!res.ok) throw new Error('Supplier gallery save failed');
+  await throwIfHttpError(res, 'Supplier gallery save failed');
   return (await res.json()) as { supplier: Supplier; addedCount: number };
 }
 
@@ -857,10 +1182,10 @@ export async function deleteSupplierGalleryImageApi(
   if (isNative()) {
     return localDeleteSupplierGalleryImage(supplierId, imageId);
   }
-  const res = await fetch(`/api/suppliers/${supplierId}/gallery/${imageId}`, {
+  const res = await apiFetch(`/api/suppliers/${supplierId}/gallery/${imageId}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Supplier gallery delete failed');
+  await throwIfHttpError(res, 'Supplier gallery delete failed');
   const data = (await res.json()) as { supplier: Supplier };
   return data.supplier;
 }
@@ -871,10 +1196,12 @@ export async function fetchAdjustmentsApi(): Promise<{ adjustments: InventoryAdj
     return localListAdjustments();
   }
   try {
-    const res = await fetch('/api/adjustments');
+    const res = await apiFetch('/api/adjustments');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { adjustments: InventoryAdjustment[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListAdjustments();
   }
 }
@@ -885,12 +1212,12 @@ export async function createAdjustmentApi(
   if (isNative()) {
     return localCreateAdjustment(payload);
   }
-  const res = await fetch('/api/adjustments', {
+  const res = await apiFetch('/api/adjustments', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Adjustment failed');
+  await throwIfHttpError(res, 'Adjustment failed');
   return (await res.json()) as { adjustment: InventoryAdjustment; summary: InventorySummary };
 }
 
@@ -899,8 +1226,8 @@ export async function deleteAdjustmentApi(adjustmentId: string): Promise<void> {
     await localDeleteAdjustment(adjustmentId);
     return;
   }
-  const res = await fetch(`/api/adjustments/${adjustmentId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Adjustment delete failed');
+  const res = await apiFetch(`/api/adjustments/${adjustmentId}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Adjustment delete failed');
 }
 
 // Payment Instruments Portfolio API (Checks, Bills of Exchange, Cards)
@@ -912,13 +1239,15 @@ export async function fetchPaymentInstrumentsApi(): Promise<{
     return localListPaymentInstruments();
   }
   try {
-    const res = await fetch('/api/payment-instruments');
+    const res = await apiFetch('/api/payment-instruments');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as {
       instruments: PaymentInstrument[];
       summary: PaymentPortfolioSummary;
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListPaymentInstruments();
   }
 }
@@ -929,12 +1258,12 @@ export async function createPaymentInstrumentApi(
   if (isNative()) {
     return localCreatePaymentInstrument(payload);
   }
-  const res = await fetch('/api/payment-instruments', {
+  const res = await apiFetch('/api/payment-instruments', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Create payment instrument failed');
+  await throwIfHttpError(res, 'Create payment instrument failed');
   return (await res.json()) as {
     instrument: PaymentInstrument;
     summary: PaymentPortfolioSummary;
@@ -948,12 +1277,12 @@ export async function updatePaymentInstrumentApi(
   if (isNative()) {
     return localUpdatePaymentInstrument(id, payload);
   }
-  const res = await fetch(`/api/payment-instruments/${id}`, {
+  const res = await apiFetch(`/api/payment-instruments/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Update payment instrument failed');
+  await throwIfHttpError(res, 'Update payment instrument failed');
   return (await res.json()) as {
     instrument: PaymentInstrument;
     summary: PaymentPortfolioSummary;
@@ -966,8 +1295,8 @@ export async function deletePaymentInstrumentApi(
   if (isNative()) {
     return localDeletePaymentInstrument(id);
   }
-  const res = await fetch(`/api/payment-instruments/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Delete payment instrument failed');
+  const res = await apiFetch(`/api/payment-instruments/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Delete payment instrument failed');
   return (await res.json()) as { summary: PaymentPortfolioSummary };
 }
 
@@ -984,10 +1313,10 @@ export async function exportFullBackupZipApi(options?: {
     if (options?.lang) params.set('lang', options.lang);
     if (options?.theme) params.set('theme', options.theme);
     if (options?.isAuto) params.set('auto', '1');
-    const res = await fetch(`/api/backup/export-zip?${params.toString()}`, {
-      credentials: 'same-origin',
+    const res = await apiFetch(`/api/backup/export-zip?${params.toString()}`, {
       cache: 'no-store',
     });
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('Backup export failed');
     const buf = await res.arrayBuffer();
     const bytes = new Uint8Array(buf);
@@ -996,14 +1325,46 @@ export async function exportFullBackupZipApi(options?: {
     }
     const disposition = res.headers.get('content-disposition') || '';
     const match = /filename="?([^";\n]+)"?/i.exec(disposition);
-    const filename = match?.[1] || `sauvegarde-gestion-antiquites-${new Date().toISOString().slice(0, 10)}.zip`;
+    const filename =
+      match?.[1] ||
+      `sauvegarde-gestion-antiquites-${new Date().toISOString().slice(0, 10)}.zip`;
     return {
       blob: new Blob([buf], { type: 'application/zip' }),
       filename,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localExportFullBackupZip(options);
   }
+}
+
+async function uploadBackupZipInChunks(fileBytes: ArrayBuffer): Promise<globalThis.Response> {
+  const initRes = await apiFetch('/api/backup/restore-zip-init', { method: 'POST' });
+  if (!initRes.ok) {
+    throw new Error(initRes.status === 403 ? 'ADMIN_REQUIRED' : 'BACKUP_RESTORE_FAILED');
+  }
+  const { uploadId } = (await initRes.json()) as { uploadId: string };
+  const chunkSize = 3 * 1024 * 1024;
+  const total = fileBytes.byteLength;
+  for (let offset = 0; offset < total; offset += chunkSize) {
+    const slice = fileBytes.slice(offset, Math.min(offset + chunkSize, total));
+    const chunkRes = await apiFetch('/api/backup/restore-zip-chunk', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-upload-id': uploadId,
+      },
+      body: slice,
+    });
+    if (!chunkRes.ok) {
+      throw new Error('BACKUP_RESTORE_FAILED');
+    }
+  }
+  return apiFetch('/api/backup/restore-zip-commit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploadId }),
+  });
 }
 
 export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
@@ -1017,19 +1378,35 @@ export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
   }
   let res: globalThis.Response;
   try {
-    res = await fetch('/api/backup/restore-zip', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/zip',
-      },
-      body: fileBytes,
-    });
-  } catch {
+    if (fileBytes.byteLength > 4 * 1024 * 1024) {
+      res = await uploadBackupZipInChunks(fileBytes);
+    } else {
+      res = await apiFetch('/api/backup/restore-zip', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/zip',
+        },
+        body: fileBytes,
+      });
+      if (res.status === 413) {
+        res = await uploadBackupZipInChunks(fileBytes);
+      }
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message === 'BACKUP_RESTORE_FAILED' || err.message === 'ADMIN_REQUIRED')
+    ) {
+      throw err;
+    }
     return localRestoreFullBackupZip(fileBytes);
   }
 
   if (res.status === 400) {
     throw new Error('INVALID_BACKUP_ARCHIVE');
+  }
+  if (res.status === 403 || res.status === 401) {
+    throw new Error('ADMIN_REQUIRED');
   }
   if (!res.ok) {
     throw new Error('BACKUP_RESTORE_FAILED');
@@ -1052,10 +1429,12 @@ export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
 export async function fetchPurchaseOrdersApi(): Promise<{ purchaseOrders: PurchaseOrder[] }> {
   if (isNative()) return localListPurchaseOrders();
   try {
-    const res = await fetch('/api/purchase-orders');
+    const res = await apiFetch('/api/purchase-orders');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { purchaseOrders: PurchaseOrder[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListPurchaseOrders();
   }
 }
@@ -1064,12 +1443,12 @@ export async function createPurchaseOrderApi(
   payload: PurchaseOrderPayload
 ): Promise<{ purchaseOrder: PurchaseOrder }> {
   if (isNative()) return localCreatePurchaseOrder(payload);
-  const res = await fetch('/api/purchase-orders', {
+  const res = await apiFetch('/api/purchase-orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Purchase order creation failed');
+  await throwIfHttpError(res, 'Purchase order creation failed');
   return (await res.json()) as { purchaseOrder: PurchaseOrder };
 }
 
@@ -1078,18 +1457,20 @@ export async function deletePurchaseOrderApi(id: string): Promise<void> {
     await localDeletePurchaseOrder(id);
     return;
   }
-  const res = await fetch(`/api/purchase-orders/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Purchase order delete failed');
+  const res = await apiFetch(`/api/purchase-orders/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Purchase order delete failed');
 }
 
 // --- Entry Slips (BE) ---
 export async function fetchEntrySlipsApi(): Promise<{ entrySlips: EntrySlip[] }> {
   if (isNative()) return localListEntrySlips();
   try {
-    const res = await fetch('/api/entry-slips');
+    const res = await apiFetch('/api/entry-slips');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { entrySlips: EntrySlip[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListEntrySlips();
   }
 }
@@ -1098,12 +1479,12 @@ export async function createEntrySlipApi(
   payload: EntrySlipPayload
 ): Promise<{ entrySlip: EntrySlip }> {
   if (isNative()) return localCreateEntrySlip(payload);
-  const res = await fetch('/api/entry-slips', {
+  const res = await apiFetch('/api/entry-slips', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Entry slip creation failed');
+  await throwIfHttpError(res, 'Entry slip creation failed');
   return (await res.json()) as { entrySlip: EntrySlip };
 }
 
@@ -1112,18 +1493,20 @@ export async function deleteEntrySlipApi(id: string): Promise<void> {
     await localDeleteEntrySlip(id);
     return;
   }
-  const res = await fetch(`/api/entry-slips/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Entry slip delete failed');
+  const res = await apiFetch(`/api/entry-slips/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Entry slip delete failed');
 }
 
 // --- Exit Slips (BS) ---
 export async function fetchExitSlipsApi(): Promise<{ exitSlips: ExitSlip[] }> {
   if (isNative()) return localListExitSlips();
   try {
-    const res = await fetch('/api/exit-slips');
+    const res = await apiFetch('/api/exit-slips');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { exitSlips: ExitSlip[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListExitSlips();
   }
 }
@@ -1132,13 +1515,13 @@ export async function createExitSlipApi(
   payload: ExitSlipPayload
 ): Promise<{ exitSlip: ExitSlip; summary: InventorySummary }> {
   if (isNative()) return localCreateExitSlip(payload);
-  const res = await fetch('/api/exit-slips', {
+  const res = await apiFetch('/api/exit-slips', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   if (res.status === 409) throw new Error('OUT_OF_STOCK');
-  if (!res.ok) throw new Error('Exit slip creation failed');
+  await throwIfHttpError(res, 'Exit slip creation failed');
   return (await res.json()) as { exitSlip: ExitSlip; summary: InventorySummary };
 }
 
@@ -1147,18 +1530,20 @@ export async function deleteExitSlipApi(id: string): Promise<void> {
     await localDeleteExitSlip(id);
     return;
   }
-  const res = await fetch(`/api/exit-slips/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Exit slip delete failed');
+  const res = await apiFetch(`/api/exit-slips/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Exit slip delete failed');
 }
 
 // --- Cash Vouchers (BCSS) ---
 export async function fetchCashVouchersApi(): Promise<{ cashVouchers: CashVoucher[] }> {
   if (isNative()) return localListCashVouchers();
   try {
-    const res = await fetch('/api/cash-vouchers');
+    const res = await apiFetch('/api/cash-vouchers');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { cashVouchers: CashVoucher[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListCashVouchers();
   }
 }
@@ -1167,12 +1552,12 @@ export async function createCashVoucherApi(
   payload: CashVoucherPayload
 ): Promise<{ cashVoucher: CashVoucher }> {
   if (isNative()) return localCreateCashVoucher(payload);
-  const res = await fetch('/api/cash-vouchers', {
+  const res = await apiFetch('/api/cash-vouchers', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Cash voucher creation failed');
+  await throwIfHttpError(res, 'Cash voucher creation failed');
   return (await res.json()) as { cashVoucher: CashVoucher };
 }
 
@@ -1181,18 +1566,20 @@ export async function deleteCashVoucherApi(id: string): Promise<void> {
     await localDeleteCashVoucher(id);
     return;
   }
-  const res = await fetch(`/api/cash-vouchers/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Cash voucher delete failed');
+  const res = await apiFetch(`/api/cash-vouchers/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Cash voucher delete failed');
 }
 
 // --- Credit Slips (BCRT) ---
 export async function fetchCreditSlipsApi(): Promise<{ creditSlips: CreditSlip[] }> {
   if (isNative()) return localListCreditSlips();
   try {
-    const res = await fetch('/api/credit-slips');
+    const res = await apiFetch('/api/credit-slips');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { creditSlips: CreditSlip[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListCreditSlips();
   }
 }
@@ -1201,14 +1588,16 @@ export async function createCreditSlipApi(
   payload: CreditSlipPayload
 ): Promise<{ creditSlip: CreditSlip; summary: InventorySummary }> {
   if (isNative()) return localCreateCreditSlip(payload);
-  const res = await fetch('/api/credit-slips', {
+  const res = await apiFetch('/api/credit-slips', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   if (res.status === 409) throw new Error('OUT_OF_STOCK');
-  if (res.status === 403) throw new Error('CREDIT_NOT_AUTHORIZED');
-  if (!res.ok) throw new Error('Credit slip creation failed');
+  if (res.status === 403) {
+    await throwIfHttpError(res, 'CREDIT_NOT_AUTHORIZED');
+  }
+  await throwIfHttpError(res, 'Credit slip creation failed');
   return (await res.json()) as { creditSlip: CreditSlip; summary: InventorySummary };
 }
 
@@ -1222,12 +1611,12 @@ export async function convertCreditSlipsToInvoiceApi(payload: {
   notes?: string;
 }): Promise<{ invoice: PosInvoice; creditSlips: CreditSlip[] }> {
   if (isNative()) return localConvertCreditSlipsToInvoice(payload);
-  const res = await fetch('/api/credit-slips/convert-to-invoice', {
+  const res = await apiFetch('/api/credit-slips/convert-to-invoice', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Convert credit slips failed');
+  await throwIfHttpError(res, 'Convert credit slips failed');
   return (await res.json()) as { invoice: PosInvoice; creditSlips: CreditSlip[] };
 }
 
@@ -1236,18 +1625,20 @@ export async function deleteCreditSlipApi(id: string): Promise<void> {
     await localDeleteCreditSlip(id);
     return;
   }
-  const res = await fetch(`/api/credit-slips/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Credit slip delete failed');
+  const res = await apiFetch(`/api/credit-slips/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Credit slip delete failed');
 }
 
 // --- Sales Quotes (Devis) ---
 export async function fetchSalesQuotesApi(): Promise<{ salesQuotes: SalesQuote[] }> {
   if (isNative()) return localListSalesQuotes();
   try {
-    const res = await fetch('/api/sales-quotes');
+    const res = await apiFetch('/api/sales-quotes');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { salesQuotes: SalesQuote[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListSalesQuotes();
   }
 }
@@ -1256,12 +1647,12 @@ export async function createSalesQuoteApi(
   payload: SalesQuotePayload
 ): Promise<{ salesQuote: SalesQuote }> {
   if (isNative()) return localCreateSalesQuote(payload);
-  const res = await fetch('/api/sales-quotes', {
+  const res = await apiFetch('/api/sales-quotes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Sales quote creation failed');
+  await throwIfHttpError(res, 'Sales quote creation failed');
   return (await res.json()) as { salesQuote: SalesQuote };
 }
 
@@ -1270,18 +1661,20 @@ export async function deleteSalesQuoteApi(id: string): Promise<void> {
     await localDeleteSalesQuote(id);
     return;
   }
-  const res = await fetch(`/api/sales-quotes/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Sales quote delete failed');
+  const res = await apiFetch(`/api/sales-quotes/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Sales quote delete failed');
 }
 
 // --- Return Slips (BR, BRC, BAV) ---
 export async function fetchReturnSlipsApi(): Promise<{ returnSlips: ReturnSlip[] }> {
   if (isNative()) return localListReturnSlips();
   try {
-    const res = await fetch('/api/return-slips');
+    const res = await apiFetch('/api/return-slips');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
     if (!res.ok) throw new Error('HTTP error');
     return (await res.json()) as { returnSlips: ReturnSlip[] };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
     return localListReturnSlips();
   }
 }
@@ -1290,12 +1683,12 @@ export async function createReturnSlipApi(
   payload: ReturnSlipPayload
 ): Promise<{ returnSlip: ReturnSlip; summary: InventorySummary }> {
   if (isNative()) return localCreateReturnSlip(payload);
-  const res = await fetch('/api/return-slips', {
+  const res = await apiFetch('/api/return-slips', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Return slip creation failed');
+  await throwIfHttpError(res, 'Return slip creation failed');
   return (await res.json()) as { returnSlip: ReturnSlip; summary: InventorySummary };
 }
 
@@ -1304,8 +1697,6 @@ export async function deleteReturnSlipApi(id: string): Promise<void> {
     await localDeleteReturnSlip(id);
     return;
   }
-  const res = await fetch(`/api/return-slips/${id}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Return slip delete failed');
+  const res = await apiFetch(`/api/return-slips/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Return slip delete failed');
 }
-
-

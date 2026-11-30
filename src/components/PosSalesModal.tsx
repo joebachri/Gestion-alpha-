@@ -54,12 +54,14 @@ import type {
   SalesQuote,
   SalesQuotePayload,
   ShopSettings,
+  UserPermissions,
   Warehouse,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from '../utils/creditWallet';
 import { generateMonthlyDocNumber, getYYMM } from '../utils/docNumbers';
+import { createFullPermissions } from '../utils/permissions';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { buildSalesReportExcelBlob } from '../utils/excel';
 import { saveOrShareBlob } from '../utils/download';
@@ -79,6 +81,7 @@ interface PosSalesModalProps {
   currency: string;
   storeName?: string;
   shopSettings?: Partial<ShopSettings>;
+  permissions?: UserPermissions;
   products: Product[];
   customers: Customer[];
   warehouses?: Warehouse[];
@@ -240,6 +243,7 @@ export function PosSalesModal({
   currency,
   storeName = '',
   shopSettings,
+  permissions,
   products,
   customers,
   warehouses = [],
@@ -276,6 +280,7 @@ export function PosSalesModal({
 }: PosSalesModalProps) {
   const t = translations[lang];
   const isCaisseMode = initialView === 'caisse';
+  const perms = permissions || createFullPermissions();
   const availableProducts = useMemo(
     () => products.filter((p) => (Number(p.quantity) || 0) > 0),
     [products]
@@ -1404,7 +1409,7 @@ export function PosSalesModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {onOpenPortfolio && (
+            {onOpenPortfolio && perms.visibleSections.portfolio && (
               <button
                 type="button"
                 onClick={onOpenPortfolio}
@@ -1461,14 +1466,16 @@ export function PosSalesModal({
                   </span>
                 </div>
 
-                <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    4. {t.posTotalProfit}
-                  </span>
-                  <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
-                    {formatCurrency(summary.totalProfitMad, currency, lang)}
-                  </span>
-                </div>
+                {perms.canViewPurchasePrices && (
+                  <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                    <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
+                      4. {t.posTotalProfit}
+                    </span>
+                    <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
+                      {formatCurrency(summary.totalProfitMad, currency, lang)}
+                    </span>
+                  </div>
+                )}
 
                 <div className="col-span-2 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 sm:col-span-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
                   <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
@@ -1667,40 +1674,53 @@ export function PosSalesModal({
                 </div>
 
                 {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Devis (D), Retour / Avoir */}
-                <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <button
-                    type="button"
-                    onClick={() => setActiveCaisseOp('bcss')}
-                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-                  >
-                    <Vault className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-                    <span>{t.cashVoucherButton}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCaisseOp('bcrt')}
-                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-                  >
-                    <CreditCard className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-                    <span>{t.creditSlipButton}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCaisseOp('devis')}
-                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-                  >
-                    <FileText className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-                    <span>{t.devisButton}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCaisseOp('retour')}
-                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-                    <span>{t.returnsButton}</span>
-                  </button>
-                </div>
+                {(perms.canManageCashVouchers ||
+                  perms.canManageCreditSlips ||
+                  perms.canManageQuotes ||
+                  perms.canManageReturns) && (
+                  <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {perms.canManageCashVouchers && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveCaisseOp('bcss')}
+                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      >
+                        <Vault className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                        <span>{t.cashVoucherButton}</span>
+                      </button>
+                    )}
+                    {perms.canManageCreditSlips && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveCaisseOp('bcrt')}
+                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      >
+                        <CreditCard className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                        <span>{t.creditSlipButton}</span>
+                      </button>
+                    )}
+                    {perms.canManageQuotes && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveCaisseOp('devis')}
+                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                        <span>{t.devisButton}</span>
+                      </button>
+                    )}
+                    {perms.canManageReturns && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveCaisseOp('retour')}
+                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
+                        <span>{t.returnsButton}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Product Search Engine Bar (Item 1) + BL Table (Items 1-6) */}
                 <div className="rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]">
@@ -2081,34 +2101,36 @@ export function PosSalesModal({
                   </button>
 
                   {/* 14 - Valider + Imprimer Ticket + Ouvrir Tiroir */}
-                  <button
-                    type="button"
-                    disabled={cartItems.length === 0 || submitting}
-                    onClick={() => {
-                      setErrorMsg('');
-                      setSplitAmounts({
-                        cash: '',
-                        check: '',
-                        bill_of_exchange: '',
-                        card: '',
-                        credit: '',
-                      });
-                      const baseDate = saleDate || new Date().toISOString().slice(0, 10);
-                      setInstrumentDrafts(
-                        createEmptyInstrumentDrafts(
-                          baseDate,
-                          currentBlLabel,
-                          customerName.trim(),
-                          customerPhone.trim()
-                        )
-                      );
-                      setPaymentModalOpen(true);
-                    }}
-                    className="col-span-2 flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 py-2 text-center text-xs font-extrabold text-white hover:bg-[#0D4A2E] disabled:opacity-50 sm:col-span-1 dark:bg-[#10B981] dark:text-[#052E1C]"
-                  >
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span className="leading-tight">{t.posValiderTicketBtn}</span>
-                  </button>
+                  {perms.canCreateSales && (
+                    <button
+                      type="button"
+                      disabled={cartItems.length === 0 || submitting}
+                      onClick={() => {
+                        setErrorMsg('');
+                        setSplitAmounts({
+                          cash: '',
+                          check: '',
+                          bill_of_exchange: '',
+                          card: '',
+                          credit: '',
+                        });
+                        const baseDate = saleDate || new Date().toISOString().slice(0, 10);
+                        setInstrumentDrafts(
+                          createEmptyInstrumentDrafts(
+                            baseDate,
+                            currentBlLabel,
+                            customerName.trim(),
+                            customerPhone.trim()
+                          )
+                        );
+                        setPaymentModalOpen(true);
+                      }}
+                      className="col-span-2 flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 py-2 text-center text-xs font-extrabold text-white hover:bg-[#0D4A2E] disabled:opacity-50 sm:col-span-1 dark:bg-[#10B981] dark:text-[#052E1C]"
+                    >
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span className="leading-tight">{t.posValiderTicketBtn}</span>
+                    </button>
+                  )}
                 </div>
               </section>
             </>
@@ -2145,14 +2167,16 @@ export function PosSalesModal({
                     {formatCurrency(activeSummary.totalRevenueMad, currency, lang)}
                   </span>
                 </div>
-                <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    {t.posTotalProfit}
-                  </span>
-                  <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
-                    {formatCurrency(activeSummary.totalProfitMad, currency, lang)}
-                  </span>
-                </div>
+                {perms.canViewPurchasePrices && (
+                  <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                    <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
+                      {t.posTotalProfit}
+                    </span>
+                    <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
+                      {formatCurrency(activeSummary.totalProfitMad, currency, lang)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Document Type Filter (Tous / BL / Factures) */}
@@ -2427,30 +2451,34 @@ export function PosSalesModal({
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
-                      <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                        {t.salesReportCostTotal}
-                      </span>
-                      <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                        {formatCurrency(salesBreakdown.totalCostMad, currency, lang)}
-                      </span>
-                    </div>
-                    <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
-                      <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                        {t.posTotalProfit}
-                      </span>
-                      <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
-                        {formatCurrency(salesBreakdown.netProfitMad, currency, lang)}
-                      </span>
-                    </div>
-                    <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
-                      <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                        {t.salesReportMarginRate}
-                      </span>
-                      <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
-                        {formatNumber(salesBreakdown.marginPct, lang)}%
-                      </span>
-                    </div>
+                    {perms.canViewPurchasePrices && (
+                      <>
+                        <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                          <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {t.salesReportCostTotal}
+                          </span>
+                          <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                            {formatCurrency(salesBreakdown.totalCostMad, currency, lang)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                          <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {t.posTotalProfit}
+                          </span>
+                          <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
+                            {formatCurrency(salesBreakdown.netProfitMad, currency, lang)}
+                          </span>
+                        </div>
+                        <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                          <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {t.salesReportMarginRate}
+                          </span>
+                          <span className="tabular-nums mt-0.5 block text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
+                            {formatNumber(salesBreakdown.marginPct, lang)}%
+                          </span>
+                        </div>
+                      </>
+                    )}
                     <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
                       <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
                         {t.salesReportAvgInvoice}
@@ -2632,6 +2660,19 @@ export function PosSalesModal({
                                 </span>
                               </>
                             )}
+                            {(inv.createdByUserName || inv.branchName) && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                                  {[
+                                    inv.createdByUserName ? `${t.operatorLabel}: ${inv.createdByUserName}` : '',
+                                    inv.branchName ? `${t.branchMetaLabel}: ${inv.branchName}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -2641,7 +2682,7 @@ export function PosSalesModal({
                           </span>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {isBl && onConvertBlToInvoice && (
+                            {isBl && onConvertBlToInvoice && perms.canConvertBl && (
                               <button
                                 type="button"
                                 disabled={convertingId === inv.id}
@@ -2714,27 +2755,28 @@ export function PosSalesModal({
                               <Download className="h-4 w-4" />
                             </button>
 
-                            {cancelingId === inv.id ? (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onCancelInvoice(inv.id);
-                                  setCancelingId(null);
-                                }}
-                                className="min-h-[40px] rounded-xl bg-red-600 px-3 text-xs font-semibold text-white"
-                              >
-                                {t.confirmDeleteAction}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setCancelingId(inv.id)}
-                                title={t.posCancelInvoice}
-                                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400 dark:hover:bg-red-950/40"
-                              >
-                                <RotateCcw className="h-4 w-4" />
-                              </button>
-                            )}
+                            {perms.canDeleteRecords &&
+                              (cancelingId === inv.id ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onCancelInvoice(inv.id);
+                                    setCancelingId(null);
+                                  }}
+                                  className="min-h-[40px] rounded-xl bg-red-600 px-3 text-xs font-semibold text-white"
+                                >
+                                  {t.confirmDeleteAction}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setCancelingId(inv.id)}
+                                  title={t.posCancelInvoice}
+                                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400 dark:hover:bg-red-950/40"
+                                >
+                                  <RotateCcw className="h-4 w-4" />
+                                </button>
+                              ))}
                           </div>
                         </div>
                       </div>
@@ -3863,6 +3905,17 @@ export function PosSalesModal({
                                   )
                                   .join(' + ')
                               : paymentLabel(inv.paymentMethod)}
+                            {(inv.createdByUserName || inv.branchName) && (
+                              <span className="ms-2 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                                ·{' '}
+                                {[
+                                  inv.createdByUserName ? `${t.operatorLabel}: ${inv.createdByUserName}` : '',
+                                  inv.branchName ? `${t.branchMetaLabel}: ${inv.branchName}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -3929,6 +3982,7 @@ export function PosSalesModal({
         lang={lang}
         currency={currency}
         shopSettings={shopSettings || {}}
+        permissions={perms}
         products={products}
         customers={customers}
         invoices={invoices}

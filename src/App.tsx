@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AuthSessionInfo,
   CashVoucher,
   CashVoucherPayload,
   CreditSlip,
@@ -75,6 +76,7 @@ import type {
   SupplierPayload,
   SupplierPurchasePayload,
   SupplierSummary,
+  UserPermissions,
   Warehouse,
   WarehousePayload,
 } from './types';
@@ -86,6 +88,7 @@ import {
   buildSuppliersExcelBlob,
 } from './utils/excel';
 import {
+  apiFetch,
   convertBlToInvoiceApi,
   convertCreditSlipsToInvoiceApi,
   createAdjustmentApi,
@@ -119,6 +122,7 @@ import {
   deleteWarehouseApi,
   exportFullBackupZipApi,
   fetchAdjustmentsApi,
+  fetchAuthStatusApi,
   fetchCashVouchersApi,
   fetchCreditSlipsApi,
   fetchCustomersApi,
@@ -151,12 +155,14 @@ import {
   saveSupplierPurchaseApi,
   saveWarehouseApi,
   setNextBlSequenceApi,
+  setUnauthorizedListener,
   updatePaymentInstrumentApi,
 } from './utils/api';
 import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from './utils/creditWallet';
 import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
 import { normalizeBackupTime } from './utils/backup';
 import { isVideoMedia } from './utils/image';
+import { createFullPermissions, normalizeUserPermissions } from './utils/permissions';
 import { localizeProduct, localizeWarehouse } from './utils/productTranslation';
 import { extractQrParamFromLocation, extractSnapshotExtrasFromQrInput } from './utils/qr';
 import { buildReportSpec, executeReportOutput } from './utils/printReports';
@@ -164,6 +170,7 @@ import { printEntrySlipDocument } from './utils/businessDocsPrint';
 import { isBluetoothPrinterConnected, printThermalTicketBluetooth } from './utils/printer';
 import { Header } from './components/Header';
 import { LauncherHome } from './components/LauncherHome';
+import { AuthGateModal } from './components/AuthGateModal';
 import { ProductFormModal } from './components/ProductFormModal';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { ShareModal } from './components/ShareModal';
@@ -289,6 +296,8 @@ export default function App() {
   });
   const qrPosPickHandlerRef = useRef<((product: Product) => void) | null>(null);
   const [logoModalOpen, setLogoModalOpen] = useState(false);
+  const [authInfo, setAuthInfo] = useState<AuthSessionInfo | null>(null);
+  const [userSwitcherOpen, setUserSwitcherOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
@@ -539,6 +548,37 @@ export default function App() {
 
   const qrHandledOnMountRef = useRef(false);
 
+  const effectivePermissions = useMemo<UserPermissions>(() => {
+    if (
+      !authInfo ||
+      !authInfo.multiUserActive ||
+      authInfo.adminUnlocked ||
+      authInfo.activeUser?.isAdmin
+    ) {
+      return createFullPermissions();
+    }
+    return normalizeUserPermissions(authInfo.activeUser?.permissions, false);
+  }, [authInfo]);
+
+  const refreshAuthStatus = useCallback(async () => {
+    try {
+      const status = await fetchAuthStatusApi();
+      setAuthInfo(status);
+    } catch {
+      // keep existing auth state
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    setUnauthorizedListener(() => {
+      void refreshAuthStatus();
+    });
+    return () => {
+      setUnauthorizedListener(null);
+    };
+  }, [refreshAuthStatus]);
+
   useEffect(() => {
     void fetchSettings();
     void refreshMetaStatus();
@@ -649,6 +689,57 @@ export default function App() {
     }, 150);
     return () => clearTimeout(timer);
   }, [supplierSearch, supplierCategory, fetchSuppliers]);
+
+  const refreshAllBusinessData = useCallback(async () => {
+    await Promise.all([
+      fetchSettings(),
+      fetchProducts(searchQuery),
+      fetchCustomers(customerSearch, customerCategory),
+      fetchSuppliers(supplierSearch, supplierCategory),
+      fetchWarehouses(),
+      fetchPosSales(),
+      fetchAdjustments(),
+      fetchPortfolio(),
+      fetchPurchaseOrders(),
+      fetchEntrySlips(),
+      fetchExitSlips(),
+      fetchCashVouchers(),
+      fetchCreditSlips(),
+      fetchSalesQuotes(),
+      fetchReturnSlips(),
+    ]);
+  }, [
+    customerCategory,
+    customerSearch,
+    fetchAdjustments,
+    fetchCashVouchers,
+    fetchCreditSlips,
+    fetchCustomers,
+    fetchEntrySlips,
+    fetchExitSlips,
+    fetchPortfolio,
+    fetchPosSales,
+    fetchProducts,
+    fetchPurchaseOrders,
+    fetchReturnSlips,
+    fetchSalesQuotes,
+    fetchSettings,
+    fetchSuppliers,
+    fetchWarehouses,
+    searchQuery,
+    supplierCategory,
+    supplierSearch,
+  ]);
+
+  useEffect(() => {
+    if (activeTab === 'inventory' && !effectivePermissions.visibleSections.inventory) {
+      setActiveTab('home');
+    } else if (activeTab === 'customers' && !effectivePermissions.visibleSections.customers) {
+      setActiveTab('home');
+    } else if (activeTab === 'suppliers' && !effectivePermissions.visibleSections.suppliers) {
+      setActiveTab('home');
+    }
+  }, [activeTab, effectivePermissions.visibleSections]);
 
   const handleSaveWarehouse = async (payload: WarehousePayload, editingId?: string) => {
     await saveWarehouseApi(payload, editingId);
@@ -1279,8 +1370,7 @@ export default function App() {
       try {
         const params = new URLSearchParams({ lang });
         if (singleCustomer) params.set('customerId', singleCustomer.id);
-        const res = await fetch(`/api/export/customers/excel?${params.toString()}`, {
-          credentials: 'same-origin',
+        const res = await apiFetch(`/api/export/customers/excel?${params.toString()}`, {
           cache: 'no-store',
         });
         if (res.ok) {
@@ -1657,6 +1747,9 @@ export default function App() {
   useEffect(() => {
     if (!settingsLoaded || clientPortalMode) return;
     if (settings.autoBackupEnabled === false) return;
+    if (authInfo?.multiUserActive && (!authInfo.authenticated || !effectivePermissions.visibleSections.settings)) {
+      return;
+    }
 
     const toLocalDateKey = (d: Date) => {
       const yyyy = d.getFullYear();
@@ -1693,7 +1786,10 @@ export default function App() {
     const timer = setInterval(checkAndRunAutoBackup, 30_000);
     return () => clearInterval(timer);
   }, [
+    authInfo?.authenticated,
+    authInfo?.multiUserActive,
     clientPortalMode,
+    effectivePermissions.visibleSections.settings,
     handleDownloadBackupZip,
     settings.autoBackupEnabled,
     settings.autoBackupTime,
@@ -1709,8 +1805,7 @@ export default function App() {
       let xlsxBlob: Blob | null = null;
 
       try {
-        const res = await fetch(`/api/export/excel?lang=${lang}`, {
-          credentials: 'same-origin',
+        const res = await apiFetch(`/api/export/excel?lang=${lang}`, {
           cache: 'no-store',
         });
         if (res.ok) {
@@ -1956,8 +2051,10 @@ export default function App() {
         lang={lang}
         customLogo={settings.customLogo}
         storeName={settings.storeName}
+        authInfo={authInfo}
         onGoHome={() => setActiveTab('home')}
         onOpenLogoSettings={() => setLogoModalOpen(true)}
+        onOpenUserSwitcher={() => setUserSwitcherOpen(true)}
       />
 
       <main
@@ -1975,6 +2072,7 @@ export default function App() {
             totalInvoices={posSummary.totalInvoices}
             portfolioPendingCount={portfolioSummary.pendingCount}
             totalPurchaseOrders={purchaseOrders.length}
+            visibleSections={effectivePermissions.visibleSections}
             onOpenInventory={() => setActiveTab('inventory')}
             onOpenAddProduct={() => {
               setEditingProduct(null);
@@ -2033,29 +2131,34 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setExitSlipsModalOpen(true)}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
-                  >
-                    <ArrowRightLeft className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
-                    <span className="truncate">{t.bsNavButton}</span>
-                    <span className="tabular-nums opacity-75">
-                      ({formatNumber(exitSlips.length, lang)})
-                    </span>
-                  </button>
+                  {(effectivePermissions.canManageExitSlips ||
+                    effectivePermissions.visibleSections.adjustments) && (
+                    <button
+                      type="button"
+                      onClick={() => setExitSlipsModalOpen(true)}
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                    >
+                      <ArrowRightLeft className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                      <span className="truncate">{t.bsNavButton}</span>
+                      <span className="tabular-nums opacity-75">
+                        ({formatNumber(exitSlips.length, lang)})
+                      </span>
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setWarehousesModalOpen(true)}
-                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
-                  >
-                    <WarehouseIcon className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
-                    <span className="truncate">{t.warehousesNavLabel}</span>
-                    <span className="tabular-nums opacity-75">
-                      ({formatNumber(warehouses.length, lang)})
-                    </span>
-                  </button>
+                  {effectivePermissions.visibleSections.warehouses && (
+                    <button
+                      type="button"
+                      onClick={() => setWarehousesModalOpen(true)}
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                    >
+                      <WarehouseIcon className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                      <span className="truncate">{t.warehousesNavLabel}</span>
+                      <span className="tabular-nums opacity-75">
+                        ({formatNumber(warehouses.length, lang)})
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             ) : activeTab === 'suppliers' ? (
@@ -2212,9 +2315,11 @@ export default function App() {
             <p className="tabular-nums mt-1.5 font-display text-2xl font-bold text-[#115E3B] sm:text-3xl dark:text-[#34D399]">
               {formatCurrency(summary.totalSellingValue, settings.currency, lang)}
             </p>
-            <p className="tabular-nums mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
-              {t.costBasisPrefix} {formatCurrency(summary.totalReferenceCost, settings.currency, lang)}
-            </p>
+            {effectivePermissions.canViewPurchasePrices && (
+              <p className="tabular-nums mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
+                {t.costBasisPrefix} {formatCurrency(summary.totalReferenceCost, settings.currency, lang)}
+              </p>
+            )}
           </div>
         </section>
 
@@ -2251,14 +2356,16 @@ export default function App() {
           </div>
 
           <div className="hidden items-center gap-2 sm:flex">
-            <button
-              type="button"
-              onClick={() => setImportExcelOpen(true)}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#DCE7E0] bg-white px-4 text-sm font-semibold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
-            >
-              <Upload className="h-4 w-4" />
-              <span>{t.importExcelButton}</span>
-            </button>
+            {effectivePermissions.canManageProducts && (
+              <button
+                type="button"
+                onClick={() => setImportExcelOpen(true)}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#DCE7E0] bg-white px-4 text-sm font-semibold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+              >
+                <Upload className="h-4 w-4" />
+                <span>{t.importExcelButton}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -2270,17 +2377,19 @@ export default function App() {
               <span>{t.exportExcel}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingProduct(null);
-                setFormOpen(true);
-              }}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#115E3B] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#0D4A2E] whitespace-nowrap shrink-0 dark:bg-[#10B981] dark:text-[#052E1C] dark:hover:bg-[#059669]"
-            >
-              <Plus className="h-4 w-4" />
-              <span>{t.addProduct}</span>
-            </button>
+            {effectivePermissions.canManageProducts && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setFormOpen(true);
+                }}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#115E3B] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#0D4A2E] whitespace-nowrap shrink-0 dark:bg-[#10B981] dark:text-[#052E1C] dark:hover:bg-[#059669]"
+              >
+                <Plus className="h-4 w-4" />
+                <span>{t.addProduct}</span>
+              </button>
+            )}
           </div>
         </section>
 
@@ -2327,33 +2436,37 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowStockPurchasesReport((v) => !v)}
-                className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  showStockPurchasesReport
-                    ? 'border-[#115E3B] bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981] dark:bg-[#132B20] dark:text-[#34D399]'
-                    : 'border-[#DCE7E0] bg-white text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
-                }`}
-              >
-                <BarChart3 className="h-4 w-4" />
-                <span>{t.stockPurchasesReportToggle}</span>
-                {showStockPurchasesReport ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {effectivePermissions.canViewPurchasePrices && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowStockPurchasesReport((v) => !v)}
+                    className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      showStockPurchasesReport
+                        ? 'border-[#115E3B] bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981] dark:bg-[#132B20] dark:text-[#34D399]'
+                        : 'border-[#DCE7E0] bg-white text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
+                    }`}
+                  >
+                    <BarChart3 className="h-4 w-4" />
+                    <span>{t.stockPurchasesReportToggle}</span>
+                    {showStockPurchasesReport ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => void handleExportStockPurchasesExcel()}
-                disabled={exportingStockPurchases || products.length === 0}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                <span>{t.stockPurchasesExportExcel}</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportStockPurchasesExcel()}
+                    disabled={exportingStockPurchases || products.length === 0}
+                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
+                  >
+                    <FileSpreadsheet className="h-4 w-4" />
+                    <span>{t.stockPurchasesExportExcel}</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -2442,7 +2555,7 @@ export default function App() {
         </section>
 
         {/* Detailed Inventory Stock Purchases Balance / Report */}
-        {showStockPurchasesReport && (
+        {showStockPurchasesReport && effectivePermissions.canViewPurchasePrices && (
           <section className="mb-6 space-y-4 rounded-2xl border border-[#115E3B]/25 bg-white p-4 sm:p-5 dark:border-[#10B981]/30 dark:bg-[#0F2119]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE7E0] pb-3 dark:border-[#1E3A2D]">
               <h2 className="flex items-center gap-2 font-display text-base font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
@@ -2566,17 +2679,19 @@ export default function App() {
                   {t.resetFilter}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingProduct(null);
-                  setFormOpen(true);
-                }}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#115E3B] px-5 text-sm font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
-              >
-                <Plus className="h-4 w-4" />
-                <span>{t.addProduct}</span>
-              </button>
+              {effectivePermissions.canManageProducts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingProduct(null);
+                    setFormOpen(true);
+                  }}
+                  className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#115E3B] px-5 text-sm font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{t.addProduct}</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -2734,14 +2849,16 @@ export default function App() {
                         </span>
                       </div>
 
-                      <div className="text-end">
-                        <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                          {t.referencePriceLabel.replace(/^6\.\s*/, '')}
-                        </span>
-                        <span className="tabular-nums text-xs font-medium text-[#0B1F16] dark:text-[#D1E7DA]">
-                          {formatCurrency(product.referencePrice, settings.currency, lang)}
-                        </span>
-                      </div>
+                      {effectivePermissions.canViewPurchasePrices && (
+                        <div className="text-end">
+                          <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {t.referencePriceLabel.replace(/^6\.\s*/, '')}
+                          </span>
+                          <span className="tabular-nums text-xs font-medium text-[#0B1F16] dark:text-[#D1E7DA]">
+                            {formatCurrency(product.referencePrice, settings.currency, lang)}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Inline Delete Confirm or Action Buttons */}
@@ -2763,11 +2880,11 @@ export default function App() {
                         </button>
                       </div>
                     ) : (
-                      <div className="mt-3 grid grid-cols-5 gap-1.5">
+                      <div className="mt-3 flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setDetailProduct(product)}
-                          className="col-span-1 flex min-h-[44px] items-center justify-center rounded-xl bg-[#ECF7F1] px-1.5 text-xs font-semibold text-[#115E3B] hover:bg-[#DCF0E4] dark:bg-[#132B20] dark:text-[#34D399]"
+                          className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-[#ECF7F1] px-2 text-xs font-semibold text-[#115E3B] hover:bg-[#DCF0E4] dark:bg-[#132B20] dark:text-[#34D399]"
                           title={t.viewDetails}
                         >
                           <span className="truncate">{t.viewDetails.split(' ')[0]}</span>
@@ -2778,44 +2895,48 @@ export default function App() {
                           onClick={() => setQrCodeProduct(product)}
                           aria-label={t.qrLabelButton}
                           title={t.qrLabelButton}
-                          className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE7E0] text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+                          className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-[#DCE7E0] text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:text-[#34D399] dark:hover:bg-[#162E23]"
                         >
                           <QrCode className="h-4 w-4" />
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const raw = products.find((p) => p.id === product.id) || product;
-                            setEditingProduct(raw);
-                            setFormOpen(true);
-                          }}
-                          aria-label={t.edit}
-                          title={t.edit}
-                          className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE7E0] text-[#0B1F16] hover:bg-[#F7FAF8] dark:border-[#1E3A2D] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
-                        >
-                          <Edit3 className="h-4 w-4" />
-                        </button>
+                        {effectivePermissions.canManageProducts && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const raw = products.find((p) => p.id === product.id) || product;
+                              setEditingProduct(raw);
+                              setFormOpen(true);
+                            }}
+                            aria-label={t.edit}
+                            title={t.edit}
+                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-[#DCE7E0] text-[#0B1F16] hover:bg-[#F7FAF8] dark:border-[#1E3A2D] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                          </button>
+                        )}
 
                         <button
                           type="button"
                           onClick={() => setShareProduct(product)}
                           aria-label={t.share}
                           title={t.share}
-                          className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE7E0] text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+                          className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-[#DCE7E0] text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:text-[#34D399] dark:hover:bg-[#162E23]"
                         >
                           <Share2 className="h-4 w-4" />
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteId(product.id)}
-                          aria-label={t.delete}
-                          title={t.delete}
-                          className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400 dark:hover:bg-red-950/40"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {effectivePermissions.canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteId(product.id)}
+                            aria-label={t.delete}
+                            title={t.delete}
+                            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2886,15 +3007,17 @@ export default function App() {
           </div>
         ) : (
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setImportExcelOpen(true)}
-              aria-label={t.importExcelButton}
-              title={t.importExcelButton}
-              className="flex min-h-[46px] items-center justify-center gap-1 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 text-xs font-semibold text-[#115E3B] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#34D399]"
-            >
-              <Upload className="h-4 w-4" />
-            </button>
+            {effectivePermissions.canManageProducts && (
+              <button
+                type="button"
+                onClick={() => setImportExcelOpen(true)}
+                aria-label={t.importExcelButton}
+                title={t.importExcelButton}
+                className="flex min-h-[46px] items-center justify-center gap-1 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 text-xs font-semibold text-[#115E3B] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#34D399]"
+              >
+                <Upload className="h-4 w-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -2921,17 +3044,19 @@ export default function App() {
               <span>QR</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setEditingProduct(null);
-                setFormOpen(true);
-              }}
-              className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-sm font-semibold text-white whitespace-nowrap dark:bg-[#10B981] dark:text-[#052E1C]"
-            >
-              <Plus className="h-4 w-4" />
-              <span>{t.addProduct}</span>
-            </button>
+            {effectivePermissions.canManageProducts && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setFormOpen(true);
+                }}
+                className="flex min-h-[46px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-sm font-semibold text-white whitespace-nowrap dark:bg-[#10B981] dark:text-[#052E1C]"
+              >
+                <Plus className="h-4 w-4" />
+                <span>{t.addProduct}</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -2958,6 +3083,9 @@ export default function App() {
         product={activeDetailProduct}
         lang={lang}
         currency={settings.currency}
+        canManageProducts={effectivePermissions.canManageProducts}
+        canDeleteRecords={effectivePermissions.canDeleteRecords}
+        canViewPurchasePrices={effectivePermissions.canViewPurchasePrices}
         onClose={() => setDetailProduct(null)}
         onEdit={(prod) => {
           const raw = products.find((p) => p.id === prod.id) || prod;
@@ -2995,6 +3123,41 @@ export default function App() {
         onClose={() => setShareProduct(null)}
       />
 
+      {authInfo && !clientPortalMode && (
+        <AuthGateModal
+          isOpen={Boolean(authInfo.multiUserActive && !authInfo.authenticated)}
+          mode="gate"
+          lang={lang}
+          storeName={settings.storeName}
+          authInfo={authInfo}
+          onAuthenticated={async (next) => {
+            setAuthInfo(next);
+            await refreshAllBusinessData();
+          }}
+          onOpenSettings={() => setLogoModalOpen(true)}
+        />
+      )}
+
+      {authInfo && !clientPortalMode && (
+        <AuthGateModal
+          isOpen={userSwitcherOpen}
+          mode="switcher"
+          lang={lang}
+          storeName={settings.storeName}
+          authInfo={authInfo}
+          onAuthenticated={async (next) => {
+            setAuthInfo(next);
+            setUserSwitcherOpen(false);
+            await refreshAllBusinessData();
+          }}
+          onOpenSettings={() => {
+            setUserSwitcherOpen(false);
+            setLogoModalOpen(true);
+          }}
+          onClose={() => setUserSwitcherOpen(false)}
+        />
+      )}
+
       <LogoModal
         isOpen={logoModalOpen}
         lang={lang}
@@ -3024,6 +3187,12 @@ export default function App() {
         autoBackupTime={settings.autoBackupTime || '23:00'}
         lastAutoBackupAt={settings.lastAutoBackupAt || ''}
         metaStatus={metaStatus}
+        authInfo={authInfo || undefined}
+        warehouses={localizedWarehouses}
+        onRefreshAuth={async () => {
+          await refreshAuthStatus();
+          await refreshAllBusinessData();
+        }}
         onRefreshMetaStatus={refreshMetaStatus}
         onNotify={showToast}
         onOpenGuide={() => setGuideOpen(true)}
@@ -3184,6 +3353,7 @@ export default function App() {
         warehouses={localizedWarehouses}
         suppliers={suppliers}
         adjustments={adjustments}
+        canDeleteRecords={effectivePermissions.canDeleteRecords}
         onClose={() => setAdjustmentsModalOpen(false)}
         onCreateAdjustment={handleCreateAdjustment}
         onDeleteAdjustment={handleDeleteAdjustment}
@@ -3340,6 +3510,7 @@ export default function App() {
         warehouses={localizedWarehouses}
         invoices={posInvoices}
         summary={posSummary}
+        permissions={effectivePermissions}
         onClose={() => setPosModalOpen(false)}
         onCreateSale={handleRecordPosSale}
         onCancelInvoice={handleCancelPosInvoice}
@@ -3404,6 +3575,7 @@ export default function App() {
         instruments={paymentInstruments}
         summary={portfolioSummary}
         customers={customers}
+        canDeleteRecords={effectivePermissions.canDeleteRecords}
         onClose={() => setPortfolioModalOpen(false)}
         onCreateInstrument={handleCreatePortfolioInstrument}
         onUpdateInstrument={handleUpdatePortfolioInstrument}
@@ -3421,6 +3593,7 @@ export default function App() {
         suppliers={suppliers}
         products={localizedProducts}
         warehouses={localizedWarehouses}
+        permissions={effectivePermissions}
         onClose={() => setPurchasesModalOpen(false)}
         onCreatePurchaseOrder={handleCreatePurchaseOrder}
         onDeletePurchaseOrder={handleDeletePurchaseOrder}
@@ -3441,6 +3614,7 @@ export default function App() {
         exitSlips={exitSlips}
         products={localizedProducts}
         warehouses={localizedWarehouses}
+        permissions={effectivePermissions}
         onClose={() => setExitSlipsModalOpen(false)}
         onCreateExitSlip={handleCreateExitSlip}
         onDeleteExitSlip={handleDeleteExitSlip}

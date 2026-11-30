@@ -28,6 +28,9 @@ interface ProductDetailSheetProps {
   onOpenQrLabel?: (product: Product) => void;
   onOpenDigitalFile?: (product: Product) => void;
   onPrintProductReport?: (product: Product) => void;
+  canManageProducts?: boolean;
+  canDeleteRecords?: boolean;
+  canViewPurchasePrices?: boolean;
 }
 
 export function ProductDetailSheet({
@@ -41,6 +44,9 @@ export function ProductDetailSheet({
   onOpenQrLabel,
   onOpenDigitalFile,
   onPrintProductReport,
+  canManageProducts = true,
+  canDeleteRecords = true,
+  canViewPurchasePrices = true,
 }: ProductDetailSheetProps) {
   const t = translations[lang];
   const [photoIdx, setPhotoIdx] = useState(0);
@@ -397,36 +403,40 @@ export function ProductDetailSheet({
 
           {/* Financial & Date Breakdown */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
-              <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                {t.referencePriceLabel}
-              </span>
-              <span className="tabular-nums mt-0.5 block text-sm font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                {formatCurrency(product.referencePrice, currency, lang)}
-              </span>
-            </div>
-            <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
-              <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                {t.expensesLabel}
-              </span>
-              <span className="tabular-nums mt-0.5 block text-sm font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                {formatCurrency(product.expenses, currency, lang)}
-              </span>
-            </div>
-            <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
-              <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                {t.marginLabel}
-              </span>
-              <span
-                className={`tabular-nums mt-0.5 block text-sm font-semibold ${
-                  unitMargin >= 0
-                    ? 'text-[#115E3B] dark:text-[#34D399]'
-                    : 'text-red-600 dark:text-red-400'
-                }`}
-              >
-                {formatCurrency(unitMargin, currency, lang)}
-              </span>
-            </div>
+            {canViewPurchasePrices && (
+              <>
+                <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
+                  <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                    {t.referencePriceLabel}
+                  </span>
+                  <span className="tabular-nums mt-0.5 block text-sm font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    {formatCurrency(product.referencePrice, currency, lang)}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
+                  <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                    {t.expensesLabel}
+                  </span>
+                  <span className="tabular-nums mt-0.5 block text-sm font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    {formatCurrency(product.expenses, currency, lang)}
+                  </span>
+                </div>
+                <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
+                  <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                    {t.marginLabel}
+                  </span>
+                  <span
+                    className={`tabular-nums mt-0.5 block text-sm font-semibold ${
+                      unitMargin >= 0
+                        ? 'text-[#115E3B] dark:text-[#34D399]'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {formatCurrency(unitMargin, currency, lang)}
+                  </span>
+                </div>
+              </>
+            )}
             <div className="rounded-xl border border-[#DCE7E0] p-3 dark:border-[#1E3A2D]">
               <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
                 {t.addedDateLabel}
@@ -519,26 +529,30 @@ export function ProductDetailSheet({
             <span className="whitespace-nowrap">{t.share}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onEdit(product);
-            }}
-            className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-4 text-sm font-semibold text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
-          >
-            <Edit3 className="h-4 w-4" />
-            <span className="whitespace-nowrap">{t.edit}</span>
-          </button>
+          {canManageProducts && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEdit(product);
+              }}
+              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-4 text-sm font-semibold text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+            >
+              <Edit3 className="h-4 w-4" />
+              <span className="whitespace-nowrap">{t.edit}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => setConfirmingDelete((v) => !v)}
-            aria-label={t.delete}
-            className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-red-200 bg-red-50 px-3 text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          {canDeleteRecords && (
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete((v) => !v)}
+              aria-label={t.delete}
+              className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-red-200 bg-red-50 px-3 text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>

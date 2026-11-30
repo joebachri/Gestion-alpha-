@@ -1,5 +1,5 @@
-import { Camera, Store } from 'lucide-react';
-import type { Language } from '../types';
+import { Building2, Camera, Store, User } from 'lucide-react';
+import type { AuthSessionInfo, Language } from '../types';
 import { translations } from '../i18n';
 import { AppAntiqueLogo } from './AppLogo';
 
@@ -7,26 +7,39 @@ interface HeaderProps {
   lang: Language;
   customLogo: string;
   storeName?: string;
+  authInfo?: AuthSessionInfo | null;
   onGoHome: () => void;
   onOpenLogoSettings: () => void;
+  onOpenUserSwitcher?: () => void;
 }
 
 export function Header({
   lang,
   customLogo,
   storeName,
+  authInfo,
   onGoHome,
   onOpenLogoSettings,
+  onOpenUserSwitcher,
 }: HeaderProps) {
   const t = translations[lang];
   const cleanStoreName = (storeName || '').trim();
+  const showOperatorBadge =
+    Boolean(onOpenUserSwitcher) &&
+    Boolean(
+      authInfo &&
+        (authInfo.multiUserActive ||
+          authInfo.branches.length > 0 ||
+          authInfo.adminConfigured ||
+          authInfo.activeUser)
+    );
 
   return (
     <header
       dir="ltr"
       className="pt-safe-compact sticky top-0 z-30 border-b border-[#DCE7E0] bg-white/95 backdrop-blur-md dark:border-[#1E3A2D] dark:bg-[#0A1812]/95"
     >
-      <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
+      <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-2 px-4 py-2.5 sm:gap-4 sm:px-6">
         {/* Application Logo & Name */}
         <button
           type="button"
@@ -40,36 +53,61 @@ export function Header({
           </span>
         </button>
 
-        {/* User Name & Logo */}
-        <button
-          type="button"
-          onClick={onOpenLogoSettings}
-          title={t.customizeLogo}
-          aria-label={t.customizeLogo}
-          className="group flex min-h-[44px] min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-right transition-colors hover:bg-[#ECF7F1]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#115E3B] dark:hover:bg-[#162E23]"
-        >
-          <span className="max-w-[140px] truncate font-display text-sm font-bold tracking-tight text-[#0B1F16] sm:max-w-[240px] sm:text-base dark:text-[#F2F9F5]">
-            {cleanStoreName || t.yourStoreFallback}
-          </span>
-
-          <div className="relative shrink-0">
-            {customLogo ? (
-              <img
-                src={customLogo}
-                alt={cleanStoreName || t.yourStoreFallback}
-                referrerPolicy="no-referrer"
-                className="h-10 w-10 rounded-xl border border-[#DCE7E0] object-cover sm:h-11 sm:w-11 dark:border-[#1E3A2D]"
-              />
-            ) : (
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-dashed border-[#115E3B]/40 bg-[#ECF7F1]/75 text-[#115E3B] transition-colors group-hover:border-[#115E3B] sm:h-11 sm:w-11 dark:border-[#34D399]/40 dark:bg-[#132B20]/80 dark:text-[#34D399]">
-                <Store className="h-5 w-5" />
+        <div className="flex min-w-0 items-center gap-2">
+          {showOperatorBadge && authInfo && onOpenUserSwitcher && (
+            <button
+              type="button"
+              onClick={onOpenUserSwitcher}
+              title={t.switchUserTitle}
+              className="flex min-h-[40px] max-w-[175px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 py-1 text-left transition-colors hover:border-[#115E3B]/45 hover:bg-[#ECF7F1] sm:max-w-[240px] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:hover:bg-[#162E23]"
+            >
+              <User className="h-3.5 w-3.5 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+              <div className="min-w-0 leading-tight">
+                <p className="truncate text-[11px] font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                  {authInfo.activeUser?.fullName ||
+                    (authInfo.adminUnlocked ? t.loginAdminMode : t.noUserAssignedLabel)}
+                </p>
+                {authInfo.activeBranchName && (
+                  <p className="flex items-center gap-0.5 truncate text-[10px] font-medium text-[#335947] dark:text-[#9EC0AE]">
+                    <Building2 className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate">{authInfo.activeBranchName}</span>
+                  </p>
+                )}
               </div>
-            )}
-            <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[#115E3B] text-white dark:border-[#0A1812] dark:bg-[#10B981] dark:text-[#052E1C]">
-              <Camera className="h-2.5 w-2.5" />
+            </button>
+          )}
+
+          {/* User Name & Logo */}
+          <button
+            type="button"
+            onClick={onOpenLogoSettings}
+            title={t.customizeLogo}
+            aria-label={t.customizeLogo}
+            className="group flex min-h-[44px] min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-right transition-colors hover:bg-[#ECF7F1]/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#115E3B] dark:hover:bg-[#162E23]"
+          >
+            <span className="hidden max-w-[140px] truncate font-display text-sm font-bold tracking-tight text-[#0B1F16] sm:inline sm:max-w-[220px] sm:text-base dark:text-[#F2F9F5]">
+              {cleanStoreName || t.yourStoreFallback}
             </span>
-          </div>
-        </button>
+
+            <div className="relative shrink-0">
+              {customLogo ? (
+                <img
+                  src={customLogo}
+                  alt={cleanStoreName || t.yourStoreFallback}
+                  referrerPolicy="no-referrer"
+                  className="h-10 w-10 rounded-xl border border-[#DCE7E0] object-cover sm:h-11 sm:w-11 dark:border-[#1E3A2D]"
+                />
+              ) : (
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-dashed border-[#115E3B]/40 bg-[#ECF7F1]/75 text-[#115E3B] transition-colors group-hover:border-[#115E3B] sm:h-11 sm:w-11 dark:border-[#34D399]/40 dark:bg-[#132B20]/80 dark:text-[#34D399]">
+                  <Store className="h-5 w-5" />
+                </div>
+              )}
+              <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-[#115E3B] text-white dark:border-[#0A1812] dark:bg-[#10B981] dark:text-[#052E1C]">
+                <Camera className="h-2.5 w-2.5" />
+              </span>
+            </div>
+          </button>
+        </div>
       </div>
     </header>
   );

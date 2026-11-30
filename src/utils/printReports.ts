@@ -297,6 +297,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         ...(!isBl && inv.customerAddress ? [{ label: isAr ? 'العنوان' : 'Adresse', value: inv.customerAddress }] : []),
         ...(isBl && inv.warehouseName ? [{ label: t.productWarehouseLabel, value: inv.warehouseName }] : []),
         ...(inv.notes ? [{ label: t.purchaseNotesLabel, value: inv.notes }] : []),
+        ...(inv.createdByUserName ? [{ label: t.operatorLabel, value: inv.createdByUserName }] : []),
+        ...(inv.branchName ? [{ label: t.branchMetaLabel, value: inv.branchName }] : []),
       ],
       kpis: [
         { label: t.posCartItemsCount, value: formatNumber(items.length, lang) },

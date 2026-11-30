@@ -41,6 +41,10 @@ export interface Product {
   addedDate: string;
   createdAt: string;
   updatedAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
   photos: ProductPhoto[];
 }
 
@@ -87,6 +91,8 @@ export interface ShopSettings {
   autoBackupEnabled?: boolean;
   autoBackupTime?: string;
   lastAutoBackupAt?: string;
+  adminConfigured?: boolean;
+  adminRecoveryQuestion?: string;
 }
 
 export interface ProductPayload {
@@ -156,6 +162,10 @@ export interface ProductHistoryEvent {
   quantityDelta: number;
   quantityAfter: number;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export type PosDocumentType = 'bl' | 'facture';
@@ -219,6 +229,10 @@ export interface PosInvoice {
   printCount?: number;
   convertedCreditSlipIds?: string[];
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface PosSaleItemPayload {
@@ -353,6 +367,10 @@ export interface PaymentInstrument {
   notes: string;
   createdAt: string;
   updatedAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface PaymentInstrumentPayload {
@@ -442,6 +460,10 @@ export interface CustomerPurchase {
   paymentMethod: PurchasePaymentMethod;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface Customer {
@@ -575,6 +597,10 @@ export interface SupplierPurchase {
   paymentMethod: PurchasePaymentMethod;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface Supplier {
@@ -659,6 +685,10 @@ export interface InventoryAdjustment {
   notes: string;
   adjustmentDate: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface InventoryAdjustmentPayload {
@@ -731,6 +761,10 @@ export interface PurchaseOrder {
   notes: string;
   createdAt: string;
   updatedAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface PurchaseOrderPayload {
@@ -768,6 +802,10 @@ export interface EntrySlip {
   totalCost: number;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface EntrySlipPayload {
@@ -809,6 +847,10 @@ export interface ExitSlip {
   items: ExitSlipLineItem[];
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface ExitSlipPayload {
@@ -851,6 +893,10 @@ export interface CashVoucher {
   totalAmount: number;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface CashVoucherPayload {
@@ -890,6 +936,10 @@ export interface CreditSlip {
   convertedInvoiceNumber?: string;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface CreditSlipPayload {
@@ -929,6 +979,10 @@ export interface SalesQuote {
   totalPrice: number;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface SalesQuotePayload {
@@ -969,6 +1023,10 @@ export interface ReturnSlip {
   totalAmount: number;
   notes: string;
   createdAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
 }
 
 export interface ReturnSlipPayload {
@@ -1008,6 +1066,8 @@ export interface AppFullBackupManifest {
     creditSlips?: number;
     salesQuotes?: number;
     returnSlips?: number;
+    branches?: number;
+    users?: number;
   };
 }
 
@@ -1021,6 +1081,119 @@ export interface BackupMetaConnectionRecord {
   selectedPageId: string;
   selectedIgId: string;
   updatedAt: string;
+}
+
+export type UserGender = 'male' | 'female';
+
+export type AppSectionKey =
+  | 'inventory'
+  | 'addProduct'
+  | 'caisse'
+  | 'invoices'
+  | 'portfolio'
+  | 'qrScanner'
+  | 'customers'
+  | 'suppliers'
+  | 'purchases'
+  | 'adjustments'
+  | 'warehouses'
+  | 'reports'
+  | 'calculator'
+  | 'settings';
+
+export interface UserPermissions {
+  visibleSections: Record<AppSectionKey, boolean>;
+  canCreateSales: boolean;
+  canConvertBl: boolean;
+  canManageReturns: boolean;
+  canManageCreditSlips: boolean;
+  canManageQuotes: boolean;
+  canManageCashVouchers: boolean;
+  canManagePurchases: boolean;
+  canManageExitSlips: boolean;
+  canManageProducts: boolean;
+  canDeleteRecords: boolean;
+  canViewPurchasePrices: boolean;
+  canSwitchBranch: boolean;
+}
+
+export interface Branch {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  phone: string;
+  managerName: string;
+  warehouseId: string;
+  warehouseName: string;
+  notes: string;
+  isDefault: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BranchPayload {
+  code?: string;
+  name: string;
+  address: string;
+  phone: string;
+  managerName: string;
+  warehouseId?: string;
+  notes: string;
+  isDefault?: boolean;
+  isActive?: boolean;
+}
+
+export interface AppUser {
+  id: string;
+  username: string;
+  fullName: string;
+  gender: UserGender;
+  isAdmin: boolean;
+  isActive: boolean;
+  defaultBranchId: string;
+  permissions: UserPermissions;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppUserBackupRecord extends AppUser {
+  passwordHash?: string;
+  passwordSalt?: string;
+}
+
+export interface AppUserPayload {
+  username?: string;
+  fullName: string;
+  gender: UserGender;
+  password?: string;
+  isAdmin?: boolean;
+  isActive?: boolean;
+  defaultBranchId?: string;
+  permissions: UserPermissions;
+}
+
+export interface PublicUserSummary {
+  id: string;
+  username: string;
+  fullName: string;
+  gender: UserGender;
+  defaultBranchId: string;
+  isAdmin: boolean;
+}
+
+export interface AuthSessionInfo {
+  adminConfigured: boolean;
+  adminRecoveryQuestion: string;
+  multiUserActive: boolean;
+  authenticated: boolean;
+  adminUnlocked: boolean;
+  activeUser: AppUser | null;
+  activeBranchId: string;
+  activeBranchName: string;
+  branches: Branch[];
+  usersSummary: PublicUserSummary[];
 }
 
 export interface AppFullBackupPayload {
@@ -1040,6 +1213,8 @@ export interface AppFullBackupPayload {
   creditSlips?: CreditSlip[];
   salesQuotes?: SalesQuote[];
   returnSlips?: ReturnSlip[];
+  branches?: Branch[];
+  users?: AppUserBackupRecord[];
   settings: ShopSettings;
   rawShopSettings: Array<{ key: string; value: string }>;
   metaConnections?: BackupMetaConnectionRecord[];

@@ -34,6 +34,7 @@ interface InventoryAdjustmentModalProps {
   onClose: () => void;
   onCreateAdjustment: (payload: InventoryAdjustmentPayload) => Promise<void>;
   onDeleteAdjustment: (id: string) => Promise<void>;
+  canDeleteRecords?: boolean;
   onPrintInventoryReport?: (filters: {
     warehouseId?: string;
     category?: string;
@@ -52,6 +53,7 @@ export function InventoryAdjustmentModal({
   onClose,
   onCreateAdjustment,
   onDeleteAdjustment,
+  canDeleteRecords = true,
   onPrintInventoryReport,
 }: InventoryAdjustmentModalProps) {
   const t = translations[lang];
@@ -697,6 +699,16 @@ export function InventoryAdjustmentModal({
                         .filter(Boolean)
                         .join(' · ')}
                     </p>
+                    {(adj.createdByUserName || adj.branchName) && (
+                      <p className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                        {[
+                          adj.createdByUserName ? `${t.operatorLabel}: ${adj.createdByUserName}` : '',
+                          adj.branchName ? `${t.branchMetaLabel}: ${adj.branchName}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -718,27 +730,28 @@ export function InventoryAdjustmentModal({
                       </span>
                     </div>
 
-                    {confirmDeleteId === adj.id ? (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onDeleteAdjustment(adj.id);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="rounded-xl bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white"
-                      >
-                        {t.confirmDeleteAction}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(adj.id)}
-                        aria-label={t.delete}
-                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
+                    {canDeleteRecords &&
+                      (confirmDeleteId === adj.id ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteAdjustment(adj.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="rounded-xl bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white"
+                        >
+                          {t.confirmDeleteAction}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(adj.id)}
+                          aria-label={t.delete}
+                          className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#DCE7E0] text-red-600 hover:bg-red-50 dark:border-[#1E3A2D] dark:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      ))}
                   </div>
                 </div>
               ))}

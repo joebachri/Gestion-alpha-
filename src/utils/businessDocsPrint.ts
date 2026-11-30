@@ -164,6 +164,21 @@ function renderCompanyFooterHtml(lines: string[]): string {
     .join('')}</div>`;
 }
 
+function buildAuditMetaPairs(
+  doc: { createdByUserName?: string; branchName?: string },
+  lang: Language
+): Array<{ label: string; value: string }> {
+  const isAr = lang === 'ar';
+  const pairs: Array<{ label: string; value: string }> = [];
+  if (doc.createdByUserName) {
+    pairs.push({ label: isAr ? 'المستخدم' : 'Opérateur', value: doc.createdByUserName });
+  }
+  if (doc.branchName) {
+    pairs.push({ label: isAr ? 'الفرع' : 'Succursale', value: doc.branchName });
+  }
+  return pairs;
+}
+
 // 1. BON DE COMMANDE (BC)
 export async function printPurchaseOrderDocument(
   po: PurchaseOrder,
@@ -217,6 +232,12 @@ export async function printPurchaseOrderDocument(
       <div><span class="meta-label">Devis numéro :</span> <span class="meta-val">${escapeHtml(po.devisNumber || '—')}</span></div>
       <div><span class="meta-label">Expédié à :</span> <span class="meta-val">${escapeHtml(po.shippedTo || '—')}</span></div>
       <div><span class="meta-label">Règlement :</span> <span class="meta-val">${escapeHtml(paymentMethodLabel(po.paymentMethod, lang))}</span></div>
+      ${buildAuditMetaPairs(po, lang)
+        .map(
+          (p) =>
+            `<div><span class="meta-label">${escapeHtml(p.label)} :</span> <span class="meta-val">${escapeHtml(p.value)}</span></div>`
+        )
+        .join('')}
     </div>
     <table>
       <thead>
@@ -262,6 +283,7 @@ export async function printPurchaseOrderDocument(
       { label: 'Devis numéro', value: po.devisNumber || '—' },
       { label: 'Expédié à', value: po.shippedTo || '—' },
       { label: 'Règlement', value: paymentMethodLabel(po.paymentMethod, lang) },
+      ...buildAuditMetaPairs(po, lang),
     ],
     kpis: [],
     tables: [
@@ -324,6 +346,7 @@ export async function printEntrySlipDocument(
       { label: 'N° de bon de commande', value: be.bcNumber || '—' },
       { label: "N° de bon d'ENTRÉE", value: be.beNumber },
       { label: 'Entrepôts', value: be.warehouseName || '—' },
+      ...buildAuditMetaPairs(be, lang),
     ],
     kpis: [],
     tables: [
@@ -381,6 +404,7 @@ export async function printExitSlipDocument(
       { label: 'N° de bon de commande', value: bs.bcNumber || '—' },
       { label: 'Entrepôt source', value: bs.sourceWarehouseName || '—' },
       { label: 'CLIENT : Entrepôts', value: clientWarehouseDisplay },
+      ...buildAuditMetaPairs(bs, lang),
     ],
     kpis: [],
     tables: [
@@ -444,6 +468,7 @@ export async function printCashVoucherDocument(
       },
       { label: 'Catégorie', value: expenseCategoryLabel(bcss.category, lang) },
       ...(bcss.notes ? [{ label: 'Motif / Contrepartie', value: bcss.notes }] : []),
+      ...buildAuditMetaPairs(bcss, lang),
     ],
     kpis: [{ label: 'TOTAL', value: formatCurrency(bcss.totalAmount, currency, lang) }],
     tables: [
@@ -684,6 +709,7 @@ export async function printCreditSlipDocument(
       { label: 'Client', value: slip.customerName },
       ...(slip.customerAddress ? [{ label: 'Adresse', value: slip.customerAddress }] : []),
       ...(slip.customerPhone ? [{ label: 'Téléphone', value: slip.customerPhone }] : []),
+      ...buildAuditMetaPairs(slip, lang),
     ],
     kpis: [
       { label: 'Total BCRT', value: formatCurrency(slip.totalAmount, currency, lang) },
@@ -756,6 +782,7 @@ export async function printSalesQuoteDocument(
       },
       ...(quote.customerAddress ? [{ label: 'Adresse', value: quote.customerAddress }] : []),
       ...(quote.notes ? [{ label: 'Notes', value: quote.notes }] : []),
+      ...buildAuditMetaPairs(quote, lang),
     ],
     kpis: [
       { label: 'Articles', value: formatNumber((quote.items || []).length, lang) },
@@ -856,6 +883,7 @@ export async function printReturnSlipDocument(
       ...(ret.customerAddress ? [{ label: 'Adresse', value: ret.customerAddress }] : []),
       ...(!isAvoir && warehouseName ? [{ label: 'Entrepôt', value: warehouseName }] : []),
       ...(ret.notes ? [{ label: 'Notes', value: ret.notes }] : []),
+      ...buildAuditMetaPairs(ret, lang),
     ],
     kpis: [
       { label: 'Articles', value: formatNumber((ret.items || []).length, lang) },

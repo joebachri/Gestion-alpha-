@@ -7,16 +7,19 @@ import type {
   Language,
   Product,
   ShopSettings,
+  UserPermissions,
   Warehouse,
 } from '../types';
 import { formatNumber, translations } from '../i18n';
 import { generateMonthlyDocNumber } from '../utils/docNumbers';
+import { createFullPermissions } from '../utils/permissions';
 import { printExitSlipDocument } from '../utils/businessDocsPrint';
 
 interface ExitSlipModalProps {
   isOpen: boolean;
   lang: Language;
   shopSettings: ShopSettings;
+  permissions?: UserPermissions;
   exitSlips: ExitSlip[];
   products: Product[];
   warehouses: Warehouse[];
@@ -30,6 +33,7 @@ export function ExitSlipModal({
   isOpen,
   lang,
   shopSettings,
+  permissions,
   exitSlips,
   products,
   warehouses,
@@ -41,6 +45,7 @@ export function ExitSlipModal({
   const t = translations[lang];
   const isAr = lang === 'ar';
   const today = new Date().toISOString().slice(0, 10);
+  const perms = permissions || createFullPermissions();
 
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -177,7 +182,7 @@ export function ExitSlipModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {!creating && (
+          {!creating && perms.canManageExitSlips && (
             <div className="flex justify-end">
               <button
                 type="button"
@@ -416,6 +421,16 @@ export function ExitSlipModal({
                       {bs.exitDate} · {formatNumber(bs.items.length, lang)} article(s)
                       {bs.bcNumber ? ` · BC: ${bs.bcNumber}` : ''}
                     </div>
+                    {(bs.createdByUserName || bs.branchName) && (
+                      <div className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                        {[
+                          bs.createdByUserName ? `${t.operatorLabel}: ${bs.createdByUserName}` : '',
+                          bs.branchName ? `${t.branchMetaLabel}: ${bs.branchName}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -426,14 +441,16 @@ export function ExitSlipModal({
                       <Printer className="h-4 w-4" />
                       <span>{t.reportPrintNow}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteExitSlip(bs.id)}
-                      aria-label={t.delete}
-                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {perms.canDeleteRecords && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteExitSlip(bs.id)}
+                        aria-label={t.delete}
+                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

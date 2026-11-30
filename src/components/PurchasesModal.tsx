@@ -21,11 +21,13 @@ import type {
   PurchasePaymentMethod,
   ShopSettings,
   Supplier,
+  UserPermissions,
   Warehouse,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { generateMonthlyDocNumber } from '../utils/docNumbers';
+import { createFullPermissions } from '../utils/permissions';
 import {
   printEntrySlipDocument,
   printPurchaseOrderDocument,
@@ -36,6 +38,7 @@ interface PurchasesModalProps {
   lang: Language;
   currency: string;
   shopSettings: ShopSettings;
+  permissions?: UserPermissions;
   purchaseOrders: PurchaseOrder[];
   entrySlips: EntrySlip[];
   suppliers: Supplier[];
@@ -65,6 +68,7 @@ export function PurchasesModal({
   lang,
   currency,
   shopSettings,
+  permissions,
   purchaseOrders,
   entrySlips,
   suppliers,
@@ -81,6 +85,7 @@ export function PurchasesModal({
   const t = translations[lang];
   const isAr = lang === 'ar';
   const today = new Date().toISOString().slice(0, 10);
+  const perms = permissions || createFullPermissions();
 
   const [tab, setTab] = useState<'bc' | 'be'>('bc');
   const [creating, setCreating] = useState(false);
@@ -447,7 +452,7 @@ export function PurchasesModal({
               </button>
             </div>
 
-            {tab === 'bc' && !creating && (
+            {tab === 'bc' && !creating && perms.canManagePurchases && (
               <button
                 type="button"
                 onClick={() => {
@@ -463,7 +468,7 @@ export function PurchasesModal({
 
             {tab === 'be' && !creatingBe && (
               <div className="flex flex-wrap items-center gap-2">
-                {onOpenNewArticle && (
+                {onOpenNewArticle && perms.canManageProducts && (
                   <button
                     type="button"
                     onClick={onOpenNewArticle}
@@ -473,17 +478,19 @@ export function PurchasesModal({
                     <span>{t.beOpenNewArticleBtn}</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetBeForm();
-                    setCreatingBe(true);
-                  }}
-                  className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>{t.beNewButton}</span>
-                </button>
+                {perms.canManagePurchases && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetBeForm();
+                      setCreatingBe(true);
+                    }}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{t.beNewButton}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1279,6 +1286,16 @@ export function PurchasesModal({
                               {formatCurrency(displayTtc, currency, lang)}
                             </strong>
                           </div>
+                          {(po.createdByUserName || po.branchName) && (
+                            <div className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                              {[
+                                po.createdByUserName ? `${t.operatorLabel}: ${po.createdByUserName}` : '',
+                                po.branchName ? `${t.branchMetaLabel}: ${po.branchName}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <button
@@ -1289,14 +1306,16 @@ export function PurchasesModal({
                             <Printer className="h-4 w-4" />
                             <span>{t.reportPrintNow}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDeletePurchaseOrder(po.id)}
-                            aria-label={t.delete}
-                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {perms.canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => void onDeletePurchaseOrder(po.id)}
+                              aria-label={t.delete}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       </div>
                       );
@@ -1326,6 +1345,16 @@ export function PurchasesModal({
                           {be.entryDate} · {be.supplierName || '—'} · {be.warehouseName || '—'} · Qté:{' '}
                           {formatNumber(be.quantity, lang)}
                         </div>
+                        {(be.createdByUserName || be.branchName) && (
+                          <div className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {[
+                              be.createdByUserName ? `${t.operatorLabel}: ${be.createdByUserName}` : '',
+                              be.branchName ? `${t.branchMetaLabel}: ${be.branchName}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -1336,14 +1365,16 @@ export function PurchasesModal({
                           <Printer className="h-4 w-4" />
                           <span>{t.reportPrintNow}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteEntrySlip(be.id)}
-                          aria-label={t.delete}
-                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {perms.canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteEntrySlip(be.id)}
+                            aria-label={t.delete}
+                            className="flex h-10 w-10 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-900/40 dark:bg-[#0F2119] dark:text-red-400"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

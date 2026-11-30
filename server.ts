@@ -1,14 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import * as XLSX from 'xlsx';
 import { localizeProduct, populateBilingualProductFields } from './src/utils/productTranslation.ts';
-import type { AppFullBackupPayload } from './src/types.ts';
+import type {
+  AppFullBackupPayload,
+  AppUserBackupRecord,
+  Branch,
+  UserGender,
+  UserPermissions,
+} from './src/types.ts';
+import { createFullPermissions, normalizeUserPermissions } from './src/utils/permissions.ts';
 import {
   extractSeqFromMonthlyNumber,
   generateMonthlyDocNumber,
@@ -54,6 +62,10 @@ interface ProductRow {
   added_date: string;
   created_at: string;
   updated_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface PhotoRow {
@@ -178,6 +190,10 @@ interface SalesInvoiceRow {
   notes: string;
   print_count: number;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface PurchaseOrderRow {
@@ -200,6 +216,10 @@ interface PurchaseOrderRow {
   notes: string;
   created_at: string;
   updated_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface EntrySlipRow {
@@ -220,6 +240,10 @@ interface EntrySlipRow {
   total_cost: number;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface ExitSlipRow {
@@ -235,6 +259,10 @@ interface ExitSlipRow {
   items_json: string;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface CashVoucherRow {
@@ -247,6 +275,10 @@ interface CashVoucherRow {
   total_amount: number;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface CreditSlipRow {
@@ -265,6 +297,10 @@ interface CreditSlipRow {
   converted_invoice_number: string;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface SalesQuoteRow {
@@ -279,6 +315,10 @@ interface SalesQuoteRow {
   total_price: number;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface ReturnSlipRow {
@@ -296,6 +336,10 @@ interface ReturnSlipRow {
   total_amount: number;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface WarehouseRow {
@@ -344,6 +388,10 @@ interface SupplierPurchaseRow {
   payment_method: string;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface SupplierGalleryRow {
@@ -380,6 +428,10 @@ interface InventoryAdjustmentRow {
   notes: string;
   adjustment_date: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface ProductHistoryRow {
@@ -391,6 +443,10 @@ interface ProductHistoryRow {
   quantity_delta: number;
   quantity_after: number;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface PaymentInstrumentRow {
@@ -412,6 +468,55 @@ interface PaymentInstrumentRow {
   notes: string;
   created_at: string;
   updated_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
+}
+
+interface BranchRow {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  phone: string;
+  manager_name: string;
+  warehouse_id: string;
+  warehouse_name: string;
+  notes: string;
+  is_active: number;
+  is_default: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AppUserRow {
+  id: string;
+  username: string;
+  full_name: string;
+  gender: string;
+  password_hash: string;
+  password_salt: string;
+  is_admin: number;
+  is_active: number;
+  default_branch_id: string;
+  permissions_json: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AuthSessionRow {
+  token: string;
+  session_type: string;
+  user_id: string;
+  user_name: string;
+  user_gender: string;
+  is_admin: number;
+  admin_unlocked: number;
+  active_branch_id: string;
+  active_branch_name: string;
+  created_at: string;
+  expires_at: string;
 }
 
 const DATA_DIR = process.env.DATA_DIR?.trim()
@@ -791,6 +896,51 @@ db.exec(`
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS branches (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    manager_name TEXT NOT NULL DEFAULT '',
+    warehouse_id TEXT NOT NULL DEFAULT '',
+    warehouse_name TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS app_users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    full_name TEXT NOT NULL,
+    gender TEXT NOT NULL DEFAULT 'male',
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    default_branch_id TEXT NOT NULL DEFAULT '',
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS auth_sessions (
+    token TEXT PRIMARY KEY,
+    session_type TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    user_name TEXT NOT NULL DEFAULT '',
+    user_gender TEXT NOT NULL DEFAULT 'male',
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    admin_unlocked INTEGER NOT NULL DEFAULT 0,
+    active_branch_id TEXT NOT NULL DEFAULT '',
+    active_branch_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
 `);
 
 const productTableColumns = (
@@ -930,6 +1080,209 @@ if (!customerPurchaseColumns.includes('credit_amount')) {
   db.exec('ALTER TABLE customer_purchases ADD COLUMN credit_amount REAL NOT NULL DEFAULT 0');
 }
 
+const AUDIT_TABLES = [
+  'products',
+  'product_history',
+  'sales_invoices',
+  'payment_instruments',
+  'inventory_adjustments',
+  'purchase_orders',
+  'entry_slips',
+  'exit_slips',
+  'cash_vouchers',
+  'credit_slips',
+  'sales_quotes',
+  'return_slips',
+  'customer_purchases',
+  'customer_credit_transactions',
+  'supplier_purchases',
+] as const;
+
+for (const table of AUDIT_TABLES) {
+  const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map(
+    (col) => col.name
+  );
+  if (!cols.includes('created_by_user_id')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN created_by_user_id TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.includes('created_by_user_name')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN created_by_user_name TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.includes('branch_id')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN branch_id TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!cols.includes('branch_name')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN branch_name TEXT NOT NULL DEFAULT ''`);
+  }
+}
+
+interface AuditContext {
+  authenticated: boolean;
+  token: string;
+  userId: string;
+  userName: string;
+  gender: UserGender;
+  branchId: string;
+  branchName: string;
+  isAdmin: boolean;
+  adminUnlocked: boolean;
+  permissions: UserPermissions | null;
+}
+
+const auditContextStorage = new AsyncLocalStorage<AuditContext>();
+
+function getCurrentAudit(): AuditContext {
+  return (
+    auditContextStorage.getStore() || {
+      authenticated: false,
+      token: '',
+      userId: '',
+      userName: '',
+      gender: 'male',
+      branchId: '',
+      branchName: '',
+      isAdmin: false,
+      adminUnlocked: false,
+      permissions: null,
+    }
+  );
+}
+
+function stampAudit(table: (typeof AUDIT_TABLES)[number], rowId: string): void {
+  const audit = getCurrentAudit();
+  if (!rowId) return;
+  if (!audit.userId && !audit.userName && !audit.branchId && !audit.branchName) return;
+  db.prepare(
+    `UPDATE ${table}
+     SET created_by_user_id = ?, created_by_user_name = ?, branch_id = ?, branch_name = ?
+     WHERE id = ?`
+  ).run(audit.userId || '', audit.userName || '', audit.branchId || '', audit.branchName || '', rowId);
+}
+
+function hashSecret(plain: string, saltHex?: string): { hash: string; salt: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return { hash, salt };
+}
+
+function verifySecret(plain: string, expectedHash: string, salt: string): boolean {
+  if (!plain || !expectedHash || !salt) return false;
+  try {
+    const derived = crypto.scryptSync(plain, salt, 64);
+    const expectedBuf = Buffer.from(expectedHash, 'hex');
+    if (derived.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function safeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeRecoveryAnswer(raw: string): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function generateRecoveryKeyCode(): string {
+  const raw = crypto.randomBytes(6).toString('hex').toUpperCase();
+  return `GA-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+
+function getShopSetting(key: string): string {
+  const row = db.prepare('SELECT value FROM shop_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row?.value ?? '';
+}
+
+function setShopSetting(key: string, value: string): void {
+  db.prepare('INSERT OR REPLACE INTO shop_settings (key, value) VALUES (?, ?)').run(key, value);
+}
+
+function isAdminConfigured(): boolean {
+  const hash = getShopSetting('admin_password_hash');
+  const salt = getShopSetting('admin_password_salt');
+  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+  return Boolean((hash && salt) || envPass);
+}
+
+function verifyAdminPassword(candidate: string): boolean {
+  const trimmed = String(candidate || '');
+  if (!trimmed) return false;
+  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+  if (envPass && safeEqualStrings(trimmed, envPass)) return true;
+  const hash = getShopSetting('admin_password_hash');
+  const salt = getShopSetting('admin_password_salt');
+  return verifySecret(trimmed, hash, salt);
+}
+
+function isMultiUserActive(): boolean {
+  const cntRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM app_users WHERE is_active = 1')
+    .get() as { cnt: number };
+  return (Number(cntRow?.cnt) || 0) > 0;
+}
+
+function generateNextBranchCode(): string {
+  const rows = db.prepare("SELECT code FROM branches WHERE code LIKE 'SUC%'").all() as Array<{
+    code: string;
+  }>;
+  let maxNum = 0;
+  for (const row of rows) {
+    const suffix = row.code.slice(3);
+    if (/^\d+$/.test(suffix)) {
+      const parsed = Number.parseInt(suffix, 10);
+      if (parsed > maxNum) maxNum = parsed;
+    }
+  }
+  return `SUC${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+function mapBranchRow(row: BranchRow): Branch {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    address: row.address || '',
+    phone: row.phone || '',
+    managerName: row.manager_name || '',
+    warehouseId: row.warehouse_id || '',
+    warehouseName: row.warehouse_name || '',
+    notes: row.notes || '',
+    isActive: Boolean(row.is_active),
+    isDefault: Boolean(row.is_default),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAppUserRow(row: AppUserRow) {
+  let parsedPerms: unknown = null;
+  try {
+    parsedPerms = JSON.parse(row.permissions_json || '{}');
+  } catch {
+    parsedPerms = null;
+  }
+  const isAdmin = Boolean(row.is_admin);
+  return {
+    id: row.id,
+    username: row.username,
+    fullName: row.full_name,
+    gender: (row.gender === 'female' ? 'female' : 'male') as UserGender,
+    isAdmin,
+    isActive: Boolean(row.is_active),
+    defaultBranchId: row.default_branch_id || '',
+    permissions: normalizeUserPermissions(parsedPerms, isAdmin),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 interface CustomerRow {
   id: string;
   code: string;
@@ -971,6 +1324,10 @@ interface CustomerPurchaseRow {
   payment_method: string;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface CustomerGalleryRow {
@@ -993,6 +1350,10 @@ interface CustomerCreditTransactionRow {
   reference: string;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
 }
 
 interface StoredMetaPage {
@@ -1355,11 +1716,26 @@ function logProductHistory(
   quantityAfter: number,
   createdAt = new Date().toISOString()
 ): void {
+  const audit = getCurrentAudit();
   db.prepare(
     `INSERT INTO product_history (
-      id, product_id, event_type, summary, details, quantity_delta, quantity_after, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(crypto.randomUUID(), productId, eventType, summary, details, quantityDelta, quantityAfter, createdAt);
+      id, product_id, event_type, summary, details, quantity_delta, quantity_after, created_at,
+      created_by_user_id, created_by_user_name, branch_id, branch_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    crypto.randomUUID(),
+    productId,
+    eventType,
+    summary,
+    details,
+    quantityDelta,
+    quantityAfter,
+    createdAt,
+    audit.userId || '',
+    audit.userName || '',
+    audit.branchId || '',
+    audit.branchName || ''
+  );
 }
 
 function ensureDefaultWarehouse(): WarehouseRow {
@@ -1387,7 +1763,42 @@ function ensureDefaultWarehouse(): WarehouseRow {
   return db.prepare('SELECT * FROM warehouses WHERE id = ?').get(id) as WarehouseRow;
 }
 
+function ensureDefaultBranch(): BranchRow {
+  const existingDefault = db
+    .prepare('SELECT * FROM branches WHERE is_default = 1 AND is_active = 1 LIMIT 1')
+    .get() as BranchRow | undefined;
+  if (existingDefault) return existingDefault;
+
+  const anyActive = db
+    .prepare('SELECT * FROM branches WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1')
+    .get() as BranchRow | undefined;
+  if (anyActive) {
+    db.prepare('UPDATE branches SET is_default = 1 WHERE id = ?').run(anyActive.id);
+    return { ...anyActive, is_default: 1 };
+  }
+
+  const anyBranch = db.prepare('SELECT * FROM branches ORDER BY created_at ASC LIMIT 1').get() as
+    | BranchRow
+    | undefined;
+  if (anyBranch) {
+    db.prepare('UPDATE branches SET is_default = 1, is_active = 1 WHERE id = ?').run(anyBranch.id);
+    return { ...anyBranch, is_default: 1, is_active: 1 };
+  }
+
+  const wh = ensureDefaultWarehouse();
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  db.prepare(
+    `INSERT INTO branches (
+      id, code, name, address, phone, manager_name, warehouse_id, warehouse_name,
+      notes, is_active, is_default, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`
+  ).run(id, 'SUC0001', 'Succursale Principale', wh.address || '', wh.phone || '', wh.manager_name || '', wh.id, wh.name, '', now, now);
+  return db.prepare('SELECT * FROM branches WHERE id = ?').get(id) as BranchRow;
+}
+
 const defaultWh = ensureDefaultWarehouse();
+ensureDefaultBranch();
 db.prepare("UPDATE products SET warehouse_id = ?, warehouse_name = ? WHERE warehouse_id = ''").run(
   defaultWh.id,
   defaultWh.name
@@ -1598,6 +2009,10 @@ function mapSuppliersWithPurchases(rows: SupplierRow[]) {
       paymentMethod: p.payment_method || 'cash',
       notes: p.notes || '',
       createdAt: p.created_at,
+      createdByUserId: p.created_by_user_id || '',
+      createdByUserName: p.created_by_user_name || '',
+      branchId: p.branch_id || '',
+      branchName: p.branch_name || '',
     }));
     const gallery = (galleryStmt.all(row.id) as SupplierGalleryRow[]).map((g) => ({
       id: g.id,
@@ -1667,6 +2082,10 @@ function mapAdjustmentRow(row: InventoryAdjustmentRow) {
     notes: row.notes || '',
     adjustmentDate: row.adjustment_date,
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1773,6 +2192,10 @@ function mapSalesInvoiceRow(row: SalesInvoiceRow) {
     notes: row.notes || '',
     printCount: Number(row.print_count) || 0,
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1797,6 +2220,10 @@ function mapPurchaseOrderRow(row: PurchaseOrderRow) {
     notes: row.notes || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1819,6 +2246,10 @@ function mapEntrySlipRow(row: EntrySlipRow) {
     totalCost: Number(row.total_cost) || 0,
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1836,6 +2267,10 @@ function mapExitSlipRow(row: ExitSlipRow) {
     items: safeParseJsonArray(row.items_json),
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1850,6 +2285,10 @@ function mapCashVoucherRow(row: CashVoucherRow) {
     totalAmount: Number(row.total_amount) || 0,
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1870,6 +2309,10 @@ function mapCreditSlipRow(row: CreditSlipRow) {
     convertedInvoiceNumber: row.converted_invoice_number || '',
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1886,6 +2329,10 @@ function mapSalesQuoteRow(row: SalesQuoteRow) {
     totalPrice: Number(row.total_price) || 0,
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1909,6 +2356,10 @@ function mapReturnSlipRow(row: ReturnSlipRow) {
     totalAmount: Number(row.total_amount) || 0,
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -1936,6 +2387,10 @@ function mapPaymentInstrumentRow(row: PaymentInstrumentRow) {
     notes: row.notes || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -2033,6 +2488,10 @@ function mapProductHistoryRow(row: ProductHistoryRow) {
     quantityDelta: row.quantity_delta,
     quantityAfter: row.quantity_after,
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
   };
 }
 
@@ -2081,6 +2540,10 @@ function mapProductsWithPhotos(rows: ProductRow[]) {
       addedDate: row.added_date,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      createdByUserId: row.created_by_user_id || '',
+      createdByUserName: row.created_by_user_name || '',
+      branchId: row.branch_id || '',
+      branchName: row.branch_name || '',
       photos,
     };
   });
@@ -2270,6 +2733,10 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       paymentMethod: p.payment_method || 'cash',
       notes: p.notes || '',
       createdAt: p.created_at,
+      createdByUserId: p.created_by_user_id || '',
+      createdByUserName: p.created_by_user_name || '',
+      branchId: p.branch_id || '',
+      branchName: p.branch_name || '',
     }));
     const gallery = (galleryStmt.all(row.id) as CustomerGalleryRow[]).map((g) => ({
       id: g.id,
@@ -2290,6 +2757,10 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       reference: tx.reference || '',
       notes: tx.notes || '',
       createdAt: tx.created_at,
+      createdByUserId: tx.created_by_user_id || '',
+      createdByUserName: tx.created_by_user_name || '',
+      branchId: tx.branch_id || '',
+      branchName: tx.branch_name || '',
     }));
     const limitMad = Math.max(0, Number(row.credit_limit_mad) || 0);
     const thresholdPct = Number(row.credit_alert_threshold_pct);
@@ -2773,7 +3244,1240 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '100mb' }));
 
+  const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+  const extractBearerToken = (req: Request): string => {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ')) return '';
+    return auth.slice(7).trim();
+  };
+
+  const cleanupExpiredSessions = () => {
+    const now = new Date().toISOString();
+    db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(now);
+  };
+
+  const resolveAuditContextForRequest = (req: Request): AuditContext => {
+    cleanupExpiredSessions();
+    const defBranch = ensureDefaultBranch();
+    const token = extractBearerToken(req);
+    if (!token) {
+      return {
+        authenticated: false,
+        token: '',
+        userId: '',
+        userName: '',
+        gender: 'male',
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+        isAdmin: false,
+        adminUnlocked: false,
+        permissions: null,
+      };
+    }
+
+    const session = db
+      .prepare('SELECT * FROM auth_sessions WHERE token = ?')
+      .get(token) as AuthSessionRow | undefined;
+    if (!session) {
+      return {
+        authenticated: false,
+        token: '',
+        userId: '',
+        userName: '',
+        gender: 'male',
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+        isAdmin: false,
+        adminUnlocked: false,
+        permissions: null,
+      };
+    }
+
+    let branchId = session.active_branch_id || defBranch.id;
+    let branchName = session.active_branch_name || defBranch.name;
+    if (branchId) {
+      const bRow = db
+        .prepare('SELECT id, name, is_active FROM branches WHERE id = ?')
+        .get(branchId) as { id: string; name: string; is_active: number } | undefined;
+      if (bRow && bRow.is_active) {
+        branchId = bRow.id;
+        branchName = bRow.name;
+      } else {
+        branchId = defBranch.id;
+        branchName = defBranch.name;
+      }
+    }
+
+    if (session.session_type === 'admin') {
+      return {
+        authenticated: true,
+        token: session.token,
+        userId: session.user_id || 'admin',
+        userName: session.user_name || 'Administrateur',
+        gender: session.user_gender === 'female' ? 'female' : 'male',
+        branchId,
+        branchName,
+        isAdmin: true,
+        adminUnlocked: Boolean(session.admin_unlocked) || !isAdminConfigured(),
+        permissions: createFullPermissions(),
+      };
+    }
+
+    const userRow = session.user_id
+      ? (db.prepare('SELECT * FROM app_users WHERE id = ?').get(session.user_id) as
+          | AppUserRow
+          | undefined)
+      : undefined;
+    if (!userRow || !userRow.is_active) {
+      db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(session.token);
+      return {
+        authenticated: false,
+        token: '',
+        userId: '',
+        userName: '',
+        gender: 'male',
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+        isAdmin: false,
+        adminUnlocked: false,
+        permissions: null,
+      };
+    }
+
+    const mappedUser = mapAppUserRow(userRow);
+    return {
+      authenticated: true,
+      token: session.token,
+      userId: mappedUser.id,
+      userName: mappedUser.fullName,
+      gender: mappedUser.gender,
+      branchId,
+      branchName,
+      isAdmin: mappedUser.isAdmin,
+      adminUnlocked: Boolean(session.admin_unlocked),
+      permissions: mappedUser.permissions,
+    };
+  };
+
+  const buildAuthStatusPayload = (ctx: AuditContext) => {
+    const defBranch = ensureDefaultBranch();
+    const branches = (
+      db
+        .prepare('SELECT * FROM branches WHERE is_active = 1 ORDER BY is_default DESC, created_at ASC')
+        .all() as BranchRow[]
+    ).map(mapBranchRow);
+    const activeUsers = (
+      db
+        .prepare('SELECT * FROM app_users WHERE is_active = 1 ORDER BY is_admin DESC, full_name ASC')
+        .all() as AppUserRow[]
+    ).map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.full_name,
+      gender: (u.gender === 'female' ? 'female' : 'male') as UserGender,
+      defaultBranchId: u.default_branch_id || defBranch.id,
+      isAdmin: Boolean(u.is_admin),
+    }));
+
+    const activeUserRecord =
+      ctx.authenticated && ctx.userId && ctx.userId !== 'admin'
+        ? (() => {
+            const row = db
+              .prepare('SELECT * FROM app_users WHERE id = ?')
+              .get(ctx.userId) as AppUserRow | undefined;
+            return row ? mapAppUserRow(row) : null;
+          })()
+        : ctx.authenticated && ctx.isAdmin
+          ? {
+              id: 'admin',
+              username: 'admin',
+              fullName: ctx.userName || 'Administrateur',
+              gender: ctx.gender,
+              isAdmin: true,
+              isActive: true,
+              defaultBranchId: ctx.branchId || defBranch.id,
+              permissions: createFullPermissions(),
+              createdAt: '',
+              updatedAt: '',
+            }
+          : null;
+
+    return {
+      adminConfigured: isAdminConfigured(),
+      adminRecoveryQuestion: getShopSetting('admin_recovery_question'),
+      multiUserActive: activeUsers.length > 0,
+      authenticated: ctx.authenticated,
+      adminUnlocked: ctx.adminUnlocked || !isAdminConfigured(),
+      activeUser: activeUserRecord,
+      activeBranchId: ctx.branchId || defBranch.id,
+      activeBranchName: ctx.branchName || defBranch.name,
+      branches,
+      usersSummary: activeUsers,
+    };
+  };
+
+  const createSessionRow = (params: {
+    sessionType: 'admin' | 'user';
+    userId: string;
+    userName: string;
+    gender: UserGender;
+    isAdmin: boolean;
+    adminUnlocked: boolean;
+    branchId: string;
+    branchName: string;
+  }): string => {
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+    db.prepare(
+      `INSERT INTO auth_sessions (
+        token, session_type, user_id, user_name, user_gender,
+        is_admin, admin_unlocked, active_branch_id, active_branch_name, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      token,
+      params.sessionType,
+      params.userId,
+      params.userName,
+      params.gender,
+      params.isAdmin ? 1 : 0,
+      params.adminUnlocked ? 1 : 0,
+      params.branchId,
+      params.branchName,
+      now.toISOString(),
+      expiresAt
+    );
+    return token;
+  };
+
+  const isPublicApiRoute = (method: string, routePath: string): boolean => {
+    if (method === 'GET' && routePath === '/health') return true;
+    if (method === 'GET' && routePath === '/settings') return true;
+    if (method === 'GET' && routePath === '/products/by-qr') return true;
+    if (method === 'GET' && /^\/products\/[^/]+\/digital-file$/.test(routePath)) return true;
+    if (method === 'GET' && routePath.startsWith('/media/temp/')) return true;
+    if (routePath === '/auth/status' && method === 'GET') return true;
+    if (
+      method === 'POST' &&
+      [
+        '/auth/login',
+        '/auth/logout',
+        '/auth/admin/setup',
+        '/auth/admin/unlock',
+        '/auth/admin/lock',
+        '/auth/admin/recover',
+        '/auth/admin/login',
+      ].includes(routePath)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const hasPermissionForRoute = (
+    method: string,
+    routePath: string,
+    perms: UserPermissions
+  ): boolean => {
+    if (method === 'DELETE') {
+      if (
+        routePath.startsWith('/auth/') ||
+        routePath.startsWith('/branches/') ||
+        routePath.startsWith('/users/')
+      ) {
+        return true;
+      }
+      return Boolean(perms.canDeleteRecords);
+    }
+    if (method === 'POST' && (routePath === '/pos/sales' || routePath === '/pos/bl-sequence')) {
+      return Boolean(perms.canCreateSales);
+    }
+    if (method === 'POST' && /^\/pos\/sales\/[^/]+\/convert$/.test(routePath)) {
+      return Boolean(perms.canConvertBl);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/products' ||
+        routePath === '/products/import' ||
+        routePath.startsWith('/products/'))
+    ) {
+      return Boolean(perms.canManageProducts);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/warehouses' || routePath.startsWith('/warehouses/'))
+    ) {
+      return Boolean(perms.visibleSections?.warehouses);
+    }
+    if (method === 'POST' && routePath === '/adjustments') {
+      return Boolean(perms.visibleSections?.adjustments || perms.canManageProducts);
+    }
+    if (method === 'POST' && routePath === '/exit-slips') {
+      return Boolean(perms.canManageExitSlips);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/purchase-orders' || routePath === '/entry-slips')
+    ) {
+      return Boolean(perms.canManagePurchases);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/suppliers' || routePath.startsWith('/suppliers/'))
+    ) {
+      return Boolean(perms.visibleSections?.suppliers || perms.canManagePurchases);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/customers' || routePath.startsWith('/customers/'))
+    ) {
+      return Boolean(perms.visibleSections?.customers || perms.canCreateSales);
+    }
+    if (method === 'POST' && (routePath === '/credit-slips' || routePath.startsWith('/credit-slips/'))) {
+      return Boolean(perms.canManageCreditSlips);
+    }
+    if (method === 'POST' && routePath === '/sales-quotes') {
+      return Boolean(perms.canManageQuotes);
+    }
+    if (method === 'POST' && routePath === '/return-slips') {
+      return Boolean(perms.canManageReturns);
+    }
+    if (method === 'POST' && routePath === '/cash-vouchers') {
+      return Boolean(perms.canManageCashVouchers);
+    }
+    if (
+      (method === 'POST' || method === 'PUT') &&
+      (routePath === '/payment-instruments' || routePath.startsWith('/payment-instruments/'))
+    ) {
+      return Boolean(perms.visibleSections?.portfolio || perms.canCreateSales);
+    }
+    if (method === 'POST' && routePath === '/auth/switch-branch') {
+      return Boolean(perms.canSwitchBranch);
+    }
+    if (method === 'GET' && (routePath.startsWith('/export/') || routePath === '/backup/export-zip')) {
+      return Boolean(
+        perms.visibleSections?.reports ||
+          perms.visibleSections?.inventory ||
+          perms.visibleSections?.settings
+      );
+    }
+    return true;
+  };
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const ctx = resolveAuditContextForRequest(req);
+    const routePath = req.path || '/';
+    const method = req.method.toUpperCase();
+    const multiUser = isMultiUserActive();
+    const adminConf = isAdminConfigured();
+
+    if (!isPublicApiRoute(method, routePath)) {
+      if (multiUser && !ctx.authenticated) {
+        res.status(401).json({ error: 'AUTH_REQUIRED' });
+        return;
+      }
+
+      const isAdminOnlyRoute =
+        (method === 'PUT' && routePath === '/settings') ||
+        (routePath === '/auth/admin/update' && method === 'PUT') ||
+        ((method === 'POST' || method === 'PUT' || method === 'DELETE') &&
+          (routePath === '/branches' || routePath.startsWith('/branches/'))) ||
+        (routePath === '/users' || routePath.startsWith('/users/')) ||
+        (method === 'POST' && routePath.startsWith('/backup/restore-zip'));
+
+      if (isAdminOnlyRoute) {
+        const hasAdminAccess = adminConf ? ctx.adminUnlocked : !multiUser || ctx.isAdmin;
+        if (!hasAdminAccess) {
+          res.status(403).json({ error: 'ADMIN_REQUIRED' });
+          return;
+        }
+      }
+
+      if (ctx.authenticated && !ctx.isAdmin && ctx.permissions) {
+        if (!hasPermissionForRoute(method, routePath, ctx.permissions)) {
+          res.status(403).json({ error: 'FORBIDDEN_PERMISSION' });
+          return;
+        }
+      }
+    }
+
+    auditContextStorage.run(ctx, () => next());
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
+  // --- Auth, Admin Lock, Multi-Branch & Multi-User Routes ---
+  app.get('/api/auth/status', (_req: Request, res: Response) => {
+    res.json(buildAuthStatusPayload(getCurrentAudit()));
+  });
+
+  app.post('/api/auth/admin/setup', (req: Request, res: Response) => {
+    if (isAdminConfigured()) {
+      res.status(409).json({ error: 'ADMIN_ALREADY_CONFIGURED' });
+      return;
+    }
+    const body = req.body as {
+      password?: string;
+      recoveryQuestion?: string;
+      recoveryAnswer?: string;
+    };
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const recoveryQuestion =
+      typeof body?.recoveryQuestion === 'string' ? body.recoveryQuestion.trim().slice(0, 160) : '';
+    const recoveryAnswer = normalizeRecoveryAnswer(body?.recoveryAnswer || '');
+
+    if (password.length < 4) {
+      res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+    if (!recoveryQuestion || !recoveryAnswer) {
+      res.status(400).json({ error: 'RECOVERY_QA_REQUIRED' });
+      return;
+    }
+
+    const pwdHashed = hashSecret(password);
+    const ansHashed = hashSecret(recoveryAnswer);
+    const recoveryKey = generateRecoveryKeyCode();
+    const keyHashed = hashSecret(recoveryKey.toUpperCase());
+
+    const tx = db.transaction(() => {
+      setShopSetting('admin_password_hash', pwdHashed.hash);
+      setShopSetting('admin_password_salt', pwdHashed.salt);
+      setShopSetting('admin_recovery_question', recoveryQuestion);
+      setShopSetting('admin_recovery_answer_hash', ansHashed.hash);
+      setShopSetting('admin_recovery_answer_salt', ansHashed.salt);
+      setShopSetting('admin_recovery_key_hash', keyHashed.hash);
+      setShopSetting('admin_recovery_key_salt', keyHashed.salt);
+    });
+    tx();
+
+    const cur = getCurrentAudit();
+    let token = cur.token;
+    if (token) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    } else {
+      const defBranch = ensureDefaultBranch();
+      token = createSessionRow({
+        sessionType: 'admin',
+        userId: 'admin',
+        userName: 'Administrateur',
+        gender: 'male',
+        isAdmin: true,
+        adminUnlocked: true,
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+      });
+    }
+
+    const updatedCtx: AuditContext = {
+      ...cur,
+      authenticated: true,
+      token,
+      userId: cur.userId || 'admin',
+      userName: cur.userName || 'Administrateur',
+      isAdmin: cur.userId ? cur.isAdmin : true,
+      adminUnlocked: true,
+    };
+
+    res.status(201).json({
+      ok: true,
+      token,
+      recoveryKey,
+      auth: buildAuthStatusPayload(updatedCtx),
+    });
+  });
+
+  app.post('/api/auth/admin/unlock', (req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const body = req.body as { password?: string };
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!verifyAdminPassword(password)) {
+      res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
+      return;
+    }
+
+    const cur = getCurrentAudit();
+    let token = cur.token;
+    if (token && cur.authenticated) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    } else {
+      const defBranch = ensureDefaultBranch();
+      token = createSessionRow({
+        sessionType: 'admin',
+        userId: 'admin',
+        userName: 'Administrateur',
+        gender: 'male',
+        isAdmin: true,
+        adminUnlocked: true,
+        branchId: cur.branchId || defBranch.id,
+        branchName: cur.branchName || defBranch.name,
+      });
+    }
+
+    const nextCtx: AuditContext = {
+      ...cur,
+      authenticated: true,
+      token,
+      userId: cur.authenticated && cur.userId ? cur.userId : 'admin',
+      userName: cur.authenticated && cur.userName ? cur.userName : 'Administrateur',
+      isAdmin: cur.authenticated ? cur.isAdmin : true,
+      adminUnlocked: true,
+    };
+
+    res.json({
+      ok: true,
+      token,
+      auth: buildAuthStatusPayload(nextCtx),
+    });
+  });
+
+  app.post('/api/auth/admin/login', (req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const body = req.body as { password?: string; branchId?: string };
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!verifyAdminPassword(password)) {
+      res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
+      return;
+    }
+
+    const defBranch = ensureDefaultBranch();
+    const requestedBranch =
+      typeof body?.branchId === 'string' && body.branchId.trim()
+        ? (db
+            .prepare('SELECT * FROM branches WHERE id = ? AND is_active = 1')
+            .get(body.branchId.trim()) as BranchRow | undefined)
+        : undefined;
+    const branch = requestedBranch || defBranch;
+
+    const token = createSessionRow({
+      sessionType: 'admin',
+      userId: 'admin',
+      userName: 'Administrateur',
+      gender: 'male',
+      isAdmin: true,
+      adminUnlocked: true,
+      branchId: branch.id,
+      branchName: branch.name,
+    });
+
+    const nextCtx: AuditContext = {
+      authenticated: true,
+      token,
+      userId: 'admin',
+      userName: 'Administrateur',
+      gender: 'male',
+      branchId: branch.id,
+      branchName: branch.name,
+      isAdmin: true,
+      adminUnlocked: true,
+      permissions: createFullPermissions(),
+    };
+
+    res.json({
+      ok: true,
+      token,
+      auth: buildAuthStatusPayload(nextCtx),
+    });
+  });
+
+  app.post('/api/auth/admin/lock', (_req: Request, res: Response) => {
+    const cur = getCurrentAudit();
+    if (cur.token) {
+      const session = db
+        .prepare('SELECT session_type FROM auth_sessions WHERE token = ?')
+        .get(cur.token) as { session_type: string } | undefined;
+      if (session?.session_type === 'admin' && !isMultiUserActive()) {
+        db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(cur.token);
+        const defBranch = ensureDefaultBranch();
+        res.json({
+          ok: true,
+          token: '',
+          auth: buildAuthStatusPayload({
+            authenticated: false,
+            token: '',
+            userId: '',
+            userName: '',
+            gender: 'male',
+            branchId: defBranch.id,
+            branchName: defBranch.name,
+            isAdmin: false,
+            adminUnlocked: false,
+            permissions: null,
+          }),
+        });
+        return;
+      }
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 0 WHERE token = ?').run(cur.token);
+    }
+    res.json({
+      ok: true,
+      token: cur.token,
+      auth: buildAuthStatusPayload({ ...cur, adminUnlocked: false }),
+    });
+  });
+
+  app.post('/api/auth/admin/recover', (req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const body = req.body as {
+      method?: 'security_question' | 'recovery_key';
+      answer?: string;
+      recoveryKey?: string;
+      newPassword?: string;
+    };
+    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    if (newPassword.length < 4) {
+      res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+
+    let verified = false;
+    if (body?.method === 'recovery_key' || (body?.recoveryKey && !body?.answer)) {
+      const keyCandidate = String(body?.recoveryKey || '').trim().toUpperCase();
+      verified = verifySecret(
+        keyCandidate,
+        getShopSetting('admin_recovery_key_hash'),
+        getShopSetting('admin_recovery_key_salt')
+      );
+    } else {
+      const ansCandidate = normalizeRecoveryAnswer(body?.answer || '');
+      verified = verifySecret(
+        ansCandidate,
+        getShopSetting('admin_recovery_answer_hash'),
+        getShopSetting('admin_recovery_answer_salt')
+      );
+    }
+
+    if (!verified) {
+      res.status(401).json({ error: 'INVALID_RECOVERY_PROOF' });
+      return;
+    }
+
+    const pwdHashed = hashSecret(newPassword);
+    const newRecoveryKey = generateRecoveryKeyCode();
+    const keyHashed = hashSecret(newRecoveryKey.toUpperCase());
+
+    const tx = db.transaction(() => {
+      setShopSetting('admin_password_hash', pwdHashed.hash);
+      setShopSetting('admin_password_salt', pwdHashed.salt);
+      setShopSetting('admin_recovery_key_hash', keyHashed.hash);
+      setShopSetting('admin_recovery_key_salt', keyHashed.salt);
+    });
+    tx();
+
+    const cur = getCurrentAudit();
+    let token = cur.token;
+    if (token && cur.authenticated) {
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(token);
+    } else {
+      const defBranch = ensureDefaultBranch();
+      token = createSessionRow({
+        sessionType: 'admin',
+        userId: 'admin',
+        userName: 'Administrateur',
+        gender: 'male',
+        isAdmin: true,
+        adminUnlocked: true,
+        branchId: cur.branchId || defBranch.id,
+        branchName: cur.branchName || defBranch.name,
+      });
+    }
+
+    res.json({
+      ok: true,
+      token,
+      recoveryKey: newRecoveryKey,
+      auth: buildAuthStatusPayload({
+        ...cur,
+        authenticated: true,
+        token,
+        userId: cur.authenticated && cur.userId ? cur.userId : 'admin',
+        userName: cur.authenticated && cur.userName ? cur.userName : 'Administrateur',
+        isAdmin: cur.authenticated ? cur.isAdmin : true,
+        adminUnlocked: true,
+      }),
+    });
+  });
+
+  app.put('/api/auth/admin/update', (req: Request, res: Response) => {
+    const body = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+      recoveryQuestion?: string;
+      recoveryAnswer?: string;
+      regenerateRecoveryKey?: boolean;
+    };
+    const curPwd = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+    if (isAdminConfigured() && curPwd && !verifyAdminPassword(curPwd)) {
+      res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
+      return;
+    }
+    if (typeof body?.newPassword === 'string' && body.newPassword.length > 0) {
+      if (body.newPassword.length < 4) {
+        res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+        return;
+      }
+      const hashed = hashSecret(body.newPassword);
+      setShopSetting('admin_password_hash', hashed.hash);
+      setShopSetting('admin_password_salt', hashed.salt);
+    }
+    if (typeof body?.recoveryQuestion === 'string' && body.recoveryQuestion.trim()) {
+      setShopSetting('admin_recovery_question', body.recoveryQuestion.trim().slice(0, 160));
+    }
+    if (typeof body?.recoveryAnswer === 'string' && normalizeRecoveryAnswer(body.recoveryAnswer)) {
+      const ansHashed = hashSecret(normalizeRecoveryAnswer(body.recoveryAnswer));
+      setShopSetting('admin_recovery_answer_hash', ansHashed.hash);
+      setShopSetting('admin_recovery_answer_salt', ansHashed.salt);
+    }
+    let recoveryKey: string | undefined;
+    if (body?.regenerateRecoveryKey) {
+      recoveryKey = generateRecoveryKeyCode();
+      const keyHashed = hashSecret(recoveryKey.toUpperCase());
+      setShopSetting('admin_recovery_key_hash', keyHashed.hash);
+      setShopSetting('admin_recovery_key_salt', keyHashed.salt);
+    }
+
+    res.json({
+      ok: true,
+      recoveryKey,
+      auth: buildAuthStatusPayload(getCurrentAudit()),
+    });
+  });
+
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const body = req.body as {
+      userId?: string;
+      username?: string;
+      password?: string;
+      branchId?: string;
+    };
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const userId = typeof body?.userId === 'string' ? body.userId.trim() : '';
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+
+    const userRow = userId
+      ? (db
+          .prepare('SELECT * FROM app_users WHERE id = ? AND is_active = 1')
+          .get(userId) as AppUserRow | undefined)
+      : username
+        ? (db
+            .prepare(
+              'SELECT * FROM app_users WHERE (LOWER(username) = LOWER(?) OR LOWER(full_name) = LOWER(?)) AND is_active = 1 LIMIT 1'
+            )
+            .get(username, username) as AppUserRow | undefined)
+        : undefined;
+
+    if (!userRow || !verifySecret(password, userRow.password_hash, userRow.password_salt)) {
+      res.status(401).json({ error: 'INVALID_CREDENTIALS' });
+      return;
+    }
+
+    const mappedUser = mapAppUserRow(userRow);
+    const defBranch = ensureDefaultBranch();
+    const targetBranchId =
+      (typeof body?.branchId === 'string' && body.branchId.trim()) ||
+      mappedUser.defaultBranchId ||
+      defBranch.id;
+    const branchRow =
+      (db
+        .prepare('SELECT * FROM branches WHERE id = ? AND is_active = 1')
+        .get(targetBranchId) as BranchRow | undefined) || defBranch;
+
+    const cur = getCurrentAudit();
+    if (cur.token) {
+      db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(cur.token);
+    }
+
+    const token = createSessionRow({
+      sessionType: 'user',
+      userId: mappedUser.id,
+      userName: mappedUser.fullName,
+      gender: mappedUser.gender,
+      isAdmin: mappedUser.isAdmin,
+      adminUnlocked: false,
+      branchId: branchRow.id,
+      branchName: branchRow.name,
+    });
+
+    const nextCtx: AuditContext = {
+      authenticated: true,
+      token,
+      userId: mappedUser.id,
+      userName: mappedUser.fullName,
+      gender: mappedUser.gender,
+      branchId: branchRow.id,
+      branchName: branchRow.name,
+      isAdmin: mappedUser.isAdmin,
+      adminUnlocked: false,
+      permissions: mappedUser.permissions,
+    };
+
+    res.json({
+      ok: true,
+      token,
+      auth: buildAuthStatusPayload(nextCtx),
+    });
+  });
+
+  app.post('/api/auth/logout', (_req: Request, res: Response) => {
+    const cur = getCurrentAudit();
+    if (cur.token) {
+      db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(cur.token);
+    }
+    const defBranch = ensureDefaultBranch();
+    res.json({
+      ok: true,
+      auth: buildAuthStatusPayload({
+        authenticated: false,
+        token: '',
+        userId: '',
+        userName: '',
+        gender: 'male',
+        branchId: defBranch.id,
+        branchName: defBranch.name,
+        isAdmin: false,
+        adminUnlocked: false,
+        permissions: null,
+      }),
+    });
+  });
+
+  app.post('/api/auth/switch-branch', (req: Request, res: Response) => {
+    const body = req.body as { branchId?: string };
+    const branchId = typeof body?.branchId === 'string' ? body.branchId.trim() : '';
+    const branch = branchId
+      ? (db
+          .prepare('SELECT * FROM branches WHERE id = ? AND is_active = 1')
+          .get(branchId) as BranchRow | undefined)
+      : undefined;
+    if (!branch) {
+      res.status(404).json({ error: 'Branch not found' });
+      return;
+    }
+    const cur = getCurrentAudit();
+    if (cur.token) {
+      db.prepare(
+        'UPDATE auth_sessions SET active_branch_id = ?, active_branch_name = ? WHERE token = ?'
+      ).run(branch.id, branch.name, cur.token);
+    }
+    res.json({
+      ok: true,
+      auth: buildAuthStatusPayload({
+        ...cur,
+        branchId: branch.id,
+        branchName: branch.name,
+      }),
+    });
+  });
+
+  // --- Branches Management ---
+  app.get('/api/branches', (_req: Request, res: Response) => {
+    ensureDefaultBranch();
+    const rows = db
+      .prepare('SELECT * FROM branches ORDER BY is_default DESC, created_at ASC')
+      .all() as BranchRow[];
+    res.json({ branches: rows.map(mapBranchRow) });
+  });
+
+  app.post('/api/branches', (req: Request, res: Response) => {
+    const body = req.body as {
+      code?: string;
+      name?: string;
+      address?: string;
+      phone?: string;
+      managerName?: string;
+      warehouseId?: string;
+      notes?: string;
+      isActive?: boolean;
+      isDefault?: boolean;
+    };
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    if (!name) {
+      res.status(400).json({ error: 'Branch name is required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    let code =
+      typeof body?.code === 'string' && body.code.trim()
+        ? body.code.trim().toUpperCase().slice(0, 24)
+        : generateNextBranchCode();
+    if (db.prepare('SELECT id FROM branches WHERE code = ?').get(code)) {
+      code = generateNextBranchCode();
+    }
+
+    let warehouseId = typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : '';
+    let warehouseName = '';
+    if (warehouseId) {
+      const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(warehouseId) as
+        | { id: string; name: string }
+        | undefined;
+      if (wh) {
+        warehouseName = wh.name;
+      } else {
+        warehouseId = '';
+      }
+    }
+
+    const isActive = body?.isActive === false ? 0 : 1;
+    const isDefault = Boolean(body?.isDefault) ? 1 : 0;
+
+    const tx = db.transaction(() => {
+      if (isDefault) {
+        db.prepare('UPDATE branches SET is_default = 0').run();
+      }
+      db.prepare(
+        `INSERT INTO branches (
+          id, code, name, address, phone, manager_name, warehouse_id, warehouse_name,
+          notes, is_active, is_default, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        code,
+        name,
+        typeof body?.address === 'string' ? body.address.trim() : '',
+        typeof body?.phone === 'string' ? body.phone.trim() : '',
+        typeof body?.managerName === 'string' ? body.managerName.trim() : '',
+        warehouseId,
+        warehouseName,
+        typeof body?.notes === 'string' ? body.notes.trim() : '',
+        isActive,
+        isDefault,
+        now,
+        now
+      );
+    });
+    tx();
+
+    const row = db.prepare('SELECT * FROM branches WHERE id = ?').get(id) as BranchRow;
+    res.status(201).json({ branch: mapBranchRow(row) });
+  });
+
+  app.put('/api/branches/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM branches WHERE id = ?').get(req.params.id) as
+      | BranchRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Branch not found' });
+      return;
+    }
+
+    const body = req.body as {
+      name?: string;
+      address?: string;
+      phone?: string;
+      managerName?: string;
+      warehouseId?: string;
+      notes?: string;
+      isActive?: boolean;
+      isDefault?: boolean;
+    };
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    if (!name) {
+      res.status(400).json({ error: 'Branch name is required' });
+      return;
+    }
+
+    let warehouseId =
+      typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : existing.warehouse_id;
+    let warehouseName = existing.warehouse_name;
+    if (warehouseId) {
+      const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(warehouseId) as
+        | { id: string; name: string }
+        | undefined;
+      if (wh) {
+        warehouseName = wh.name;
+      } else {
+        warehouseId = '';
+        warehouseName = '';
+      }
+    } else {
+      warehouseName = '';
+    }
+
+    const now = new Date().toISOString();
+    const isDefault =
+      body?.isDefault !== undefined ? (body.isDefault ? 1 : 0) : existing.is_default;
+    const isActive =
+      isDefault === 1
+        ? 1
+        : body?.isActive !== undefined
+          ? body.isActive
+            ? 1
+            : 0
+          : existing.is_active;
+
+    const tx = db.transaction(() => {
+      if (isDefault) {
+        db.prepare('UPDATE branches SET is_default = 0').run();
+      }
+      db.prepare(
+        `UPDATE branches SET
+          name = ?, address = ?, phone = ?, manager_name = ?,
+          warehouse_id = ?, warehouse_name = ?, notes = ?,
+          is_active = ?, is_default = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        name,
+        typeof body?.address === 'string' ? body.address.trim() : existing.address,
+        typeof body?.phone === 'string' ? body.phone.trim() : existing.phone,
+        typeof body?.managerName === 'string' ? body.managerName.trim() : existing.manager_name,
+        warehouseId,
+        warehouseName,
+        typeof body?.notes === 'string' ? body.notes.trim() : existing.notes,
+        isActive,
+        isDefault,
+        now,
+        existing.id
+      );
+      db.prepare('UPDATE auth_sessions SET active_branch_name = ? WHERE active_branch_id = ?').run(
+        name,
+        existing.id
+      );
+    });
+    tx();
+
+    const updated = db.prepare('SELECT * FROM branches WHERE id = ?').get(existing.id) as BranchRow;
+    res.json({ branch: mapBranchRow(updated) });
+  });
+
+  app.delete('/api/branches/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM branches WHERE id = ?').get(req.params.id) as
+      | BranchRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Branch not found' });
+      return;
+    }
+    const countRow = db.prepare('SELECT COUNT(*) as cnt FROM branches').get() as { cnt: number };
+    if ((Number(countRow?.cnt) || 0) <= 1) {
+      res.status(400).json({ error: 'CANNOT_DELETE_LAST_BRANCH' });
+      return;
+    }
+
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM branches WHERE id = ?').run(existing.id);
+      const fallback = ensureDefaultBranch();
+      db.prepare('UPDATE app_users SET default_branch_id = ? WHERE default_branch_id = ?').run(
+        fallback.id,
+        existing.id
+      );
+      db.prepare(
+        'UPDATE auth_sessions SET active_branch_id = ?, active_branch_name = ? WHERE active_branch_id = ?'
+      ).run(fallback.id, fallback.name, existing.id);
+    });
+    tx();
+    res.json({ ok: true });
+  });
+
+  // --- Users Management (Unlimited Users with RBAC & Section Visibility) ---
+  app.get('/api/users', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT * FROM app_users ORDER BY is_admin DESC, created_at ASC')
+      .all() as AppUserRow[];
+    res.json({ users: rows.map(mapAppUserRow) });
+  });
+
+  app.post('/api/users', (req: Request, res: Response) => {
+    const body = req.body as {
+      username?: string;
+      fullName?: string;
+      gender?: string;
+      password?: string;
+      isAdmin?: boolean;
+      isActive?: boolean;
+      defaultBranchId?: string;
+      permissions?: UserPermissions;
+    };
+    const fullName = typeof body?.fullName === 'string' ? body.fullName.trim() : '';
+    const rawUsername = typeof body?.username === 'string' ? body.username.trim() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+    if (!fullName) {
+      res.status(400).json({ error: 'Full name is required' });
+      return;
+    }
+    if (password.length < 4) {
+      res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+
+    let username =
+      rawUsername ||
+      fullName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '.')
+        .replace(/^\.|\.$/g, '') ||
+      `user${Date.now()}`;
+    let suffix = 2;
+    const baseUsername = username;
+    while (db.prepare('SELECT id FROM app_users WHERE LOWER(username) = LOWER(?)').get(username)) {
+      username = `${baseUsername}${suffix}`;
+      suffix += 1;
+    }
+
+    const defBranch = ensureDefaultBranch();
+    const branchId =
+      typeof body?.defaultBranchId === 'string' && body.defaultBranchId.trim()
+        ? body.defaultBranchId.trim()
+        : defBranch.id;
+    const gender: UserGender = body?.gender === 'female' ? 'female' : 'male';
+    const isAdmin = Boolean(body?.isAdmin);
+    const isActive = body?.isActive === false ? 0 : 1;
+    const perms = normalizeUserPermissions(body?.permissions, isAdmin);
+    const hashed = hashSecret(password);
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+
+    db.prepare(
+      `INSERT INTO app_users (
+        id, username, full_name, gender, password_hash, password_salt,
+        is_admin, is_active, default_branch_id, permissions_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      username,
+      fullName,
+      gender,
+      hashed.hash,
+      hashed.salt,
+      isAdmin ? 1 : 0,
+      isActive,
+      branchId,
+      JSON.stringify(perms),
+      now,
+      now
+    );
+
+    const created = db.prepare('SELECT * FROM app_users WHERE id = ?').get(id) as AppUserRow;
+    res.status(201).json({ user: mapAppUserRow(created) });
+  });
+
+  app.put('/api/users/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM app_users WHERE id = ?').get(req.params.id) as
+      | AppUserRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const body = req.body as {
+      username?: string;
+      fullName?: string;
+      gender?: string;
+      password?: string;
+      isAdmin?: boolean;
+      isActive?: boolean;
+      defaultBranchId?: string;
+      permissions?: UserPermissions;
+    };
+    const fullName =
+      typeof body?.fullName === 'string' && body.fullName.trim()
+        ? body.fullName.trim()
+        : existing.full_name;
+    let username =
+      typeof body?.username === 'string' && body.username.trim()
+        ? body.username.trim()
+        : existing.username;
+    const conflict = db
+      .prepare('SELECT id FROM app_users WHERE LOWER(username) = LOWER(?) AND id != ?')
+      .get(username, existing.id);
+    if (conflict) {
+      res.status(409).json({ error: 'USERNAME_TAKEN' });
+      return;
+    }
+
+    const gender: UserGender =
+      body?.gender !== undefined
+        ? body.gender === 'female'
+          ? 'female'
+          : 'male'
+        : existing.gender === 'female'
+          ? 'female'
+          : 'male';
+    const isAdmin = body?.isAdmin !== undefined ? Boolean(body.isAdmin) : Boolean(existing.is_admin);
+    const isActive =
+      body?.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+    const defaultBranchId =
+      typeof body?.defaultBranchId === 'string'
+        ? body.defaultBranchId.trim()
+        : existing.default_branch_id;
+    const perms = normalizeUserPermissions(
+      body?.permissions ?? JSON.parse(existing.permissions_json || '{}'),
+      isAdmin
+    );
+
+    let pwdHash = existing.password_hash;
+    let pwdSalt = existing.password_salt;
+    if (typeof body?.password === 'string' && body.password.length > 0) {
+      if (body.password.length < 4) {
+        res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+        return;
+      }
+      const nextPwd = hashSecret(body.password);
+      pwdHash = nextPwd.hash;
+      pwdSalt = nextPwd.salt;
+    }
+
+    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE app_users SET
+          username = ?, full_name = ?, gender = ?, password_hash = ?, password_salt = ?,
+          is_admin = ?, is_active = ?, default_branch_id = ?, permissions_json = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        username,
+        fullName,
+        gender,
+        pwdHash,
+        pwdSalt,
+        isAdmin ? 1 : 0,
+        isActive,
+        defaultBranchId,
+        JSON.stringify(perms),
+        now,
+        existing.id
+      );
+      if (!isActive) {
+        db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(existing.id);
+      } else {
+        db.prepare(
+          'UPDATE auth_sessions SET user_name = ?, user_gender = ?, is_admin = ? WHERE user_id = ?'
+        ).run(fullName, gender, isAdmin ? 1 : 0, existing.id);
+      }
+    });
+    tx();
+
+    const updated = db.prepare('SELECT * FROM app_users WHERE id = ?').get(existing.id) as AppUserRow;
+    res.json({ user: mapAppUserRow(updated) });
+  });
+
+  app.delete('/api/users/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT id FROM app_users WHERE id = ?').get(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(req.params.id);
+      db.prepare('DELETE FROM app_users WHERE id = ?').run(req.params.id);
+    });
+    tx();
     res.json({ ok: true });
   });
 
@@ -2984,6 +4688,7 @@ async function startServer() {
         initialQty,
         now
       );
+      stampAudit('products', id);
     });
 
     transaction();
@@ -3037,6 +4742,7 @@ async function startServer() {
         '',
         now
       );
+      stampAudit('entry_slips', entrySlipId);
       const entryRow = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(entrySlipId) as EntrySlipRow;
       createdEntrySlip = mapEntrySlipRow(entryRow);
     }
@@ -3490,6 +5196,7 @@ async function startServer() {
           initialQty,
           now
         );
+        stampAudit('products', id);
         addedCount += 1;
       }
     });
@@ -3792,13 +5499,14 @@ async function startServer() {
         }
 
         if (customerId) {
+          const cpId = crypto.randomUUID();
           db.prepare(
             `INSERT INTO customer_purchases (
               id, customer_id, product_id, product_code, product_name,
               quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, notes, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
-            crypto.randomUUID(),
+            cpId,
             customerId,
             entry.productRow.id,
             entry.productRow.code,
@@ -3812,6 +5520,7 @@ async function startServer() {
             notes ? `${invoiceNumber} · ${notes}` : invoiceNumber,
             now
           );
+          stampAudit('customer_purchases', cpId);
         }
 
         logProductHistory(
@@ -3873,6 +5582,7 @@ async function startServer() {
         notes,
         now
       );
+      stampAudit('sales_invoices', invoiceId);
 
       const trackedInstrumentTypes = new Set(['check', 'bill_of_exchange', 'card']);
       const validInstrumentInput = Array.isArray(body.paymentInstruments)
@@ -3934,6 +5644,7 @@ async function startServer() {
         const instBank = typeof inst.bankName === 'string' ? inst.bankName.trim() : '';
         const instNumber = typeof inst.instrumentNumber === 'string' ? inst.instrumentNumber.trim() : '';
         const instNotes = typeof inst.notes === 'string' ? inst.notes.trim() : notes;
+        const instId = crypto.randomUUID();
 
         db.prepare(
           `INSERT INTO payment_instruments (
@@ -3943,7 +5654,7 @@ async function startServer() {
             receipt_date, due_date, status, notes, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
         ).run(
-          crypto.randomUUID(),
+          instId,
           instType,
           invoiceId,
           invoiceNumber,
@@ -3961,6 +5672,7 @@ async function startServer() {
           now,
           now
         );
+        stampAudit('payment_instruments', instId);
       }
     });
 
@@ -4173,6 +5885,7 @@ async function startServer() {
       now,
       now
     );
+    stampAudit('payment_instruments', id);
 
     const created = db
       .prepare('SELECT * FROM payment_instruments WHERE id = ?')
@@ -4340,6 +6053,8 @@ async function startServer() {
       autoBackupEnabled: map.get('auto_backup_enabled') !== '0',
       autoBackupTime: normalizeBackupTime(map.get('auto_backup_time')),
       lastAutoBackupAt: map.get('last_auto_backup_at') ?? '',
+      adminConfigured: isAdminConfigured(),
+      adminRecoveryQuestion: map.get('admin_recovery_question') ?? '',
     };
   };
 
@@ -4591,10 +6306,23 @@ async function startServer() {
       updatedAt: m.updated_at || '',
     }));
 
+    const branches = (
+      db.prepare('SELECT * FROM branches ORDER BY is_default DESC, created_at ASC').all() as BranchRow[]
+    ).map(mapBranchRow);
+    const users: AppUserBackupRecord[] = (
+      db.prepare('SELECT * FROM app_users ORDER BY is_admin DESC, created_at ASC').all() as AppUserRow[]
+    ).map((u) => ({
+      ...mapAppUserRow(u),
+      passwordHash: u.password_hash,
+      passwordSalt: u.password_salt,
+    }));
+
     const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
       products,
       productHistory,
       warehouses,
+      branches,
+      users,
       suppliers,
       customers,
       salesInvoices,
@@ -4621,7 +6349,64 @@ async function startServer() {
 
   const restoreFullBackupToSqlite = (payload: AppFullBackupPayload) => {
     const now = new Date().toISOString();
+    const safeStr = (v: unknown, fallback = ''): string => {
+      if (typeof v === 'string') return v;
+      if (v === null || v === undefined) return fallback;
+      if (typeof v === 'object') {
+        try {
+          return JSON.stringify(v);
+        } catch {
+          return fallback;
+        }
+      }
+      return String(v);
+    };
+    const safeNum = (v: unknown, fallback = 0): number => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const safeInt = (v: unknown, fallback = 0): number => {
+      const n = Math.trunc(Number(v));
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const ensureUnique = (used: Set<string>, candidate: unknown, prefix: string): string => {
+      let base = safeStr(candidate).trim();
+      if (!base) base = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+      let next = base;
+      let idx = 2;
+      while (used.has(next)) {
+        next = `${base}-${idx}`;
+        idx += 1;
+      }
+      used.add(next);
+      return next;
+    };
+    const restoreAudit = (
+      table: (typeof AUDIT_TABLES)[number],
+      rowId: string,
+      record: {
+        createdByUserId?: unknown;
+        createdByUserName?: unknown;
+        branchId?: unknown;
+        branchName?: unknown;
+      }
+    ) => {
+      const uid = safeStr(record?.createdByUserId);
+      const uname = safeStr(record?.createdByUserName);
+      const bid = safeStr(record?.branchId);
+      const bname = safeStr(record?.branchName);
+      if (!uid && !uname && !bid && !bname) return;
+      db.prepare(
+        `UPDATE ${table}
+         SET created_by_user_id = ?, created_by_user_name = ?, branch_id = ?, branch_name = ?
+         WHERE id = ?`
+      ).run(uid, uname, bid, bname, rowId);
+    };
+
     const tx = db.transaction(() => {
+      db.prepare('DELETE FROM auth_sessions').run();
+      db.prepare('DELETE FROM app_users').run();
+      db.prepare('DELETE FROM branches').run();
       db.prepare('DELETE FROM return_slips').run();
       db.prepare('DELETE FROM sales_quotes').run();
       db.prepare('DELETE FROM credit_slips').run();
@@ -4646,26 +6431,35 @@ async function startServer() {
       db.prepare('DELETE FROM shop_settings').run();
       db.prepare('DELETE FROM meta_connections').run();
 
+      const usedWhIds = new Set<string>();
+      const usedWhCodes = new Set<string>();
       const insertWarehouse = db.prepare(
         `INSERT INTO warehouses (id, code, name, location, address, phone, manager_name, notes, is_default, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const w of payload.warehouses || []) {
+        if (!w || typeof w !== 'object') continue;
+        const wId = ensureUnique(usedWhIds, w.id, 'wh');
+        const wCode = ensureUnique(usedWhCodes, w.code || `WH-${wId.slice(0, 6)}`, 'WH');
         insertWarehouse.run(
-          w.id,
-          w.code || `WH-${w.id.slice(0, 6)}`,
-          w.name || 'Magasin Principal',
-          w.location || '',
-          w.address || '',
-          w.phone || '',
-          w.managerName || '',
-          w.notes || '',
+          wId,
+          wCode,
+          safeStr(w.name, 'Magasin Principal') || 'Magasin Principal',
+          safeStr(w.location),
+          safeStr(w.address),
+          safeStr(w.phone),
+          safeStr(w.managerName),
+          safeStr(w.notes),
           w.isDefault ? 1 : 0,
-          w.createdAt || now,
-          w.updatedAt || now
+          safeStr(w.createdAt, now) || now,
+          safeStr(w.updatedAt, now) || now
         );
       }
 
+      const usedSupIds = new Set<string>();
+      const usedSupCodes = new Set<string>();
+      const usedSupPurchaseIds = new Set<string>();
+      const usedSupGalleryIds = new Set<string>();
       const insertSupplier = db.prepare(
         `INSERT INTO suppliers (id, code, name, phone, address, city, category, notes, facebook_url, instagram_url, website_url, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -4679,53 +6473,63 @@ async function startServer() {
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       );
       for (const s of payload.suppliers || []) {
+        if (!s || typeof s !== 'object') continue;
+        const sId = ensureUnique(usedSupIds, s.id, 'sup');
+        const sCode = ensureUnique(usedSupCodes, s.code || `FR-${sId.slice(0, 6)}`, 'FR');
         insertSupplier.run(
-          s.id,
-          s.code || `FR-${s.id.slice(0, 6)}`,
-          s.name || '',
-          s.phone || '',
-          s.address || '',
-          s.city || '',
-          s.category || 'artisan',
-          s.notes || '',
-          s.facebookUrl || '',
-          s.instagramUrl || '',
-          s.websiteUrl || '',
-          s.createdAt || now,
-          s.updatedAt || now
+          sId,
+          sCode,
+          safeStr(s.name),
+          safeStr(s.phone),
+          safeStr(s.address),
+          safeStr(s.city),
+          safeStr(s.category, 'artisan') || 'artisan',
+          safeStr(s.notes),
+          safeStr(s.facebookUrl),
+          safeStr(s.instagramUrl),
+          safeStr(s.websiteUrl),
+          safeStr(s.createdAt, now) || now,
+          safeStr(s.updatedAt, now) || now
         );
         for (const sp of s.purchases || []) {
+          if (!sp || typeof sp !== 'object') continue;
           insertSupplierPurchase.run(
-            sp.id,
-            s.id,
-            sp.productId || '',
-            sp.productCode || '',
-            sp.productName || '',
-            sp.category || '',
-            sp.warehouseId || '',
-            sp.warehouseName || '',
-            Number(sp.quantity) || 1,
-            Number(sp.unitCost) || 0,
-            Number(sp.totalCost) || 0,
-            sp.purchaseDate || now.slice(0, 10),
-            sp.paymentMethod || 'cash',
-            sp.notes || '',
-            sp.createdAt || now
+            ensureUnique(usedSupPurchaseIds, sp.id, 'sp'),
+            sId,
+            safeStr(sp.productId),
+            safeStr(sp.productCode),
+            safeStr(sp.productName),
+            safeStr(sp.category),
+            safeStr(sp.warehouseId),
+            safeStr(sp.warehouseName),
+            Math.max(0, safeInt(sp.quantity, 1)),
+            safeNum(sp.unitCost, 0),
+            safeNum(sp.totalCost, 0),
+            safeStr(sp.purchaseDate, now.slice(0, 10)) || now.slice(0, 10),
+            safeStr(sp.paymentMethod, 'cash') || 'cash',
+            safeStr(sp.notes),
+            safeStr(sp.createdAt, now) || now
           );
         }
         for (const sg of s.gallery || []) {
+          if (!sg || typeof sg !== 'object') continue;
           insertSupplierGallery.run(
-            sg.id,
-            s.id,
-            sg.title || '',
-            sg.source || 'upload',
-            sg.sourceUrl || '',
-            sg.imageData || '',
-            sg.createdAt || now
+            ensureUnique(usedSupGalleryIds, sg.id, 'sg'),
+            sId,
+            safeStr(sg.title),
+            safeStr(sg.source, 'upload') || 'upload',
+            safeStr(sg.sourceUrl),
+            safeStr(sg.imageData),
+            safeStr(sg.createdAt, now) || now
           );
         }
       }
 
+      const usedCustIds = new Set<string>();
+      const usedCustCodes = new Set<string>();
+      const usedCustPurchaseIds = new Set<string>();
+      const usedCustGalleryIds = new Set<string>();
+      const usedCustCreditTxIds = new Set<string>();
       const insertCustomer = db.prepare(
         `INSERT INTO customers (
           id, code, name, phone, address, city, category, notes,
@@ -4752,75 +6556,85 @@ async function startServer() {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const c of payload.customers || []) {
+        if (!c || typeof c !== 'object') continue;
+        const cId = ensureUnique(usedCustIds, c.id, 'cust');
+        const cCode = ensureUnique(usedCustCodes, c.code || `CL-${cId.slice(0, 6)}`, 'CL');
         insertCustomer.run(
-          c.id,
-          c.code || `CL-${c.id.slice(0, 6)}`,
-          c.name || '',
-          c.phone || '',
-          c.address || '',
-          c.city || '',
-          c.category || 'regular',
-          c.notes || '',
-          c.facebookUrl || '',
-          c.instagramUrl || '',
-          c.websiteUrl || '',
+          cId,
+          cCode,
+          safeStr(c.name),
+          safeStr(c.phone),
+          safeStr(c.address),
+          safeStr(c.city),
+          safeStr(c.category, 'regular') || 'regular',
+          safeStr(c.notes),
+          safeStr(c.facebookUrl),
+          safeStr(c.instagramUrl),
+          safeStr(c.websiteUrl),
           c.creditEnabled ? 1 : 0,
-          Number(c.creditLimitMad) || 0,
-          Number(c.creditAlertThresholdPct) || 80,
-          c.creditConditions || '',
-          c.collateralCheckNumber || '',
-          c.collateralBankName || '',
-          c.collateralHolderName || '',
-          Number(c.collateralAmountMad) || 0,
-          c.collateralIssueDate || '',
-          c.collateralDueDate || '',
-          c.collateralNotes || '',
-          c.createdAt || now,
-          c.updatedAt || now
+          safeNum(c.creditLimitMad, 0),
+          safeNum(c.creditAlertThresholdPct, 80),
+          safeStr(c.creditConditions),
+          safeStr(c.collateralCheckNumber),
+          safeStr(c.collateralBankName),
+          safeStr(c.collateralHolderName),
+          safeNum(c.collateralAmountMad, 0),
+          safeStr(c.collateralIssueDate),
+          safeStr(c.collateralDueDate),
+          safeStr(c.collateralNotes),
+          safeStr(c.createdAt, now) || now,
+          safeStr(c.updatedAt, now) || now
         );
         for (const cp of c.purchases || []) {
+          if (!cp || typeof cp !== 'object') continue;
           insertCustomerPurchase.run(
-            cp.id,
-            c.id,
-            cp.productId || '',
-            cp.productCode || '',
-            cp.productName || '',
-            Number(cp.quantity) || 1,
-            Number(cp.unitPrice) || 0,
-            Number(cp.totalPrice) || 0,
-            Number(cp.creditAmount) || 0,
-            cp.purchaseDate || now.slice(0, 10),
-            cp.paymentMethod || 'cash',
-            cp.notes || '',
-            cp.createdAt || now
+            ensureUnique(usedCustPurchaseIds, cp.id, 'cp'),
+            cId,
+            safeStr(cp.productId),
+            safeStr(cp.productCode),
+            safeStr(cp.productName),
+            Math.max(0, safeInt(cp.quantity, 1)),
+            safeNum(cp.unitPrice, 0),
+            safeNum(cp.totalPrice, 0),
+            safeNum(cp.creditAmount, 0),
+            safeStr(cp.purchaseDate, now.slice(0, 10)) || now.slice(0, 10),
+            safeStr(cp.paymentMethod, 'cash') || 'cash',
+            safeStr(cp.notes),
+            safeStr(cp.createdAt, now) || now
           );
         }
         for (const cg of c.gallery || []) {
+          if (!cg || typeof cg !== 'object') continue;
           insertCustomerGallery.run(
-            cg.id,
-            c.id,
-            cg.title || '',
-            cg.source || 'upload',
-            cg.sourceUrl || '',
-            cg.imageData || '',
-            cg.createdAt || now
+            ensureUnique(usedCustGalleryIds, cg.id, 'cg'),
+            cId,
+            safeStr(cg.title),
+            safeStr(cg.source, 'upload') || 'upload',
+            safeStr(cg.sourceUrl),
+            safeStr(cg.imageData),
+            safeStr(cg.createdAt, now) || now
           );
         }
         for (const txRow of c.creditTransactions || []) {
+          if (!txRow || typeof txRow !== 'object') continue;
           insertCustomerCreditTx.run(
-            txRow.id,
-            c.id,
+            ensureUnique(usedCustCreditTxIds, txRow.id, 'ctx'),
+            cId,
             txRow.txType === 'repayment' ? 'repayment' : 'loan',
-            Number(txRow.amount) || 0,
-            txRow.txDate || now.slice(0, 10),
-            txRow.paymentMethod || 'cash',
-            txRow.reference || '',
-            txRow.notes || '',
-            txRow.createdAt || now
+            safeNum(txRow.amount, 0),
+            safeStr(txRow.txDate, now.slice(0, 10)) || now.slice(0, 10),
+            safeStr(txRow.paymentMethod, 'cash') || 'cash',
+            safeStr(txRow.reference),
+            safeStr(txRow.notes),
+            safeStr(txRow.createdAt, now) || now
           );
         }
       }
 
+      const usedProdIds = new Set<string>();
+      const usedProdCodes = new Set<string>();
+      const usedPhotoIds = new Set<string>();
+      const usedPhotoCodes = new Set<string>();
       const insertProduct = db.prepare(
         `INSERT INTO products (
           id, code, qr_token, name, name_fr, name_ar,
@@ -4837,74 +6651,87 @@ async function startServer() {
         `INSERT INTO product_photos (id, product_id, photo_code, image_data, sort_order, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`
       );
-      const productIdSet = new Set<string>();
+      const productIdMap = new Map<string, string>();
       for (const p of payload.products || []) {
-        productIdSet.add(p.id);
+        if (!p || typeof p !== 'object') continue;
+        const origId = safeStr(p.id).trim();
+        const pId = ensureUnique(usedProdIds, origId, 'prod');
+        if (origId) productIdMap.set(origId, pId);
+        productIdMap.set(pId, pId);
+        const pCode = ensureUnique(usedProdCodes, p.code, 'P');
         insertProduct.run(
-          p.id,
-          p.code,
-          p.qrToken || `GA-QR-${p.code}`,
-          p.name || '',
-          p.nameFr || '',
-          p.nameAr || '',
-          p.description || '',
-          p.descriptionFr || '',
-          p.descriptionAr || '',
-          p.category || '',
-          p.categoryFr || '',
-          p.categoryAr || '',
-          p.color || '',
-          p.colorFr || '',
-          p.colorAr || '',
-          p.warehouseId || '',
-          p.warehouseName || '',
-          p.supplierId || '',
-          p.supplier || '',
-          Number(p.lengthCm) || 0,
-          Number(p.widthCm) || 0,
-          Number(p.heightCm) || 0,
-          Number(p.thicknessCm) || 0,
-          Number(p.piecesCount) || 1,
-          Number(p.quantity) || 0,
-          Number(p.referencePrice) || 0,
-          Number(p.expenses) || 0,
-          Number(p.sellingPrice) || 0,
-          p.addedDate || now.slice(0, 10),
-          p.createdAt || now,
-          p.updatedAt || now
+          pId,
+          pCode,
+          safeStr(p.qrToken) || `GA-QR-${pCode}`,
+          safeStr(p.name),
+          safeStr(p.nameFr),
+          safeStr(p.nameAr),
+          safeStr(p.description),
+          safeStr(p.descriptionFr),
+          safeStr(p.descriptionAr),
+          safeStr(p.category),
+          safeStr(p.categoryFr),
+          safeStr(p.categoryAr),
+          safeStr(p.color),
+          safeStr(p.colorFr),
+          safeStr(p.colorAr),
+          safeStr(p.warehouseId),
+          safeStr(p.warehouseName),
+          safeStr(p.supplierId),
+          safeStr(p.supplier),
+          safeNum(p.lengthCm, 0),
+          safeNum(p.widthCm, 0),
+          safeNum(p.heightCm, 0),
+          safeNum(p.thicknessCm, 0),
+          Math.max(1, safeInt(p.piecesCount, 1)),
+          Math.max(0, safeInt(p.quantity, 0)),
+          safeNum(p.referencePrice, 0),
+          safeNum(p.expenses, 0),
+          safeNum(p.sellingPrice, 0),
+          safeStr(p.addedDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(p.createdAt, now) || now,
+          safeStr(p.updatedAt, now) || now
         );
-        const photos = p.photos || [];
+        const photos = Array.isArray(p.photos) ? p.photos : [];
         for (let idx = 0; idx < photos.length; idx += 1) {
           const ph = photos[idx];
+          if (!ph || typeof ph !== 'object') continue;
+          const phId = ensureUnique(usedPhotoIds, ph.id, 'ph');
+          const phCode = ensureUnique(usedPhotoCodes, ph.photoCode || buildPhotoCode(pCode, idx), buildPhotoCode(pCode, idx));
           insertProductPhoto.run(
-            ph.id || crypto.randomUUID(),
-            p.id,
-            ph.photoCode || buildPhotoCode(p.code, idx),
-            ph.imageData || '',
-            Number.isFinite(ph.sortOrder) ? ph.sortOrder : idx,
-            ph.createdAt || now
+            phId,
+            pId,
+            phCode,
+            safeStr(ph.imageData),
+            Number.isFinite(Number(ph.sortOrder)) ? safeInt(ph.sortOrder, idx) : idx,
+            safeStr(ph.createdAt, now) || now
           );
         }
       }
 
+      const usedHistoryIds = new Set<string>();
       const insertHistory = db.prepare(
         `INSERT INTO product_history (id, product_id, event_type, summary, details, quantity_delta, quantity_after, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const h of payload.productHistory || []) {
-        if (!productIdSet.has(h.productId)) continue;
+        if (!h || typeof h !== 'object') continue;
+        const mappedProdId = productIdMap.get(safeStr(h.productId).trim());
+        if (!mappedProdId) continue;
         insertHistory.run(
-          h.id,
-          h.productId,
-          h.eventType || 'updated',
-          h.summary || '',
-          h.details || '',
-          Number(h.quantityDelta) || 0,
-          Number(h.quantityAfter) || 0,
-          h.createdAt || now
+          ensureUnique(usedHistoryIds, h.id, 'hist'),
+          mappedProdId,
+          safeStr(h.eventType, 'updated') || 'updated',
+          safeStr(h.summary),
+          safeStr(h.details),
+          safeInt(h.quantityDelta, 0),
+          safeInt(h.quantityAfter, 0),
+          safeStr(h.createdAt, now) || now
         );
       }
 
+      const usedInvIds = new Set<string>();
+      const usedInvNums = new Set<string>();
       const insertInvoice = db.prepare(
         `INSERT INTO sales_invoices (
           id, invoice_number, document_type, bl_number,
@@ -4916,36 +6743,38 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inv of payload.salesInvoices || []) {
+        if (!inv || typeof inv !== 'object') continue;
         insertInvoice.run(
-          inv.id,
-          inv.invoiceNumber,
+          ensureUnique(usedInvIds, inv.id, 'inv'),
+          ensureUnique(usedInvNums, inv.invoiceNumber, 'FAC'),
           inv.documentType === 'bl' ? 'bl' : 'facture',
-          inv.blNumber || '',
-          inv.productId || '',
-          inv.productCode || '',
-          inv.productName || '',
-          inv.category || '',
-          inv.warehouseId || '',
-          inv.warehouseName || '',
+          safeStr(inv.blNumber),
+          safeStr(inv.productId),
+          safeStr(inv.productCode),
+          safeStr(inv.productName),
+          safeStr(inv.category),
+          safeStr(inv.warehouseId),
+          safeStr(inv.warehouseName),
           JSON.stringify(Array.isArray(inv.items) ? inv.items : []),
-          inv.customerId || '',
-          inv.customerName || '',
-          inv.customerAddress || '',
-          inv.customerPhone || '',
-          Number(inv.quantity) || 1,
-          Number(inv.unitPrice) || 0,
-          Number(inv.totalPrice) || 0,
-          Number(inv.purchasePrice) || 0,
-          inv.paymentMethod || 'cash',
+          safeStr(inv.customerId),
+          safeStr(inv.customerName),
+          safeStr(inv.customerAddress),
+          safeStr(inv.customerPhone),
+          Math.max(1, safeInt(inv.quantity, 1)),
+          safeNum(inv.unitPrice, 0),
+          safeNum(inv.totalPrice, 0),
+          safeNum(inv.purchasePrice, 0),
+          safeStr(inv.paymentMethod, 'cash') || 'cash',
           JSON.stringify(Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : []),
           JSON.stringify(Array.isArray(inv.convertedCreditSlipIds) ? inv.convertedCreditSlipIds : []),
-          inv.saleDate || now.slice(0, 10),
-          inv.notes || '',
-          Number(inv.printCount) || 0,
-          inv.createdAt || now
+          safeStr(inv.saleDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(inv.notes),
+          Math.max(0, safeInt(inv.printCount, 0)),
+          safeStr(inv.createdAt, now) || now
         );
       }
 
+      const usedInstIds = new Set<string>();
       const insertInstrument = db.prepare(
         `INSERT INTO payment_instruments (
           id, instrument_type, invoice_id, invoice_number, bl_number,
@@ -4955,28 +6784,31 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inst of payload.paymentInstruments || []) {
+        if (!inst || typeof inst !== 'object') continue;
         insertInstrument.run(
-          inst.id,
-          inst.instrumentType || 'check',
-          inst.invoiceId || '',
-          inst.invoiceNumber || '',
-          inst.blNumber || '',
-          inst.customerId || '',
-          inst.customerName || '',
-          inst.customerPhone || '',
-          inst.holderName || '',
-          inst.bankName || '',
-          inst.instrumentNumber || '',
-          Number(inst.amount) || 0,
-          inst.receiptDate || '',
-          inst.dueDate || '',
-          inst.status || 'pending',
-          inst.notes || '',
-          inst.createdAt || now,
-          inst.updatedAt || now
+          ensureUnique(usedInstIds, inst.id, 'inst'),
+          safeStr(inst.instrumentType, 'check') || 'check',
+          safeStr(inst.invoiceId),
+          safeStr(inst.invoiceNumber),
+          safeStr(inst.blNumber),
+          safeStr(inst.customerId),
+          safeStr(inst.customerName),
+          safeStr(inst.customerPhone),
+          safeStr(inst.holderName),
+          safeStr(inst.bankName),
+          safeStr(inst.instrumentNumber),
+          safeNum(inst.amount, 0),
+          safeStr(inst.receiptDate),
+          safeStr(inst.dueDate),
+          safeStr(inst.status, 'pending') || 'pending',
+          safeStr(inst.notes),
+          safeStr(inst.createdAt, now) || now,
+          safeStr(inst.updatedAt, now) || now
         );
       }
 
+      const usedAdjIds = new Set<string>();
+      const usedAdjRefs = new Set<string>();
       const insertAdjustment = db.prepare(
         `INSERT INTO inventory_adjustments (
           id, reference_number, adjustment_type,
@@ -4988,33 +6820,36 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const adj of payload.inventoryAdjustments || []) {
+        if (!adj || typeof adj !== 'object') continue;
         insertAdjustment.run(
-          adj.id,
-          adj.referenceNumber,
-          adj.adjustmentType || 'deduction',
-          adj.warehouseId || '',
-          adj.warehouseName || '',
-          adj.targetWarehouseId || '',
-          adj.targetWarehouseName || '',
-          adj.productId || '',
-          adj.productCode || '',
-          adj.productName || '',
-          adj.category || '',
-          adj.color || '',
-          adj.supplierId || '',
-          adj.supplierName || '',
-          Number(adj.quantityBefore) || 0,
-          Number(adj.quantityDelta) || 0,
-          Number(adj.quantityAfter) || 0,
-          Number(adj.unitCost) || 0,
-          Number(adj.totalValue) || 0,
-          adj.reason || '',
-          adj.notes || '',
-          adj.adjustmentDate || now.slice(0, 10),
-          adj.createdAt || now
+          ensureUnique(usedAdjIds, adj.id, 'adj'),
+          ensureUnique(usedAdjRefs, adj.referenceNumber, 'ADJ'),
+          safeStr(adj.adjustmentType, 'deduction') || 'deduction',
+          safeStr(adj.warehouseId),
+          safeStr(adj.warehouseName),
+          safeStr(adj.targetWarehouseId),
+          safeStr(adj.targetWarehouseName),
+          safeStr(adj.productId),
+          safeStr(adj.productCode),
+          safeStr(adj.productName),
+          safeStr(adj.category),
+          safeStr(adj.color),
+          safeStr(adj.supplierId),
+          safeStr(adj.supplierName),
+          safeInt(adj.quantityBefore, 0),
+          safeInt(adj.quantityDelta, 0),
+          safeInt(adj.quantityAfter, 0),
+          safeNum(adj.unitCost, 0),
+          safeNum(adj.totalValue, 0),
+          safeStr(adj.reason),
+          safeStr(adj.notes),
+          safeStr(adj.adjustmentDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(adj.createdAt, now) || now
         );
       }
 
+      const usedPoIds = new Set<string>();
+      const usedPoNums = new Set<string>();
       const insertPo = db.prepare(
         `INSERT INTO purchase_orders (
           id, bc_number, order_date, supplier_id, supplier_name, devis_number, shipped_to,
@@ -5023,29 +6858,32 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const po of payload.purchaseOrders || []) {
+        if (!po || typeof po !== 'object') continue;
         insertPo.run(
-          po.id,
-          po.bcNumber,
-          po.orderDate || now.slice(0, 10),
-          po.supplierId || '',
-          po.supplierName || '',
-          po.devisNumber || '',
-          po.shippedTo || '',
-          po.paymentMethod || 'cash',
+          ensureUnique(usedPoIds, po.id, 'po'),
+          ensureUnique(usedPoNums, po.bcNumber, 'BC'),
+          safeStr(po.orderDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(po.supplierId),
+          safeStr(po.supplierName),
+          safeStr(po.devisNumber),
+          safeStr(po.shippedTo),
+          safeStr(po.paymentMethod, 'cash') || 'cash',
           JSON.stringify(Array.isArray(po.items) ? po.items : []),
-          Number(po.totalHt) || 0,
-          Number(po.tvaRate) || 20,
-          Number(po.tvaAmount) || 0,
-          Number(po.taxExtra) || 0,
-          Number(po.shippingHandling) || 0,
-          Number(po.otherAmount) || 0,
-          Number(po.totalTtc) || 0,
-          po.notes || '',
-          po.createdAt || now,
-          po.updatedAt || now
+          safeNum(po.totalHt, 0),
+          safeNum(po.tvaRate, 20),
+          safeNum(po.tvaAmount, 0),
+          safeNum(po.taxExtra, 0),
+          safeNum(po.shippingHandling, 0),
+          safeNum(po.otherAmount, 0),
+          safeNum(po.totalTtc, 0),
+          safeStr(po.notes),
+          safeStr(po.createdAt, now) || now,
+          safeStr(po.updatedAt, now) || now
         );
       }
 
+      const usedBeIds = new Set<string>();
+      const usedBeNums = new Set<string>();
       const insertBe = db.prepare(
         `INSERT INTO entry_slips (
           id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
@@ -5054,27 +6892,30 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const be of payload.entrySlips || []) {
+        if (!be || typeof be !== 'object') continue;
         insertBe.run(
-          be.id,
-          be.beNumber,
-          be.entryDate || now.slice(0, 10),
-          be.supplierId || '',
-          be.supplierName || '',
-          be.devisNumber || '',
-          be.bcNumber || '',
-          be.warehouseId || '',
-          be.warehouseName || '',
-          be.productId || '',
-          be.productCode || '',
-          be.productName || '',
-          Number(be.quantity) || 1,
-          Number(be.unitCost) || 0,
-          Number(be.totalCost) || 0,
-          be.notes || '',
-          be.createdAt || now
+          ensureUnique(usedBeIds, be.id, 'be'),
+          ensureUnique(usedBeNums, be.beNumber, 'BE'),
+          safeStr(be.entryDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(be.supplierId),
+          safeStr(be.supplierName),
+          safeStr(be.devisNumber),
+          safeStr(be.bcNumber),
+          safeStr(be.warehouseId),
+          safeStr(be.warehouseName),
+          safeStr(be.productId),
+          safeStr(be.productCode),
+          safeStr(be.productName),
+          Math.max(1, safeInt(be.quantity, 1)),
+          safeNum(be.unitCost, 0),
+          safeNum(be.totalCost, 0),
+          safeStr(be.notes),
+          safeStr(be.createdAt, now) || now
         );
       }
 
+      const usedBsIds = new Set<string>();
+      const usedBsNums = new Set<string>();
       const insertBs = db.prepare(
         `INSERT INTO exit_slips (
           id, bs_number, exit_date, bc_number, source_warehouse_id, source_warehouse_name,
@@ -5082,41 +6923,47 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const bs of payload.exitSlips || []) {
+        if (!bs || typeof bs !== 'object') continue;
         insertBs.run(
-          bs.id,
-          bs.bsNumber,
-          bs.exitDate || now.slice(0, 10),
-          bs.bcNumber || '',
-          bs.sourceWarehouseId || '',
-          bs.sourceWarehouseName || '',
-          bs.targetWarehouseId || '',
-          bs.targetWarehouseName || '',
-          bs.clientLabel || '',
+          ensureUnique(usedBsIds, bs.id, 'bs'),
+          ensureUnique(usedBsNums, bs.bsNumber, 'BS'),
+          safeStr(bs.exitDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(bs.bcNumber),
+          safeStr(bs.sourceWarehouseId),
+          safeStr(bs.sourceWarehouseName),
+          safeStr(bs.targetWarehouseId),
+          safeStr(bs.targetWarehouseName),
+          safeStr(bs.clientLabel),
           JSON.stringify(Array.isArray(bs.items) ? bs.items : []),
-          bs.notes || '',
-          bs.createdAt || now
+          safeStr(bs.notes),
+          safeStr(bs.createdAt, now) || now
         );
       }
 
+      const usedBcssIds = new Set<string>();
+      const usedBcssNums = new Set<string>();
       const insertBcss = db.prepare(
         `INSERT INTO cash_vouchers (
           id, bcss_number, voucher_date, direction, category, items_json, total_amount, notes, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const cv of payload.cashVouchers || []) {
+        if (!cv || typeof cv !== 'object') continue;
         insertBcss.run(
-          cv.id,
-          cv.bcssNumber,
-          cv.voucherDate || now.slice(0, 10),
+          ensureUnique(usedBcssIds, cv.id, 'bcss'),
+          ensureUnique(usedBcssNums, cv.bcssNumber, 'BCSS'),
+          safeStr(cv.voucherDate, now.slice(0, 10)) || now.slice(0, 10),
           cv.direction === 'in' ? 'in' : 'out',
-          cv.category || 'other',
+          safeStr(cv.category, 'other') || 'other',
           JSON.stringify(Array.isArray(cv.items) ? cv.items : []),
-          Number(cv.totalAmount) || 0,
-          cv.notes || '',
-          cv.createdAt || now
+          safeNum(cv.totalAmount, 0),
+          safeStr(cv.notes),
+          safeStr(cv.createdAt, now) || now
         );
       }
 
+      const usedBcrtIds = new Set<string>();
+      const usedBcrtNums = new Set<string>();
       const insertBcrt = db.prepare(
         `INSERT INTO credit_slips (
           id, bcrt_number, slip_date, client_order_number, customer_id, customer_name,
@@ -5125,25 +6972,28 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const cs of payload.creditSlips || []) {
+        if (!cs || typeof cs !== 'object') continue;
         insertBcrt.run(
-          cs.id,
-          cs.bcrtNumber,
-          cs.slipDate || now.slice(0, 10),
-          cs.clientOrderNumber || '',
-          cs.customerId || '',
-          cs.customerName || '',
-          cs.customerAddress || '',
-          cs.customerPhone || '',
+          ensureUnique(usedBcrtIds, cs.id, 'bcrt'),
+          ensureUnique(usedBcrtNums, cs.bcrtNumber, 'BCRT'),
+          safeStr(cs.slipDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(cs.clientOrderNumber),
+          safeStr(cs.customerId),
+          safeStr(cs.customerName),
+          safeStr(cs.customerAddress),
+          safeStr(cs.customerPhone),
           JSON.stringify(Array.isArray(cs.items) ? cs.items : []),
-          Number(cs.totalAmount) || 0,
-          Number(cs.returnedAmount) || 0,
-          cs.convertedInvoiceId || '',
-          cs.convertedInvoiceNumber || '',
-          cs.notes || '',
-          cs.createdAt || now
+          safeNum(cs.totalAmount, 0),
+          safeNum(cs.returnedAmount, 0),
+          safeStr(cs.convertedInvoiceId),
+          safeStr(cs.convertedInvoiceNumber),
+          safeStr(cs.notes),
+          safeStr(cs.createdAt, now) || now
         );
       }
 
+      const usedQuoteIds = new Set<string>();
+      const usedQuoteNums = new Set<string>();
       const insertQuote = db.prepare(
         `INSERT INTO sales_quotes (
           id, quote_number, quote_date, customer_id, customer_name, customer_address,
@@ -5151,21 +7001,24 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const q of payload.salesQuotes || []) {
+        if (!q || typeof q !== 'object') continue;
         insertQuote.run(
-          q.id,
-          q.quoteNumber,
-          q.quoteDate || now.slice(0, 10),
-          q.customerId || '',
-          q.customerName || '',
-          q.customerAddress || '',
-          q.customerPhone || '',
+          ensureUnique(usedQuoteIds, q.id, 'quote'),
+          ensureUnique(usedQuoteNums, q.quoteNumber, 'D'),
+          safeStr(q.quoteDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(q.customerId),
+          safeStr(q.customerName),
+          safeStr(q.customerAddress),
+          safeStr(q.customerPhone),
           JSON.stringify(Array.isArray(q.items) ? q.items : []),
-          Number(q.totalPrice) || 0,
-          q.notes || '',
-          q.createdAt || now
+          safeNum(q.totalPrice, 0),
+          safeStr(q.notes),
+          safeStr(q.createdAt, now) || now
         );
       }
 
+      const usedRetIds = new Set<string>();
+      const usedRetNums = new Set<string>();
       const insertReturn = db.prepare(
         `INSERT INTO return_slips (
           id, return_number, return_type, return_date, source_document_id, source_document_number,
@@ -5173,21 +7026,22 @@ async function startServer() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const ret of payload.returnSlips || []) {
+        if (!ret || typeof ret !== 'object') continue;
         insertReturn.run(
-          ret.id,
-          ret.returnNumber,
-          ret.returnType || 'retour',
-          ret.returnDate || now.slice(0, 10),
-          ret.sourceDocumentId || '',
-          ret.sourceDocumentNumber || '',
-          ret.customerId || '',
-          ret.customerName || '',
-          ret.customerAddress || '',
-          ret.customerPhone || '',
+          ensureUnique(usedRetIds, ret.id, 'ret'),
+          ensureUnique(usedRetNums, ret.returnNumber, 'BR'),
+          safeStr(ret.returnType, 'retour') || 'retour',
+          safeStr(ret.returnDate, now.slice(0, 10)) || now.slice(0, 10),
+          safeStr(ret.sourceDocumentId),
+          safeStr(ret.sourceDocumentNumber),
+          safeStr(ret.customerId),
+          safeStr(ret.customerName),
+          safeStr(ret.customerAddress),
+          safeStr(ret.customerPhone),
           JSON.stringify(Array.isArray(ret.items) ? ret.items : []),
-          Number(ret.totalAmount) || 0,
-          ret.notes || '',
-          ret.createdAt || now
+          safeNum(ret.totalAmount, 0),
+          safeStr(ret.notes),
+          safeStr(ret.createdAt, now) || now
         );
       }
 
@@ -5195,34 +7049,37 @@ async function startServer() {
         'INSERT OR REPLACE INTO shop_settings (key, value) VALUES (?, ?)'
       );
       for (const entry of payload.rawShopSettings || []) {
-        insertSetting.run(entry.key, entry.value ?? '');
+        if (!entry || typeof entry !== 'object') continue;
+        const k = safeStr(entry.key).trim();
+        if (!k) continue;
+        insertSetting.run(k, safeStr(entry.value));
       }
       const s = payload.settings;
-      if (s) {
-        insertSetting.run('custom_logo', s.customLogo ?? '');
-        insertSetting.run('store_name', s.storeName ?? '');
-        insertSetting.run('currency', s.currency || 'MAD');
-        insertSetting.run('facebook_handle', s.facebookHandle ?? '');
-        insertSetting.run('instagram_handle', s.instagramHandle ?? '');
-        insertSetting.run('whatsapp_phone', s.whatsappPhone ?? '');
-        insertSetting.run('company_address', s.companyAddress ?? '');
-        insertSetting.run('company_mobile', s.companyMobile ?? '');
-        insertSetting.run('company_phone', s.companyPhone ?? '');
-        insertSetting.run('company_website', s.companyWebsite ?? '');
-        insertSetting.run('company_rc', s.companyRc ?? '');
-        insertSetting.run('company_ice', s.companyIce ?? '');
-        insertSetting.run('company_if', s.companyIf ?? '');
-        insertSetting.run('company_cnss', s.companyCnss ?? '');
-        insertSetting.run('printer_mode', s.printerMode || 'pdf_system');
-        insertSetting.run('printer_paper', s.printerPaper || 'a4');
-        insertSetting.run('printer_name', s.printerName ?? '');
+      if (s && typeof s === 'object') {
+        insertSetting.run('custom_logo', safeStr(s.customLogo));
+        insertSetting.run('store_name', safeStr(s.storeName));
+        insertSetting.run('currency', safeStr(s.currency, 'MAD') || 'MAD');
+        insertSetting.run('facebook_handle', safeStr(s.facebookHandle));
+        insertSetting.run('instagram_handle', safeStr(s.instagramHandle));
+        insertSetting.run('whatsapp_phone', safeStr(s.whatsappPhone));
+        insertSetting.run('company_address', safeStr(s.companyAddress));
+        insertSetting.run('company_mobile', safeStr(s.companyMobile));
+        insertSetting.run('company_phone', safeStr(s.companyPhone));
+        insertSetting.run('company_website', safeStr(s.companyWebsite));
+        insertSetting.run('company_rc', safeStr(s.companyRc));
+        insertSetting.run('company_ice', safeStr(s.companyIce));
+        insertSetting.run('company_if', safeStr(s.companyIf));
+        insertSetting.run('company_cnss', safeStr(s.companyCnss));
+        insertSetting.run('printer_mode', safeStr(s.printerMode, 'pdf_system') || 'pdf_system');
+        insertSetting.run('printer_paper', safeStr(s.printerPaper, 'a4') || 'a4');
+        insertSetting.run('printer_name', safeStr(s.printerName));
         insertSetting.run('printer_linked', s.printerLinked ? '1' : '0');
-        insertSetting.run('saved_printers_json', JSON.stringify(s.savedPrinters || []));
-        insertSetting.run('active_printer_id', s.activePrinterId ?? '');
-        insertSetting.run('public_app_url', s.publicAppUrl ?? '');
+        insertSetting.run('saved_printers_json', JSON.stringify(Array.isArray(s.savedPrinters) ? s.savedPrinters : []));
+        insertSetting.run('active_printer_id', safeStr(s.activePrinterId));
+        insertSetting.run('public_app_url', safeStr(s.publicAppUrl));
         insertSetting.run('auto_backup_enabled', s.autoBackupEnabled !== false ? '1' : '0');
-        insertSetting.run('auto_backup_time', normalizeBackupTime(s.autoBackupTime));
-        insertSetting.run('last_auto_backup_at', s.lastAutoBackupAt ?? '');
+        insertSetting.run('auto_backup_time', normalizeBackupTime(safeStr(s.autoBackupTime)));
+        insertSetting.run('last_auto_backup_at', safeStr(s.lastAutoBackupAt));
       }
       insertSetting.run('seeded', '1');
 
@@ -5231,20 +7088,129 @@ async function startServer() {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const m of payload.metaConnections || []) {
+        if (!m || typeof m !== 'object') continue;
         insertMeta.run(
-          m.id || 'primary',
-          m.userId || '',
-          m.userName || '',
-          m.userPicture || '',
-          m.userAccessToken || '',
-          m.pagesJson || '[]',
-          m.selectedPageId || '',
-          m.selectedIgId || '',
-          m.updatedAt || now
+          safeStr(m.id, 'primary') || 'primary',
+          safeStr(m.userId),
+          safeStr(m.userName),
+          safeStr(m.userPicture),
+          safeStr(m.userAccessToken),
+          safeStr(m.pagesJson, '[]') || '[]',
+          safeStr(m.selectedPageId),
+          safeStr(m.selectedIgId),
+          safeStr(m.updatedAt, now) || now
         );
+      }
+
+      const usedBranchIds = new Set<string>();
+      const usedBranchCodes = new Set<string>();
+      const insertBranch = db.prepare(
+        `INSERT INTO branches (
+          id, code, name, address, phone, manager_name, warehouse_id, warehouse_name,
+          notes, is_active, is_default, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const b of payload.branches || []) {
+        if (!b || typeof b !== 'object') continue;
+        const bId = ensureUnique(usedBranchIds, b.id, 'suc');
+        const bCode = ensureUnique(usedBranchCodes, b.code || `SUC-${bId.slice(0, 6)}`, 'SUC');
+        insertBranch.run(
+          bId,
+          bCode,
+          safeStr(b.name, 'Succursale Principale') || 'Succursale Principale',
+          safeStr(b.address),
+          safeStr(b.phone),
+          safeStr(b.managerName),
+          safeStr(b.warehouseId),
+          safeStr(b.warehouseName),
+          safeStr(b.notes),
+          b.isActive === false ? 0 : 1,
+          b.isDefault ? 1 : 0,
+          safeStr(b.createdAt, now) || now,
+          safeStr(b.updatedAt, now) || now
+        );
+      }
+
+      const usedUserIds = new Set<string>();
+      const usedUsernames = new Set<string>();
+      const insertUser = db.prepare(
+        `INSERT INTO app_users (
+          id, username, full_name, gender, password_hash, password_salt,
+          is_admin, is_active, default_branch_id, permissions_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of payload.users || []) {
+        if (!u || typeof u !== 'object') continue;
+        const uId = ensureUnique(usedUserIds, u.id, 'usr');
+        const uName = ensureUnique(usedUsernames, u.username || u.fullName || uId, 'user');
+        const isAdmin = Boolean(u.isAdmin);
+        const perms = normalizeUserPermissions(u.permissions, isAdmin);
+        insertUser.run(
+          uId,
+          uName,
+          safeStr(u.fullName, uName) || uName,
+          u.gender === 'female' ? 'female' : 'male',
+          safeStr(u.passwordHash),
+          safeStr(u.passwordSalt),
+          isAdmin ? 1 : 0,
+          u.isActive === false ? 0 : 1,
+          safeStr(u.defaultBranchId),
+          JSON.stringify(perms),
+          safeStr(u.createdAt, now) || now,
+          safeStr(u.updatedAt, now) || now
+        );
+      }
+
+      for (const p of payload.products || []) {
+        if (p?.id) {
+          const mappedId = productIdMap.get(safeStr(p.id).trim()) || safeStr(p.id).trim();
+          restoreAudit('products', mappedId, p);
+        }
+      }
+      for (const h of payload.productHistory || []) {
+        if (h?.id) restoreAudit('product_history', safeStr(h.id).trim(), h);
+      }
+      for (const inv of payload.salesInvoices || []) {
+        if (inv?.id) restoreAudit('sales_invoices', safeStr(inv.id).trim(), inv);
+      }
+      for (const inst of payload.paymentInstruments || []) {
+        if (inst?.id) restoreAudit('payment_instruments', safeStr(inst.id).trim(), inst);
+      }
+      for (const adj of payload.inventoryAdjustments || []) {
+        if (adj?.id) restoreAudit('inventory_adjustments', safeStr(adj.id).trim(), adj);
+      }
+      for (const po of payload.purchaseOrders || []) {
+        if (po?.id) restoreAudit('purchase_orders', safeStr(po.id).trim(), po);
+      }
+      for (const be of payload.entrySlips || []) {
+        if (be?.id) restoreAudit('entry_slips', safeStr(be.id).trim(), be);
+      }
+      for (const bs of payload.exitSlips || []) {
+        if (bs?.id) restoreAudit('exit_slips', safeStr(bs.id).trim(), bs);
+      }
+      for (const cv of payload.cashVouchers || []) {
+        if (cv?.id) restoreAudit('cash_vouchers', safeStr(cv.id).trim(), cv);
+      }
+      for (const cs of payload.creditSlips || []) {
+        if (cs?.id) restoreAudit('credit_slips', safeStr(cs.id).trim(), cs);
+      }
+      for (const sq of payload.salesQuotes || []) {
+        if (sq?.id) restoreAudit('sales_quotes', safeStr(sq.id).trim(), sq);
+      }
+      for (const rs of payload.returnSlips || []) {
+        if (rs?.id) restoreAudit('return_slips', safeStr(rs.id).trim(), rs);
       }
     });
     tx();
+    ensureDefaultWarehouse();
+    ensureDefaultBranch();
+  };
+
+  const RESTORE_TMP_DIR = path.join(DATA_DIR, 'restore-tmp');
+  fs.mkdirSync(RESTORE_TMP_DIR, { recursive: true });
+  const sanitizeUploadId = (raw: unknown): string => {
+    const cleaned = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return cleaned.length >= 8 && cleaned.length <= 80 ? cleaned : '';
   };
 
   app.get('/api/backup/export-zip', async (req: Request, res: Response) => {
@@ -5273,6 +7239,81 @@ async function startServer() {
     } catch (err) {
       console.error('Failed to generate ZIP backup:', err);
       res.status(500).json({ error: 'Failed to generate ZIP backup' });
+    }
+  });
+
+  app.post('/api/backup/restore-zip-init', (_req: Request, res: Response) => {
+    const uploadId = crypto.randomUUID();
+    const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+    fs.writeFileSync(tmpFile, Buffer.alloc(0));
+    res.json({ uploadId });
+  });
+
+  app.post(
+    '/api/backup/restore-zip-chunk',
+    express.raw({
+      type: '*/*',
+      limit: '16mb',
+    }),
+    (req: Request, res: Response) => {
+      const uploadId = sanitizeUploadId(req.headers['x-upload-id'] || req.query.uploadId);
+      if (!uploadId) {
+        res.status(400).json({ error: 'Missing uploadId' });
+        return;
+      }
+      const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+      if (!fs.existsSync(tmpFile)) {
+        res.status(404).json({ error: 'Upload session not found' });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ error: 'Invalid chunk payload' });
+        return;
+      }
+      fs.appendFileSync(tmpFile, req.body);
+      res.json({ ok: true, bytes: req.body.byteLength });
+    }
+  );
+
+  app.post('/api/backup/restore-zip-commit', async (req: Request, res: Response) => {
+    const uploadId = sanitizeUploadId((req.body as { uploadId?: unknown })?.uploadId);
+    if (!uploadId) {
+      res.status(400).json({ error: 'Missing uploadId' });
+      return;
+    }
+    const tmpFile = path.join(RESTORE_TMP_DIR, `${uploadId}.zip`);
+    if (!fs.existsSync(tmpFile)) {
+      res.status(404).json({ error: 'Upload session not found' });
+      return;
+    }
+    try {
+      const fileBuf = fs.readFileSync(tmpFile);
+      fs.unlinkSync(tmpFile);
+      if (fileBuf.byteLength < 22) {
+        res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+        return;
+      }
+      const payload = await parseBackupZip(new Uint8Array(fileBuf));
+      restoreFullBackupToSqlite(payload);
+      res.json({
+        ok: true,
+        manifest: payload.manifest,
+        settings: buildSettingsPayload(),
+        uiPreferences: payload.uiPreferences || null,
+      });
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {
+        // ignore cleanup error
+      }
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'INVALID_BACKUP_ARCHIVE') {
+        res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+        return;
+      }
+      console.error('Failed to restore chunked ZIP backup:', err);
+      res.status(500).json({ error: msg || 'Failed to restore ZIP backup' });
     }
   });
 
@@ -5315,7 +7356,7 @@ async function startServer() {
           return;
         }
         console.error('Failed to restore ZIP backup:', err);
-        res.status(500).json({ error: 'Failed to restore ZIP backup' });
+        res.status(500).json({ error: msg || 'Failed to restore ZIP backup' });
       }
     }
   );
@@ -6463,6 +8504,7 @@ async function startServer() {
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
     );
+    stampAudit('customer_purchases', id);
 
     db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
 
@@ -6621,12 +8663,13 @@ async function startServer() {
         ? body.paymentMethod
         : 'cash';
 
+    const creditTxId = crypto.randomUUID();
     db.prepare(
       `INSERT INTO customer_credit_transactions (
         id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      crypto.randomUUID(),
+      creditTxId,
       customer.id,
       txType,
       amount,
@@ -6636,6 +8679,7 @@ async function startServer() {
       typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
       now
     );
+    stampAudit('customer_credit_transactions', creditTxId);
 
     db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
 
@@ -7488,6 +9532,7 @@ async function startServer() {
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
     );
+    stampAudit('supplier_purchases', id);
 
     db.prepare('UPDATE suppliers SET updated_at = ? WHERE id = ?').run(now, supplier.id);
     const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplier.id) as SupplierRow;
@@ -7820,6 +9865,7 @@ async function startServer() {
         adjustmentDate,
         now
       );
+      stampAudit('inventory_adjustments', id);
 
       if (adjustmentType === 'transfer' && targetWarehouseId && targetWarehouseName) {
         db.prepare(
@@ -8005,11 +10051,13 @@ async function startServer() {
         now,
         now
       );
+      stampAudit('purchase_orders', id);
 
       if (paymentMethod === 'check' || paymentMethod === 'bill_of_exchange') {
         const inst = body?.paymentInstrument;
         const receiptDate = inst?.receiptDate?.trim() || orderDate;
         const dueDate = inst?.dueDate?.trim() || receiptDate;
+        const instId = crypto.randomUUID();
         db.prepare(
           `INSERT INTO payment_instruments (
             id, instrument_type, invoice_id, invoice_number, bl_number,
@@ -8018,7 +10066,7 @@ async function startServer() {
             receipt_date, due_date, status, notes, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
         ).run(
-          crypto.randomUUID(),
+          instId,
           paymentMethod,
           id,
           bcNumber,
@@ -8034,6 +10082,7 @@ async function startServer() {
           now,
           now
         );
+        stampAudit('payment_instruments', instId);
       }
     });
     tx();
@@ -8163,6 +10212,7 @@ async function startServer() {
         typeof body?.notes === 'string' ? body.notes.trim() : '',
         now
       );
+      stampAudit('entry_slips', id);
     });
     tx();
 
@@ -8294,6 +10344,7 @@ async function startServer() {
         notes,
         now
       );
+      stampAudit('exit_slips', id);
 
       for (const entry of resolvedItems) {
         const prod = entry.productRow;
@@ -8302,6 +10353,7 @@ async function startServer() {
         const refNumber = generateNextAdjustmentRef();
 
         if (targetWh) {
+          const adjId = crypto.randomUUID();
           db.prepare(
             'UPDATE products SET warehouse_id = ?, warehouse_name = ?, updated_at = ? WHERE id = ?'
           ).run(targetWh.id, targetWh.name, now, prod.id);
@@ -8315,7 +10367,7 @@ async function startServer() {
               reason, notes, adjustment_date, created_at
             ) VALUES (?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
-            crypto.randomUUID(),
+            adjId,
             refNumber,
             sourceWh?.id || prod.warehouse_id || '',
             sourceWh?.name || prod.warehouse_name || '',
@@ -8338,6 +10390,7 @@ async function startServer() {
             exitDate,
             now
           );
+          stampAudit('inventory_adjustments', adjId);
           logProductHistory(
             prod.id,
             'transferred',
@@ -8462,6 +10515,7 @@ async function startServer() {
       typeof body?.notes === 'string' ? body.notes.trim() : '',
       now
     );
+    stampAudit('cash_vouchers', id);
 
     const created = db.prepare('SELECT * FROM cash_vouchers WHERE id = ?').get(id) as CashVoucherRow;
     res.status(201).json({ cashVoucher: mapCashVoucherRow(created) });
@@ -8628,13 +10682,15 @@ async function startServer() {
         notes,
         now
       );
+      stampAudit('credit_slips', id);
 
+      const creditTxId = crypto.randomUUID();
       db.prepare(
         `INSERT INTO customer_credit_transactions (
           id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
         ) VALUES (?, ?, 'loan', ?, ?, 'credit', ?, ?, ?)`
       ).run(
-        crypto.randomUUID(),
+        creditTxId,
         customer.id,
         totalAmount,
         slipDate,
@@ -8642,6 +10698,7 @@ async function startServer() {
         notes || `Bon de crédit ${bcrtNumber}`,
         now
       );
+      stampAudit('customer_credit_transactions', creditTxId);
       db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
     });
     tx();
@@ -8778,6 +10835,7 @@ async function startServer() {
         notes,
         now
       );
+      stampAudit('sales_invoices', invoiceId);
 
       for (const slipId of slipIds) {
         db.prepare(
@@ -8922,6 +10980,7 @@ async function startServer() {
       typeof body?.notes === 'string' ? body.notes.trim() : '',
       now
     );
+    stampAudit('sales_quotes', id);
 
     const created = db.prepare('SELECT * FROM sales_quotes WHERE id = ?').get(id) as SalesQuoteRow;
     res.status(201).json({ salesQuote: mapSalesQuoteRow(created) });
@@ -9069,6 +11128,7 @@ async function startServer() {
         notes,
         now
       );
+      stampAudit('return_slips', id);
 
       for (const item of items) {
         const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(item.productId) as ProductRow | undefined;
@@ -9108,12 +11168,13 @@ async function startServer() {
           creditSlipRow.id
         );
         if (customerId) {
+          const retTxId = crypto.randomUUID();
           db.prepare(
             `INSERT INTO customer_credit_transactions (
               id, customer_id, tx_type, amount, tx_date, payment_method, reference, notes, created_at
             ) VALUES (?, ?, 'repayment', ?, ?, 'other', ?, ?, ?)`
           ).run(
-            crypto.randomUUID(),
+            retTxId,
             customerId,
             totalAmount,
             returnDate,
@@ -9121,6 +11182,7 @@ async function startServer() {
             `Retour crédit ${returnNumber} (${sourceDocNumber})`,
             now
           );
+          stampAudit('customer_credit_transactions', retTxId);
           db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customerId);
         }
       }
