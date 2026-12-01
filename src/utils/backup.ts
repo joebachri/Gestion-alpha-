@@ -283,13 +283,51 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function sanitizeParsedBackupValue(input: unknown): unknown {
+  if (input === null || input === undefined) return input;
+  if (Array.isArray(input)) {
+    return input.map((item) => sanitizeParsedBackupValue(item));
+  }
+  if (typeof input === 'object') {
+    const src = input as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const key of Object.keys(src)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      clean[key] = sanitizeParsedBackupValue(src[key]);
+    }
+    return clean;
+  }
+  return input;
+}
+
+const MAX_BACKUP_ZIP_ENTRIES = 100;
+const MAX_BACKUP_JSON_TEXT_BYTES = 180 * 1024 * 1024;
+
+async function readSafeBackupJsonEntry(entry: JSZip.JSZipObject): Promise<Record<string, unknown>> {
+  const text = await entry.async('string');
+  if (text.length > MAX_BACKUP_JSON_TEXT_BYTES) {
+    throw new Error('INVALID_BACKUP_ARCHIVE');
+  }
+  const parsed = sanitizeParsedBackupValue(JSON.parse(text));
+  return isObjectRecord(parsed) ? parsed : {};
+}
+
 export async function parseBackupZip(
   input: ArrayBuffer | Uint8Array
 ): Promise<AppFullBackupPayload> {
+  if (input.byteLength > 260 * 1024 * 1024) {
+    throw new Error('INVALID_BACKUP_ARCHIVE');
+  }
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(input);
   } catch {
+    throw new Error('INVALID_BACKUP_ARCHIVE');
+  }
+
+  if (Object.keys(zip.files).length > MAX_BACKUP_ZIP_ENTRIES) {
     throw new Error('INVALID_BACKUP_ARCHIVE');
   }
 
@@ -299,7 +337,10 @@ export async function parseBackupZip(
   if (canonicalEntry) {
     try {
       const text = await canonicalEntry.async('string');
-      rawData = JSON.parse(text);
+      if (text.length > MAX_BACKUP_JSON_TEXT_BYTES) {
+        throw new Error('INVALID_BACKUP_ARCHIVE');
+      }
+      rawData = sanitizeParsedBackupValue(JSON.parse(text));
     } catch {
       throw new Error('INVALID_BACKUP_ARCHIVE');
     }
@@ -319,22 +360,22 @@ export async function parseBackupZip(
         throw new Error('INVALID_BACKUP_ARCHIVE');
       }
       try {
-        const stocks = stocksEntry ? JSON.parse(await stocksEntry.async('string')) : {};
-        const ventes = ventesEntry ? JSON.parse(await ventesEntry.async('string')) : {};
-        const achats = achatsEntry ? JSON.parse(await achatsEntry.async('string')) : {};
-        const caisse = caisseEntry ? JSON.parse(await caisseEntry.async('string')) : {};
-        const clients = clientsEntry ? JSON.parse(await clientsEntry.async('string')) : {};
+        const stocks = stocksEntry ? await readSafeBackupJsonEntry(stocksEntry) : {};
+        const ventes = ventesEntry ? await readSafeBackupJsonEntry(ventesEntry) : {};
+        const achats = achatsEntry ? await readSafeBackupJsonEntry(achatsEntry) : {};
+        const caisse = caisseEntry ? await readSafeBackupJsonEntry(caisseEntry) : {};
+        const clients = clientsEntry ? await readSafeBackupJsonEntry(clientsEntry) : {};
         const fournisseurs = fournisseursEntry
-          ? JSON.parse(await fournisseursEntry.async('string'))
+          ? await readSafeBackupJsonEntry(fournisseursEntry)
           : {};
         const portefeuille = portefeuilleEntry
-          ? JSON.parse(await portefeuilleEntry.async('string'))
+          ? await readSafeBackupJsonEntry(portefeuilleEntry)
           : {};
-        const parametres = parametresEntry ? JSON.parse(await parametresEntry.async('string')) : {};
+        const parametres = parametresEntry ? await readSafeBackupJsonEntry(parametresEntry) : {};
         const administration = administrationEntry
-          ? JSON.parse(await administrationEntry.async('string'))
+          ? await readSafeBackupJsonEntry(administrationEntry)
           : {};
-        const manifest = manifestEntry ? JSON.parse(await manifestEntry.async('string')) : undefined;
+        const manifest = manifestEntry ? await readSafeBackupJsonEntry(manifestEntry) : undefined;
         rawData = {
           manifest,
           products: stocks.products || [],

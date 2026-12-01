@@ -544,10 +544,20 @@ interface SecurityEventRow {
 const DATA_DIR = process.env.DATA_DIR?.trim()
   ? path.resolve(process.env.DATA_DIR.trim())
   : path.join(process.cwd(), 'data');
-fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+try {
+  fs.chmodSync(DATA_DIR, 0o700);
+} catch {
+  // Ignore chmod error on filesystems without POSIX permissions
+}
 const DB_PATH = path.join(DATA_DIR, 'babsaida.db');
 
 const db = new Database(DB_PATH);
+try {
+  fs.chmodSync(DB_PATH, 0o600);
+} catch {
+  // Ignore chmod error on filesystems without POSIX permissions
+}
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -1213,14 +1223,19 @@ function stampAudit(table: (typeof AUDIT_TABLES)[number], rowId: string): void {
   ).run(audit.userId || '', audit.userName || '', audit.branchId || '', audit.branchName || '', rowId);
 }
 
+const MAX_SECRET_LENGTH = 256;
+
 function hashSecret(plain: string, saltHex?: string): { hash: string; salt: string } {
+  if (plain.length > MAX_SECRET_LENGTH) {
+    throw new Error('PASSWORD_TOO_LONG');
+  }
   const salt = saltHex || crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(plain, salt, 64).toString('hex');
   return { hash, salt };
 }
 
 function verifySecret(plain: string, expectedHash: string, salt: string): boolean {
-  if (!plain || !expectedHash || !salt) return false;
+  if (!plain || !expectedHash || !salt || plain.length > MAX_SECRET_LENGTH) return false;
   try {
     const derived = crypto.scryptSync(plain, salt, 64);
     const expectedBuf = Buffer.from(expectedHash, 'hex');
@@ -1603,11 +1618,23 @@ function getBaseAppUrl(req?: Request): string {
   return 'http://localhost:3000';
 }
 
+const ALLOWED_MEDIA_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+]);
+
 function decodeDataUrlToBuffer(dataUrl: string): { buffer: Buffer; mimeType: string } | null {
   const match = /^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/s.exec(dataUrl.trim());
   if (!match) return null;
+  const mimeType = match[1].trim().toLowerCase();
+  if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) return null;
   return {
-    mimeType: match[1].trim(),
+    mimeType,
     buffer: Buffer.from(match[2], 'base64'),
   };
 }
@@ -2804,8 +2831,36 @@ function resolveProductByQrInput(rawInput: string): ProductRow | undefined {
   return byPhoto;
 }
 
-function buildProductDigitalFile(row: ProductRow) {
-  const product = mapProductsWithPhotos([row])[0];
+function buildProductDigitalFile(row: ProductRow, options?: { publicOnly?: boolean }) {
+  const rawProduct = mapProductsWithPhotos([row])[0];
+  const lastSaleRow = db
+    .prepare(
+      `SELECT sale_date FROM sales_invoices
+       WHERE product_id = ? OR items_json LIKE ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(row.id, `%${row.id}%`) as { sale_date?: string } | undefined;
+
+  if (options?.publicOnly) {
+    return {
+      product: {
+        ...rawProduct,
+        supplierId: '',
+        supplier: '',
+        referencePrice: 0,
+        expenses: 0,
+      },
+      invoices: [],
+      history: [],
+      salesStats: {
+        totalUnitsSold: 0,
+        totalRevenueMad: 0,
+        totalInvoices: 0,
+        lastSaleDate: lastSaleRow?.sale_date || '',
+      },
+    };
+  }
+
   const allInvoiceRows = db
     .prepare('SELECT * FROM sales_invoices ORDER BY created_at DESC')
     .all() as SalesInvoiceRow[];
@@ -2839,7 +2894,7 @@ function buildProductDigitalFile(row: ProductRow) {
   const lastSaleDate = invoices[0]?.saleDate || '';
 
   return {
-    product,
+    product: rawProduct,
     invoices,
     history,
     salesStats: {
@@ -2995,11 +3050,21 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
 }
 
 function isPrivateIpAddress(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase();
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!normalized) return true;
-  if (normalized === '::1' || normalized === '::') return true;
+  if (
+    normalized === '::1' ||
+    normalized === '::' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    normalized === '0:0:0:0:0:0:0:0'
+  ) {
+    return true;
+  }
   if (normalized.startsWith('::ffff:')) {
     return isPrivateIpAddress(normalized.slice(7));
+  }
+  if (normalized.startsWith('0:0:0:0:0:ffff:')) {
+    return isPrivateIpAddress(normalized.slice('0:0:0:0:0:ffff:'.length));
   }
   if (net.isIPv4(normalized)) {
     const parts = normalized.split('.').map((n) => Number.parseInt(n, 10));
@@ -3015,7 +3080,13 @@ function isPrivateIpAddress(ip: string): boolean {
   }
   if (net.isIPv6(normalized)) {
     if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
+    if (
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('ff')
+    ) {
       return true;
     }
     return false;
@@ -3028,7 +3099,10 @@ async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('INVALID_PROTOCOL');
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new Error('FORBIDDEN_CREDENTIALS');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     !host ||
     host === 'localhost' ||
@@ -3442,12 +3516,42 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
+  const expectedDesktopSecret = (process.env.DESKTOP_APP_SECRET || '').trim();
+  const cspHeader = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' data: blob:",
+    "connect-src 'self' https:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    expectedDesktopSecret
+      ? "frame-ancestors 'none'"
+      : "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.google.com",
+  ].join('; ');
+
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), usb=()');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Content-Security-Policy', cspHeader);
+    if (expectedDesktopSecret) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+    if (
+      req.path.startsWith('/api/auth/') ||
+      req.path.startsWith('/api/security/') ||
+      req.path.startsWith('/api/users') ||
+      req.path.startsWith('/api/backup/') ||
+      req.path.startsWith('/api/export/')
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     if (
       req.secure ||
       String(req.headers['x-forwarded-proto'] || '')
@@ -4002,6 +4106,12 @@ async function startServer() {
     if (method === 'GET' && routePath === '/backup/export-zip') {
       return Boolean(perms.visibleSections?.settings);
     }
+    if (
+      (method === 'GET' && routePath === '/auth/meta/url') ||
+      (method === 'POST' && (routePath === '/auth/meta/select' || routePath === '/auth/meta/disconnect'))
+    ) {
+      return Boolean(perms.visibleSections?.settings);
+    }
     if (method === 'GET' && routePath.startsWith('/export/')) {
       return Boolean(
         perms.visibleSections?.reports ||
@@ -4012,9 +4122,31 @@ async function startServer() {
     return true;
   };
 
+  const AUTH_RATE_WINDOW_MS = 60_000;
+  const AUTH_RATE_MAX_REQUESTS = 25;
+  const authRateWindowMap = new Map<string, { count: number; windowStart: number }>();
+
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const ip = getClientIp(req);
     const now = Date.now();
+
+    if (expectedDesktopSecret && !req.path.startsWith('/media/temp/')) {
+      const providedSecret = String(req.headers['x-desktop-secret'] || '');
+      if (!safeEqualStrings(providedSecret, expectedDesktopSecret)) {
+        logSecurityEvent({
+          eventType: 'DESKTOP_IPC_UNAUTHORIZED',
+          severity: 'critical',
+          ipAddress: ip,
+          userAgent: String(req.headers['user-agent'] || ''),
+          routePath: req.path,
+          message: 'Requête locale refusée : jeton IPC bureau manquant ou invalide.',
+          blocked: true,
+        });
+        res.status(403).json({ error: 'FORBIDDEN_DESKTOP_IPC' });
+        return;
+      }
+    }
+
     const rateEntry = apiRateWindowMap.get(ip);
     if (!rateEntry || now - rateEntry.windowStart >= API_RATE_WINDOW_MS) {
       apiRateWindowMap.set(ip, { count: 1, windowStart: now, lastLoggedAt: 0 });
@@ -4045,6 +4177,38 @@ async function startServer() {
 
     const method = req.method.toUpperCase();
     const routePath = req.path || '/';
+
+    if (
+      method === 'POST' &&
+      (routePath === '/auth/login' || routePath.startsWith('/auth/admin/')) &&
+      routePath !== '/auth/admin/lock'
+    ) {
+      const authRate = authRateWindowMap.get(ip);
+      if (!authRate || now - authRate.windowStart >= AUTH_RATE_WINDOW_MS) {
+        authRateWindowMap.set(ip, { count: 1, windowStart: now });
+      } else {
+        authRate.count += 1;
+        if (authRate.count > AUTH_RATE_MAX_REQUESTS) {
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((authRate.windowStart + AUTH_RATE_WINDOW_MS - now) / 1000)
+          );
+          logSecurityEvent({
+            eventType: 'AUTH_RATE_LIMIT_EXCEEDED',
+            severity: 'high',
+            ipAddress: ip,
+            userAgent: String(req.headers['user-agent'] || ''),
+            routePath,
+            message: `Rafale d'authentification bloquée (${authRate.count} req/min).`,
+            blocked: true,
+          });
+          res.setHeader('Retry-After', String(retryAfterSeconds));
+          res.status(429).json({ error: 'RATE_LIMITED', retryAfterSeconds });
+          return;
+        }
+      }
+    }
+
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
@@ -4095,7 +4259,7 @@ async function startServer() {
     const adminConf = isAdminConfigured();
 
     if (!isPublicApiRoute(method, routePath)) {
-      if (multiUser && !ctx.authenticated) {
+      if ((multiUser || adminConf) && !ctx.authenticated) {
         res.status(401).json({ error: 'AUTH_REQUIRED' });
         return;
       }
@@ -4162,6 +4326,11 @@ async function startServer() {
       res.status(409).json({ error: 'ADMIN_ALREADY_CONFIGURED' });
       return;
     }
+    const curCheck = getCurrentAudit();
+    if (isMultiUserActive() && (!curCheck.authenticated || !curCheck.isAdmin)) {
+      res.status(403).json({ error: 'ADMIN_REQUIRED' });
+      return;
+    }
     const body = req.body as {
       password?: string;
       recoveryQuestion?: string;
@@ -4177,12 +4346,20 @@ async function startServer() {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
       return;
     }
+    if (password.length > MAX_SECRET_LENGTH) {
+      res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+      return;
+    }
     if (!isPasswordStrongEnough(password, policy.requireStrongPasswords)) {
       res.status(400).json({ error: 'WEAK_PASSWORD' });
       return;
     }
     if (!recoveryQuestion || !recoveryAnswer) {
       res.status(400).json({ error: 'RECOVERY_QA_REQUIRED' });
+      return;
+    }
+    if (recoveryAnswer.length > MAX_SECRET_LENGTH) {
+      res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
       return;
     }
 
@@ -4257,6 +4434,11 @@ async function startServer() {
   app.post('/api/auth/admin/unlock', (req: Request, res: Response) => {
     if (!isAdminConfigured()) {
       res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const curCheck = getCurrentAudit();
+    if (isMultiUserActive() && !curCheck.authenticated) {
+      res.status(401).json({ error: 'AUTH_REQUIRED' });
       return;
     }
     const lockKeys = getLockoutKeysForAuth(req, 'admin');
@@ -4464,6 +4646,10 @@ async function startServer() {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
       return;
     }
+    if (newPassword.length > MAX_SECRET_LENGTH) {
+      res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+      return;
+    }
     if (!isPasswordStrongEnough(newPassword, policy.requireStrongPasswords)) {
       res.status(400).json({ error: 'WEAK_PASSWORD' });
       return;
@@ -4509,8 +4695,10 @@ async function startServer() {
     let tokenHash = cur.token;
     let rawToken = cur.rawToken;
     if (tokenHash && cur.authenticated) {
+      db.prepare('DELETE FROM auth_sessions WHERE token != ?').run(tokenHash);
       db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(tokenHash);
     } else {
+      db.prepare('DELETE FROM auth_sessions').run();
       const defBranch = ensureDefaultBranch();
       const createdSession = createSessionRow({
         sessionType: 'admin',
@@ -4534,7 +4722,7 @@ async function startServer() {
       userAgent: String(req.headers['user-agent'] || ''),
       routePath: req.path,
       username: 'Administrateur',
-      message: 'Mot de passe Administrateur réinitialisé via récupération.',
+      message: 'Mot de passe Administrateur réinitialisé via récupération (autres sessions révoquées).',
       blocked: false,
     });
 
@@ -4585,9 +4773,14 @@ async function startServer() {
       return;
     }
     const policy = getSecurityPolicy();
+    let credentialsRotated = false;
     if (typeof body?.newPassword === 'string' && body.newPassword.length > 0) {
       if (body.newPassword.length < 4) {
         res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+        return;
+      }
+      if (body.newPassword.length > MAX_SECRET_LENGTH) {
+        res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
         return;
       }
       if (!isPasswordStrongEnough(body.newPassword, policy.requireStrongPasswords)) {
@@ -4597,14 +4790,21 @@ async function startServer() {
       const hashed = hashSecret(body.newPassword);
       setShopSetting('admin_password_hash', hashed.hash);
       setShopSetting('admin_password_salt', hashed.salt);
+      credentialsRotated = true;
     }
     if (typeof body?.recoveryQuestion === 'string' && body.recoveryQuestion.trim()) {
       setShopSetting('admin_recovery_question', body.recoveryQuestion.trim().slice(0, 160));
     }
     if (typeof body?.recoveryAnswer === 'string' && normalizeRecoveryAnswer(body.recoveryAnswer)) {
-      const ansHashed = hashSecret(normalizeRecoveryAnswer(body.recoveryAnswer));
+      const normalizedAns = normalizeRecoveryAnswer(body.recoveryAnswer);
+      if (normalizedAns.length > MAX_SECRET_LENGTH) {
+        res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+        return;
+      }
+      const ansHashed = hashSecret(normalizedAns);
       setShopSetting('admin_recovery_answer_hash', ansHashed.hash);
       setShopSetting('admin_recovery_answer_salt', ansHashed.salt);
+      credentialsRotated = true;
     }
     let recoveryKey: string | undefined;
     if (body?.regenerateRecoveryKey) {
@@ -4612,6 +4812,16 @@ async function startServer() {
       const keyHashed = hashSecret(recoveryKey.toUpperCase());
       setShopSetting('admin_recovery_key_hash', keyHashed.hash);
       setShopSetting('admin_recovery_key_salt', keyHashed.salt);
+      credentialsRotated = true;
+    }
+
+    const cur = getCurrentAudit();
+    if (credentialsRotated) {
+      if (cur.token) {
+        db.prepare('DELETE FROM auth_sessions WHERE token != ?').run(cur.token);
+      } else {
+        db.prepare('DELETE FROM auth_sessions').run();
+      }
     }
 
     logSecurityEvent({
@@ -4620,7 +4830,7 @@ async function startServer() {
       ipAddress: getClientIp(req),
       userAgent: String(req.headers['user-agent'] || ''),
       routePath: req.path,
-      username: getCurrentAudit().userName || 'Administrateur',
+      username: cur.userName || 'Administrateur',
       message: 'Paramètres de sécurité Administrateur mis à jour.',
       blocked: false,
     });
@@ -4628,7 +4838,7 @@ async function startServer() {
     res.json({
       ok: true,
       recoveryKey,
-      auth: buildAuthStatusPayload(getCurrentAudit()),
+      auth: buildAuthStatusPayload(cur),
     });
   });
 
@@ -5189,6 +5399,10 @@ async function startServer() {
       res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
       return;
     }
+    if (password.length > MAX_SECRET_LENGTH) {
+      res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+      return;
+    }
     if (!isPasswordStrongEnough(password, getSecurityPolicy().requireStrongPasswords)) {
       res.status(400).json({ error: 'WEAK_PASSWORD' });
       return;
@@ -5309,6 +5523,10 @@ async function startServer() {
         res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
         return;
       }
+      if (body.password.length > MAX_SECRET_LENGTH) {
+        res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+        return;
+      }
       if (!isPasswordStrongEnough(body.password, getSecurityPolicy().requireStrongPasswords)) {
         res.status(400).json({ error: 'WEAK_PASSWORD' });
         return;
@@ -5419,9 +5637,20 @@ async function startServer() {
       rows = db.prepare('SELECT * FROM products ORDER BY created_at DESC').all() as ProductRow[];
     }
 
+    const ctx = getCurrentAudit();
+    const canViewCosts =
+      !isMultiUserActive() ||
+      ctx.isAdmin ||
+      ctx.adminUnlocked ||
+      !ctx.permissions ||
+      Boolean(ctx.permissions.canViewPurchasePrices);
+    const mappedProducts = mapProductsWithPhotos(rows).map((p) =>
+      canViewCosts ? p : { ...p, referencePrice: 0, expenses: 0 }
+    );
+    const summary = getInventorySummary();
     res.json({
-      products: mapProductsWithPhotos(rows),
-      summary: getInventorySummary(),
+      products: mappedProducts,
+      summary: canViewCosts ? summary : { ...summary, totalReferenceCost: 0 },
     });
   });
 
@@ -6120,7 +6349,9 @@ async function startServer() {
         row.quantity
       );
     }
-    res.json(buildProductDigitalFile(row));
+    const ctx = getCurrentAudit();
+    const publicOnly = (isMultiUserActive() || isAdminConfigured()) && !ctx.authenticated;
+    res.json(buildProductDigitalFile(row, { publicOnly }));
   });
 
   app.get('/api/products/:id/digital-file', (req: Request, res: Response) => {
@@ -6139,15 +6370,33 @@ async function startServer() {
         row.quantity
       );
     }
-    res.json(buildProductDigitalFile(row));
+    const ctx = getCurrentAudit();
+    const publicOnly = (isMultiUserActive() || isAdminConfigured()) && !ctx.authenticated;
+    res.json(buildProductDigitalFile(row, { publicOnly }));
   });
 
   app.get('/api/pos/sales', (_req: Request, res: Response) => {
     const rows = db.prepare('SELECT * FROM sales_invoices ORDER BY created_at DESC').all() as SalesInvoiceRow[];
-    const invoices = rows.map(mapSalesInvoiceRow);
+    const ctx = getCurrentAudit();
+    const canViewCosts =
+      !isMultiUserActive() ||
+      ctx.isAdmin ||
+      ctx.adminUnlocked ||
+      !ctx.permissions ||
+      Boolean(ctx.permissions.canViewPurchasePrices);
+    const invoices = rows.map(mapSalesInvoiceRow).map((inv) =>
+      canViewCosts
+        ? inv
+        : {
+            ...inv,
+            purchasePrice: 0,
+            items: (inv.items || []).map((item) => ({ ...item, purchasePrice: 0 })),
+          }
+    );
+    const summary = computePosSalesSummary(invoices);
     res.json({
       invoices,
-      summary: computePosSalesSummary(invoices),
+      summary: canViewCosts ? summary : { ...summary, totalProfitMad: 0 },
     });
   });
 
@@ -7177,23 +7426,47 @@ async function startServer() {
     const returnSlips = (
       db.prepare('SELECT * FROM return_slips ORDER BY created_at ASC').all() as ReturnSlipRow[]
     ).map(mapReturnSlipRow) as NonNullable<AppFullBackupPayload['returnSlips']>;
+    const SENSITIVE_SHOP_SETTING_KEYS = new Set([
+      'admin_password_hash',
+      'admin_password_salt',
+      'admin_recovery_question',
+      'admin_recovery_answer_hash',
+      'admin_recovery_answer_salt',
+      'admin_recovery_key_hash',
+      'admin_recovery_key_salt',
+    ]);
     const settingsPayload = buildSettingsPayload() as AppFullBackupPayload['settings'];
-    const rawShopSettings = db
-      .prepare('SELECT key, value FROM shop_settings ORDER BY key ASC')
-      .all() as Array<{ key: string; value: string }>;
+    const rawShopSettings = (
+      db
+        .prepare('SELECT key, value FROM shop_settings ORDER BY key ASC')
+        .all() as Array<{ key: string; value: string }>
+    ).filter((r) => !SENSITIVE_SHOP_SETTING_KEYS.has(r.key));
     const metaConnections = (
       db.prepare('SELECT * FROM meta_connections').all() as MetaConnectionRow[]
-    ).map((m) => ({
-      id: m.id,
-      userId: m.user_id,
-      userName: m.user_name || '',
-      userPicture: m.user_picture || '',
-      userAccessToken: m.user_access_token,
-      pagesJson: m.pages_json || '[]',
-      selectedPageId: m.selected_page_id || '',
-      selectedIgId: m.selected_ig_id || '',
-      updatedAt: m.updated_at || '',
-    }));
+    ).map((m) => {
+      let redactedPagesJson = '[]';
+      try {
+        const parsedPages = JSON.parse(m.pages_json || '[]') as StoredMetaPage[];
+        if (Array.isArray(parsedPages)) {
+          redactedPagesJson = JSON.stringify(
+            parsedPages.map((p) => ({ ...p, accessToken: '' }))
+          );
+        }
+      } catch {
+        redactedPagesJson = '[]';
+      }
+      return {
+        id: m.id,
+        userId: m.user_id,
+        userName: m.user_name || '',
+        userPicture: m.user_picture || '',
+        userAccessToken: '',
+        pagesJson: redactedPagesJson,
+        selectedPageId: m.selected_page_id || '',
+        selectedIgId: m.selected_ig_id || '',
+        updatedAt: m.updated_at || '',
+      };
+    });
 
     const branches = (
       db.prepare('SELECT * FROM branches ORDER BY is_default DESC, created_at ASC').all() as BranchRow[]
@@ -7291,6 +7564,21 @@ async function startServer() {
          WHERE id = ?`
       ).run(uid, uname, bid, bname, rowId);
     };
+
+    const PRESERVED_SECURITY_KEYS = [
+      'admin_password_hash',
+      'admin_password_salt',
+      'admin_recovery_question',
+      'admin_recovery_answer_hash',
+      'admin_recovery_answer_salt',
+      'admin_recovery_key_hash',
+      'admin_recovery_key_salt',
+      'security_policy_json',
+    ];
+    const preservedSecuritySet = new Set(PRESERVED_SECURITY_KEYS);
+    const preservedSecurityEntries = (
+      db.prepare('SELECT key, value FROM shop_settings').all() as Array<{ key: string; value: string }>
+    ).filter((r) => preservedSecuritySet.has(r.key));
 
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM auth_sessions').run();
@@ -7940,8 +8228,11 @@ async function startServer() {
       for (const entry of payload.rawShopSettings || []) {
         if (!entry || typeof entry !== 'object') continue;
         const k = safeStr(entry.key).trim();
-        if (!k) continue;
+        if (!k || preservedSecuritySet.has(k)) continue;
         insertSetting.run(k, safeStr(entry.value));
+      }
+      for (const preserved of preservedSecurityEntries) {
+        insertSetting.run(preserved.key, preserved.value);
       }
       const s = payload.settings;
       if (s && typeof s === 'object') {
@@ -7978,12 +8269,14 @@ async function startServer() {
       );
       for (const m of payload.metaConnections || []) {
         if (!m || typeof m !== 'object') continue;
+        const tok = safeStr(m.userAccessToken).trim();
+        if (!tok) continue;
         insertMeta.run(
           safeStr(m.id, 'primary') || 'primary',
           safeStr(m.userId),
           safeStr(m.userName),
           safeStr(m.userPicture),
-          safeStr(m.userAccessToken),
+          tok,
           safeStr(m.pagesJson, '[]') || '[]',
           safeStr(m.selectedPageId),
           safeStr(m.selectedIgId),
@@ -8034,15 +8327,18 @@ async function startServer() {
         const uName = ensureUnique(usedUsernames, u.username || u.fullName || uId, 'user');
         const isAdmin = Boolean(u.isAdmin);
         const perms = normalizeUserPermissions(u.permissions, isAdmin);
+        const pHash = safeStr(u.passwordHash);
+        const pSalt = safeStr(u.passwordSalt);
+        const validCreds = /^[a-f0-9]{64,}$/i.test(pHash) && /^[a-f0-9]{16,}$/i.test(pSalt);
         insertUser.run(
           uId,
           uName,
           safeStr(u.fullName, uName) || uName,
           u.gender === 'female' ? 'female' : 'male',
-          safeStr(u.passwordHash),
-          safeStr(u.passwordSalt),
+          validCreds ? pHash : '',
+          validCreds ? pSalt : '',
           isAdmin ? 1 : 0,
-          u.isActive === false ? 0 : 1,
+          validCreds && u.isActive !== false ? 1 : 0,
           safeStr(u.defaultBranchId),
           JSON.stringify(perms),
           safeStr(u.createdAt, now) || now,
@@ -8096,7 +8392,27 @@ async function startServer() {
   };
 
   const RESTORE_TMP_DIR = path.join(DATA_DIR, 'restore-tmp');
-  fs.mkdirSync(RESTORE_TMP_DIR, { recursive: true });
+  fs.mkdirSync(RESTORE_TMP_DIR, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(RESTORE_TMP_DIR, 0o700);
+  } catch {
+    // Ignore chmod error on filesystems without POSIX permissions
+  }
+  const MAX_RESTORE_ZIP_BYTES = 250 * 1024 * 1024;
+  const cleanupStaleRestoreTmpFiles = () => {
+    try {
+      const cutoff = Date.now() - 30 * 60 * 1000;
+      for (const file of fs.readdirSync(RESTORE_TMP_DIR)) {
+        const target = resolveConfinedPath(RESTORE_TMP_DIR, file);
+        const st = fs.statSync(target);
+        if (st.isFile() && st.mtimeMs < cutoff) {
+          fs.unlinkSync(target);
+        }
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
   const sanitizeUploadId = (raw: unknown): string => {
     const cleaned = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '');
     return cleaned.length >= 8 && cleaned.length <= 80 ? cleaned : '';
@@ -8132,9 +8448,10 @@ async function startServer() {
   });
 
   app.post('/api/backup/restore-zip-init', (_req: Request, res: Response) => {
+    cleanupStaleRestoreTmpFiles();
     const uploadId = crypto.randomUUID();
     const tmpFile = resolveConfinedPath(RESTORE_TMP_DIR, `${uploadId}.zip`);
-    fs.writeFileSync(tmpFile, Buffer.alloc(0));
+    fs.writeFileSync(tmpFile, Buffer.alloc(0), { mode: 0o600 });
     res.json({ uploadId });
   });
 
@@ -8157,6 +8474,16 @@ async function startServer() {
       }
       if (!Buffer.isBuffer(req.body)) {
         res.status(400).json({ error: 'Invalid chunk payload' });
+        return;
+      }
+      const currentSize = fs.statSync(tmpFile).size;
+      if (currentSize + req.body.byteLength > MAX_RESTORE_ZIP_BYTES) {
+        try {
+          fs.unlinkSync(tmpFile);
+        } catch {
+          // ignore
+        }
+        res.status(413).json({ error: 'BACKUP_FILE_TOO_LARGE' });
         return;
       }
       fs.appendFileSync(tmpFile, req.body);
@@ -8332,10 +8659,23 @@ async function startServer() {
     });
   });
 
+  const escapeJsonForHtmlScript = (value: unknown): string =>
+    JSON.stringify(value)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+
   const handleMetaOAuthCallback = async (req: Request, res: Response) => {
     const sendPopupResult = (payload: { type: 'META_OAUTH_SUCCESS' | 'META_OAUTH_ERROR'; error?: string }) => {
-      const safeJson = JSON.stringify(payload);
+      const safeJson = escapeJsonForHtmlScript({
+        type: payload.type,
+        error: typeof payload.error === 'string' ? payload.error.slice(0, 300) : undefined,
+      });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Frame-Options', 'DENY');
       res.send(`<!doctype html>
 <html>
   <body style="font-family:sans-serif;padding:24px;text-align:center;background:#F7FAF8;color:#0B1F16;">
@@ -8674,11 +9014,12 @@ async function startServer() {
         return;
       }
 
-      const postId = graphJson.post_id || graphJson.id || '';
+      const rawPostId = String(graphJson.post_id || graphJson.id || '').trim();
+      const postId = /^[a-zA-Z0-9_-]{3,120}$/.test(rawPostId) ? rawPostId : '';
       res.json({
         ok: true,
         postId,
-        postUrl: postId ? `https://www.facebook.com/${postId}` : 'https://www.facebook.com/',
+        postUrl: postId ? `https://www.facebook.com/${encodeURIComponent(postId)}` : 'https://www.facebook.com/',
       });
     } catch (err) {
       res.status(500).json({
@@ -12121,7 +12462,12 @@ async function startServer() {
   }
 
   const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
-  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(BACKUPS_DIR, 0o700);
+  } catch {
+    // Ignore chmod error on filesystems without POSIX permissions
+  }
   let serverAutoBackupInFlight = false;
 
   const toLocalDateStr = (d: Date) => {

@@ -3,14 +3,17 @@
   "productName": "gestion antiquite PC",
   "version": "1.0.0",
   "private": true,
-  "description": "Version bureau Windows (Electron) de Gestion Antiquités",
+  "description": "Version bureau Windows & macOS (Electron) de Gestion Antiquités",
   "main": "main.cjs",
   "scripts": {
     "prepare:assets": "node prepare-assets.cjs",
     "prepare:assets:ci": "node prepare-assets.cjs --skip-web-build",
     "start": "npm run prepare:assets && electron .",
     "pack:win": "npm run prepare:assets && electron-builder --win --x64",
-    "pack:win:ci": "npm run prepare:assets:ci && electron-builder --win --x64"
+    "pack:win:ci": "npm run prepare:assets:ci && electron-builder --win --x64",
+    "pack:mac": "npm run prepare:assets && electron-builder --mac --x64 --arm64",
+    "pack:mac:ci": "npm run prepare:assets:ci && electron-builder --mac --x64 --arm64",
+    "pack:all": "npm run prepare:assets && electron-builder --win --mac --x64 --arm64"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
@@ -65,6 +68,27 @@
     },
     "portable": {
       "artifactName": "gestion-antiquite-PC-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.business",
+      "icon": "resources/icon.png",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "resources/entitlements.mac.plist",
+      "entitlementsInherit": "resources/entitlements.mac.plist",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64", "x64"]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "gestion-antiquite-Mac-${arch}-${version}.${ext}"
     }
   }
 }

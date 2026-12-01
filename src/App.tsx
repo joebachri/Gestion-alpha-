@@ -436,8 +436,13 @@ export default function App() {
         setProducts(data.products);
         setSummary(data.summary);
         setError('');
-      } catch {
-        setError(translations[lang].errorLoad);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'AUTH_REQUIRED') {
+          setProducts([]);
+          setError('');
+        } else {
+          setError(translations[lang].errorLoad);
+        }
       } finally {
         setLoading(false);
       }
@@ -1747,7 +1752,10 @@ export default function App() {
   useEffect(() => {
     if (!settingsLoaded || clientPortalMode) return;
     if (settings.autoBackupEnabled === false) return;
-    if (authInfo?.multiUserActive && (!authInfo.authenticated || !effectivePermissions.visibleSections.settings)) {
+    if (
+      (authInfo?.multiUserActive || authInfo?.adminConfigured) &&
+      (!authInfo.authenticated || !effectivePermissions.visibleSections.settings)
+    ) {
       return;
     }
 
@@ -1786,6 +1794,7 @@ export default function App() {
     const timer = setInterval(checkAndRunAutoBackup, 30_000);
     return () => clearInterval(timer);
   }, [
+    authInfo?.adminConfigured,
     authInfo?.authenticated,
     authInfo?.multiUserActive,
     clientPortalMode,
@@ -3125,7 +3134,9 @@ export default function App() {
 
       {authInfo && !clientPortalMode && (
         <AuthGateModal
-          isOpen={Boolean(authInfo.multiUserActive && !authInfo.authenticated)}
+          isOpen={Boolean(
+            (authInfo.multiUserActive || authInfo.adminConfigured) && !authInfo.authenticated
+          )}
           mode="gate"
           lang={lang}
           storeName={settings.storeName}

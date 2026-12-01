@@ -160,6 +160,7 @@ const isNative = () => Capacitor.isNativePlatform();
 // Session token held strictly in JS memory (never in localStorage or sessionStorage)
 let inMemoryAuthToken = '';
 let authUnauthorizedListener: (() => void) | null = null;
+let lastUnauthorizedNotifyAt = 0;
 
 export function setAuthToken(token: string): void {
   inMemoryAuthToken = (token || '').trim();
@@ -175,8 +176,9 @@ export function setUnauthorizedListener(listener: (() => void) | null): void {
 
 export async function apiFetch(input: string, init?: RequestInit): Promise<globalThis.Response> {
   const headers = new Headers(init?.headers || undefined);
-  if (inMemoryAuthToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  const sentToken = inMemoryAuthToken;
+  if (sentToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${sentToken}`);
   }
   const res = await fetch(input, {
     ...init,
@@ -190,7 +192,14 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
     !input.startsWith('/api/auth/admin/login') &&
     !input.startsWith('/api/auth/admin/recover')
   ) {
-    authUnauthorizedListener?.();
+    if (sentToken && inMemoryAuthToken === sentToken) {
+      inMemoryAuthToken = '';
+    }
+    const now = Date.now();
+    if (now - lastUnauthorizedNotifyAt > 1000) {
+      lastUnauthorizedNotifyAt = now;
+      authUnauthorizedListener?.();
+    }
   }
   return res;
 }
@@ -640,12 +649,7 @@ export async function startMetaOAuthPopup(): Promise<{ ok: boolean; error?: stri
     };
 
     const onMessage = (event: MessageEvent) => {
-      const origin = event.origin || '';
-      if (
-        origin !== window.location.origin &&
-        !origin.endsWith('.run.app') &&
-        !origin.includes('localhost')
-      ) {
+      if (event.origin !== window.location.origin) {
         return;
       }
       if (event.data?.type === 'META_OAUTH_SUCCESS') {
