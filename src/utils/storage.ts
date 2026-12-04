@@ -676,46 +676,6 @@ export async function localCreateProduct(payload: ProductPayload): Promise<Produ
     quantityAfter: initialQty,
     createdAt: now,
   });
-
-  if (
-    payload.createEntrySlip ||
-    payload.entryBeNumber ||
-    payload.entryBcNumber ||
-    payload.entryDevisNumber ||
-    payload.entryDate
-  ) {
-    const existingBe = await getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS);
-    const entryDate = (payload.entryDate || product.addedDate || now.slice(0, 10)).trim();
-    let beNumber = (payload.entryBeNumber || '').trim().toUpperCase();
-    if (!beNumber || existingBe.some((e) => e.beNumber === beNumber)) {
-      beNumber = generateMonthlyDocNumber(
-        'BE',
-        existingBe.map((e) => e.beNumber),
-        entryDate
-      );
-    }
-    const unitCost = Math.round(((payload.referencePrice || 0) + (payload.expenses || 0)) * 100) / 100;
-    const slip: EntrySlip = {
-      id: crypto.randomUUID ? crypto.randomUUID() : `be-${Date.now()}`,
-      beNumber,
-      entryDate,
-      supplierId,
-      supplierName: supplier,
-      devisNumber: (payload.entryDevisNumber || '').trim(),
-      bcNumber: (payload.entryBcNumber || '').trim(),
-      warehouseId,
-      warehouseName,
-      productId: product.id,
-      productCode: product.code,
-      productName: product.name,
-      quantity: initialQty,
-      unitCost,
-      totalCost: Math.round(unitCost * initialQty * 100) / 100,
-      notes: '',
-      createdAt: now,
-    };
-    await putInStore(db, STORE_ENTRY_SLIPS, slip);
-  }
   return product;
 }
 
@@ -1869,12 +1829,11 @@ export async function localListPosSales(): Promise<{
 }> {
   const db = await openDb();
   await ensureSeeded(db);
-  const invoices = (await getAllFromStore<PosInvoice>(db, STORE_INVOICES)).map((inv) => {
-    const docType = inv.documentType === 'bl' ? 'bl' : 'facture';
+  const invoices: PosInvoice[] = (await getAllFromStore<PosInvoice>(db, STORE_INVOICES)).map((inv) => {
     return {
       ...inv,
-      documentType: docType as 'bl' | 'facture',
-      blNumber: inv.blNumber || (docType === 'bl' ? inv.invoiceNumber : ''),
+      documentType: 'bl' as const,
+      blNumber: inv.blNumber || inv.invoiceNumber,
       paymentBreakdown: Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : [],
       printCount: Number(inv.printCount) || 0,
       items:
@@ -1913,12 +1872,10 @@ export async function localListPosSales(): Promise<{
   }, 0);
   const totalUnitsSold = invoices.reduce((s, inv) => s + (Number(inv.quantity) || 0), 0);
   const today = new Date().toISOString().slice(0, 10);
-  const totalFormalInvoices = invoices.filter((inv) => inv.documentType === 'facture').length;
-  const totalBlCount = invoices.filter((inv) => inv.documentType === 'bl').length;
+  const totalFormalInvoices = 0;
+  const totalBlCount = invoices.length;
   const todayBlCount = invoices.filter(
-    (inv) =>
-      (inv.saleDate || '').slice(0, 10) === today &&
-      (inv.documentType === 'bl' || Boolean(inv.blNumber))
+    (inv) => (inv.saleDate || '').slice(0, 10) === today
   ).length;
   const nextBlSeq = await getLocalNextBlSeq(db, invoices);
   return {
@@ -1989,35 +1946,23 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
   }
 
   const allInvoices = await getAllFromStore<PosInvoice>(db, STORE_INVOICES);
-  const documentType: 'bl' | 'facture' = payload.documentType === 'facture' ? 'facture' : 'bl';
+  const documentType = 'bl' as const;
   const saleDateStr = (payload.saleDate || new Date().toISOString().slice(0, 10)).trim();
-  let invoiceNumber = '';
-  let blNumber = '';
   let nextBlSeq = await getLocalNextBlSeq(db, allInvoices, saleDateStr);
-
-  if (documentType === 'bl') {
-    let seqCandidate = parseLocalBlSeq(payload.blNumber) ?? nextBlSeq;
-    while (
-      allInvoices.some(
-        (inv) =>
-          inv.invoiceNumber === formatLocalBlNumber(seqCandidate, saleDateStr) ||
-          inv.blNumber === formatLocalBlNumber(seqCandidate, saleDateStr)
-      )
-    ) {
-      seqCandidate += 1;
-    }
-    blNumber = formatLocalBlNumber(seqCandidate, saleDateStr);
-    invoiceNumber = blNumber;
-    nextBlSeq = seqCandidate + 1;
-    await putInStore(db, STORE_SETTINGS, { key: 'next_bl_seq', value: nextBlSeq });
-  } else {
-    invoiceNumber = generateMonthlyDocNumber(
-      'FAC',
-      allInvoices.map((i) => i.invoiceNumber),
-      saleDateStr
-    );
-    blNumber = payload.blNumber || '';
+  let seqCandidate = parseLocalBlSeq(payload.blNumber) ?? nextBlSeq;
+  while (
+    allInvoices.some(
+      (inv) =>
+        inv.invoiceNumber === formatLocalBlNumber(seqCandidate, saleDateStr) ||
+        inv.blNumber === formatLocalBlNumber(seqCandidate, saleDateStr)
+    )
+  ) {
+    seqCandidate += 1;
   }
+  const blNumber = formatLocalBlNumber(seqCandidate, saleDateStr);
+  const invoiceNumber = blNumber;
+  nextBlSeq = seqCandidate + 1;
+  await putInStore(db, STORE_SETTINGS, { key: 'next_bl_seq', value: nextBlSeq });
 
   const now = new Date().toISOString();
 
@@ -2190,58 +2135,6 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
   };
   await putInStore(db, STORE_INVOICES, invoice);
 
-  const trackedTypes = new Set<PaymentInstrumentType>(['check', 'bill_of_exchange', 'card']);
-  const explicitInstruments = Array.isArray(payload.paymentInstruments)
-    ? payload.paymentInstruments.filter(
-        (inst) => trackedTypes.has(inst.instrumentType) && Number(inst.amount) > 0
-      )
-    : [];
-  const toPersist = [...explicitInstruments];
-  for (const split of cleanBreakdown) {
-    if (trackedTypes.has(split.method as PaymentInstrumentType)) {
-      const exists = toPersist.some((i) => i.instrumentType === split.method);
-      if (!exists) {
-        toPersist.push({
-          instrumentType: split.method as PaymentInstrumentType,
-          holderName: customerName || 'Client de passage',
-          customerPhone,
-          bankName: '',
-          instrumentNumber: '',
-          amount: split.amount,
-          blNumber: blNumber || invoiceNumber,
-          receiptDate: invoice.saleDate,
-          dueDate: invoice.saleDate,
-          notes: invoice.notes,
-        });
-      }
-    }
-  }
-  for (const inst of toPersist) {
-    const recDate = (inst.receiptDate || invoice.saleDate).trim() || now.slice(0, 10);
-    const dueDate = (inst.dueDate || recDate).trim() || recDate;
-    const instrument: PaymentInstrument = {
-      id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
-      instrumentType: inst.instrumentType,
-      invoiceId: invoice.id,
-      invoiceNumber: invoice.invoiceNumber,
-      blNumber: (inst.blNumber || blNumber || invoiceNumber).trim(),
-      customerId,
-      customerName: customerName || (inst.holderName || '').trim(),
-      customerPhone: (inst.customerPhone || customerPhone || '').trim(),
-      holderName: (inst.holderName || customerName || '').trim(),
-      bankName: (inst.bankName || '').trim(),
-      instrumentNumber: (inst.instrumentNumber || '').trim(),
-      amount: Math.round((Number(inst.amount) || 0) * 100) / 100,
-      receiptDate: recDate,
-      dueDate,
-      status: 'pending',
-      notes: (inst.notes || invoice.notes || '').trim(),
-      createdAt: now,
-      updatedAt: now,
-    };
-    await putInStore(db, STORE_PAYMENT_INSTRUMENTS, instrument);
-  }
-
   const nextProducts = allProducts.map((p) => updatedProductsMap.get(p.id) || p);
   const primaryUpdated = updatedProductsMap.get(primaryProduct.id) || primaryProduct;
   return {
@@ -2256,35 +2149,12 @@ export async function localConvertBlToInvoice(invoiceId: string): Promise<PosInv
   const db = await openDb();
   const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, invoiceId);
   if (!inv) throw new Error('BL not found');
-  if (inv.documentType === 'facture') {
-    return inv;
-  }
-  const allInvoices = await getAllFromStore<PosInvoice>(db, STORE_INVOICES);
-  const formalNumber = generateMonthlyDocNumber(
-    'FAC',
-    allInvoices.map((r) => r.invoiceNumber),
-    inv.saleDate
-  );
-  const updated: PosInvoice = {
+  const normalized: PosInvoice = {
     ...inv,
-    invoiceNumber: formalNumber,
-    documentType: 'facture',
+    documentType: 'bl',
     blNumber: inv.blNumber || inv.invoiceNumber,
   };
-  await putInStore(db, STORE_INVOICES, updated);
-  const allInst = await getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS);
-  const now = new Date().toISOString();
-  for (const inst of allInst) {
-    if (inst.invoiceId === invoiceId) {
-      await putInStore(db, STORE_PAYMENT_INSTRUMENTS, {
-        ...inst,
-        invoiceNumber: formalNumber,
-        blNumber: updated.blNumber || inst.blNumber,
-        updatedAt: now,
-      });
-    }
-  }
-  return updated;
+  return normalized;
 }
 
 export async function localMarkInvoicePrinted(invoiceId: string): Promise<PosInvoice> {
@@ -3552,9 +3422,6 @@ export async function localCreateCreditSlip(
   const db = await openDb();
   const customer = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
   if (!customer) throw new Error('Customer not found');
-  if (!customer.creditEnabled && (customer.creditLimitMad || 0) <= 0) {
-    throw new Error('CREDIT_NOT_AUTHORIZED');
-  }
 
   const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   const existingSlips = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
@@ -3688,7 +3555,7 @@ export async function localConvertCreditSlipsToInvoice(payload: {
   const now = new Date().toISOString();
   const saleDate = (payload.saleDate || now.slice(0, 10)).trim();
   const invoiceNumber = generateMonthlyDocNumber(
-    'FAC',
+    'BL',
     allInvoices.map((i) => i.invoiceNumber),
     saleDate
   );
@@ -3698,8 +3565,8 @@ export async function localConvertCreditSlipsToInvoice(payload: {
   const invoice: PosInvoice = {
     id: crypto.randomUUID ? crypto.randomUUID() : `inv-${Date.now()}`,
     invoiceNumber,
-    documentType: 'facture',
-    blNumber: eligible.map((s) => s.bcrtNumber).join(', '),
+    documentType: 'bl',
+    blNumber: invoiceNumber,
     productId: invoiceItems[0].productId,
     productCode: invoiceItems.map((i) => i.productCode).join(', '),
     productName: invoiceItems.length === 1 ? invoiceItems[0].productName : `${invoiceItems[0].productName} (+${invoiceItems.length - 1})`,
@@ -3844,10 +3711,11 @@ export async function localCreateReturnSlip(
   const db = await openDb();
   const existing = await getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS);
   const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
-  const returnType: ReturnSlipType = payload.returnType || 'retour';
+  const returnType: ReturnSlipType =
+    payload.returnType === 'retour_credit' ? 'retour_credit' : 'retour';
   const now = new Date().toISOString();
   const returnDate = (payload.returnDate || now.slice(0, 10)).trim();
-  const prefix = returnType === 'retour_credit' ? 'BRC' : returnType === 'avoir' ? 'BAV' : 'BR';
+  const prefix = returnType === 'retour_credit' ? 'BRC' : 'BR';
   const returnNumber = generateMonthlyDocNumber(
     prefix,
     existing.filter((r) => r.returnType === returnType).map((r) => r.returnNumber),

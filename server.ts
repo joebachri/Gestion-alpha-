@@ -2378,8 +2378,8 @@ function safeParseJsonArray<T>(rawJson: string | undefined): T[] {
 
 function mapSalesInvoiceRow(row: SalesInvoiceRow) {
   const items = parseInvoiceItemsJson(row);
-  const documentType = row.document_type === 'bl' ? 'bl' : 'facture';
-  const blNumber = row.bl_number || (documentType === 'bl' ? row.invoice_number : '');
+  const documentType = 'bl' as const;
+  const blNumber = row.bl_number || row.invoice_number;
   let customerAddress = row.customer_address || '';
   if (!customerAddress && row.customer_id) {
     const cust = db
@@ -2683,12 +2683,10 @@ function computePosSalesSummary(invoices: ReturnType<typeof mapSalesInvoiceRow>[
     return sum + (Number(inv.purchasePrice) || 0) * (Number(inv.quantity) || 1);
   }, 0);
   const totalUnitsSold = invoices.reduce((sum, inv) => sum + (Number(inv.quantity) || 0), 0);
-  const totalFormalInvoices = invoices.filter((inv) => inv.documentType === 'facture').length;
-  const totalBlCount = invoices.filter((inv) => inv.documentType === 'bl').length;
+  const totalFormalInvoices = 0;
+  const totalBlCount = invoices.length;
   const todayBlCount = invoices.filter(
-    (inv) =>
-      (inv.saleDate || '').slice(0, 10) === today &&
-      (inv.documentType === 'bl' || Boolean(inv.blNumber))
+    (inv) => (inv.saleDate || '').slice(0, 10) === today
   ).length;
   return {
     totalInvoices: invoices.length,
@@ -4041,9 +4039,6 @@ async function startServer() {
     if (method === 'POST' && (routePath === '/pos/sales' || routePath === '/pos/bl-sequence')) {
       return Boolean(perms.canCreateSales);
     }
-    if (method === 'POST' && /^\/pos\/sales\/[^/]+\/convert$/.test(routePath)) {
-      return Boolean(perms.canConvertBl);
-    }
     if (
       (method === 'POST' || method === 'PUT') &&
       (routePath === '/products' ||
@@ -4058,23 +4053,14 @@ async function startServer() {
     ) {
       return Boolean(perms.visibleSections?.warehouses);
     }
-    if (method === 'POST' && routePath === '/adjustments') {
-      return Boolean(perms.visibleSections?.adjustments || perms.canManageProducts);
-    }
     if (method === 'POST' && routePath === '/exit-slips') {
       return Boolean(perms.canManageExitSlips);
     }
     if (
       (method === 'POST' || method === 'PUT') &&
-      (routePath === '/purchase-orders' || routePath === '/entry-slips')
-    ) {
-      return Boolean(perms.canManagePurchases);
-    }
-    if (
-      (method === 'POST' || method === 'PUT') &&
       (routePath === '/suppliers' || routePath.startsWith('/suppliers/'))
     ) {
-      return Boolean(perms.visibleSections?.suppliers || perms.canManagePurchases);
+      return Boolean(perms.visibleSections?.suppliers);
     }
     if (
       (method === 'POST' || method === 'PUT') &&
@@ -4082,23 +4068,14 @@ async function startServer() {
     ) {
       return Boolean(perms.visibleSections?.customers || perms.canCreateSales);
     }
-    if (method === 'POST' && (routePath === '/credit-slips' || routePath.startsWith('/credit-slips/'))) {
+    if (method === 'POST' && routePath === '/credit-slips') {
       return Boolean(perms.canManageCreditSlips);
-    }
-    if (method === 'POST' && routePath === '/sales-quotes') {
-      return Boolean(perms.canManageQuotes);
     }
     if (method === 'POST' && routePath === '/return-slips') {
       return Boolean(perms.canManageReturns);
     }
     if (method === 'POST' && routePath === '/cash-vouchers') {
       return Boolean(perms.canManageCashVouchers);
-    }
-    if (
-      (method === 'POST' || method === 'PUT') &&
-      (routePath === '/payment-instruments' || routePath.startsWith('/payment-instruments/'))
-    ) {
-      return Boolean(perms.visibleSections?.portfolio || perms.canCreateSales);
     }
     if (method === 'POST' && routePath === '/auth/switch-branch') {
       return Boolean(perms.canSwitchBranch);
@@ -5807,64 +5784,10 @@ async function startServer() {
 
     transaction();
 
-    let createdEntrySlip = null as ReturnType<typeof mapEntrySlipRow> | null;
-    const shouldCreateEntrySlip =
-      body.createEntrySlip === true ||
-      Boolean(
-        (typeof body.entryBeNumber === 'string' && body.entryBeNumber.trim()) ||
-          (typeof body.entryBcNumber === 'string' && body.entryBcNumber.trim()) ||
-          (typeof body.entryDevisNumber === 'string' && body.entryDevisNumber.trim()) ||
-          (typeof body.entryDate === 'string' && body.entryDate.trim())
-      );
-
-    if (shouldCreateEntrySlip) {
-      const entryDate =
-        typeof body.entryDate === 'string' && body.entryDate.trim() ? body.entryDate.trim() : addedDate;
-      let beNumber =
-        typeof body.entryBeNumber === 'string' && body.entryBeNumber.trim()
-          ? body.entryBeNumber.trim().toUpperCase()
-          : generateNextBeNumber(entryDate);
-      const conflict = db.prepare('SELECT id FROM entry_slips WHERE be_number = ?').get(beNumber);
-      if (conflict) {
-        beNumber = generateNextBeNumber(entryDate);
-      }
-      const entrySlipId = crypto.randomUUID();
-      const unitCost = Math.round((toNumber(body.referencePrice, 0) + toNumber(body.expenses, 0)) * 100) / 100;
-      const totalCost = Math.round(unitCost * initialQty * 100) / 100;
-      db.prepare(
-        `INSERT INTO entry_slips (
-          id, be_number, entry_date, supplier_id, supplier_name,
-          devis_number, bc_number, warehouse_id, warehouse_name,
-          product_id, product_code, product_name, quantity, unit_cost, total_cost, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        entrySlipId,
-        beNumber,
-        entryDate,
-        supplierId,
-        supplier,
-        typeof body.entryDevisNumber === 'string' ? body.entryDevisNumber.trim() : '',
-        typeof body.entryBcNumber === 'string' ? body.entryBcNumber.trim() : '',
-        warehouseId,
-        warehouseName,
-        id,
-        code,
-        bilingual.name,
-        initialQty,
-        unitCost,
-        totalCost,
-        '',
-        now
-      );
-      stampAudit('entry_slips', entrySlipId);
-      const entryRow = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(entrySlipId) as EntrySlipRow;
-      createdEntrySlip = mapEntrySlipRow(entryRow);
-    }
-
     const createdRow = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as ProductRow;
     res.status(201).json({
       product: mapProductsWithPhotos([createdRow])[0],
-      entrySlip: createdEntrySlip,
+      entrySlip: null,
       summary: getInventorySummary(),
     });
   });
@@ -6549,17 +6472,10 @@ async function startServer() {
     }
 
     const invoiceId = crypto.randomUUID();
-    const documentType = body.documentType === 'facture' ? 'facture' : 'bl';
-    let invoiceNumber = '';
-    let blNumber = '';
-    if (documentType === 'bl') {
-      const alloc = allocateNextBlNumber(body.blNumber, saleDate);
-      blNumber = alloc.blNumber;
-      invoiceNumber = alloc.blNumber;
-    } else {
-      invoiceNumber = generateNextInvoiceNumber(saleDate);
-      blNumber = typeof body.blNumber === 'string' ? body.blNumber.trim() : '';
-    }
+    const documentType = 'bl';
+    const alloc = allocateNextBlNumber(body.blNumber, saleDate);
+    const blNumber = alloc.blNumber;
+    const invoiceNumber = alloc.blNumber;
     const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
 
     const invoiceItems: SalesInvoiceItem[] = resolvedItems.map((entry) => ({
@@ -6721,97 +6637,6 @@ async function startServer() {
         now
       );
       stampAudit('sales_invoices', invoiceId);
-
-      const trackedInstrumentTypes = new Set(['check', 'bill_of_exchange', 'card']);
-      const validInstrumentInput = Array.isArray(body.paymentInstruments)
-        ? body.paymentInstruments.filter(
-            (inst) =>
-              inst &&
-              typeof inst.instrumentType === 'string' &&
-              trackedInstrumentTypes.has(inst.instrumentType) &&
-              Number(inst.amount) > 0
-          )
-        : [];
-
-      const instrumentsToPersist = [...validInstrumentInput];
-      for (const split of finalBreakdown) {
-        if (trackedInstrumentTypes.has(split.method)) {
-          const alreadyProvided = instrumentsToPersist.some(
-            (inst) => inst.instrumentType === split.method
-          );
-          if (!alreadyProvided) {
-            instrumentsToPersist.push({
-              instrumentType: split.method,
-              holderName: customerName || 'Client de passage',
-              customerPhone,
-              bankName: '',
-              instrumentNumber: '',
-              amount: split.amount,
-              blNumber: blNumber || invoiceNumber,
-              receiptDate: saleDate,
-              dueDate: saleDate,
-              notes,
-            });
-          }
-        }
-      }
-
-      for (const inst of instrumentsToPersist) {
-        const instType = String(inst.instrumentType);
-        const instAmount = Math.round((Number(inst.amount) || 0) * 100) / 100;
-        const instReceiptDate =
-          typeof inst.receiptDate === 'string' && inst.receiptDate.trim()
-            ? inst.receiptDate.trim()
-            : saleDate;
-        const instDueDate =
-          typeof inst.dueDate === 'string' && inst.dueDate.trim()
-            ? inst.dueDate.trim()
-            : instReceiptDate;
-        const instBl =
-          typeof inst.blNumber === 'string' && inst.blNumber.trim()
-            ? inst.blNumber.trim()
-            : blNumber || invoiceNumber;
-        const instHolder =
-          typeof inst.holderName === 'string' && inst.holderName.trim()
-            ? inst.holderName.trim()
-            : customerName;
-        const instPhone =
-          typeof inst.customerPhone === 'string' && inst.customerPhone.trim()
-            ? inst.customerPhone.trim()
-            : customerPhone;
-        const instBank = typeof inst.bankName === 'string' ? inst.bankName.trim() : '';
-        const instNumber = typeof inst.instrumentNumber === 'string' ? inst.instrumentNumber.trim() : '';
-        const instNotes = typeof inst.notes === 'string' ? inst.notes.trim() : notes;
-        const instId = crypto.randomUUID();
-
-        db.prepare(
-          `INSERT INTO payment_instruments (
-            id, instrument_type, invoice_id, invoice_number, bl_number,
-            customer_id, customer_name, customer_phone,
-            holder_name, bank_name, instrument_number, amount,
-            receipt_date, due_date, status, notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
-        ).run(
-          instId,
-          instType,
-          invoiceId,
-          invoiceNumber,
-          instBl,
-          customerId,
-          customerName || instHolder,
-          instPhone,
-          instHolder,
-          instBank,
-          instNumber,
-          instAmount,
-          instReceiptDate,
-          instDueDate,
-          instNotes,
-          now,
-          now
-        );
-        stampAudit('payment_instruments', instId);
-      }
     });
 
     tx();
@@ -6829,51 +6654,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/pos/sales/:invoiceId/convert', (req: Request, res: Response) => {
-    const invoice = db
-      .prepare('SELECT * FROM sales_invoices WHERE id = ?')
-      .get(req.params.invoiceId) as SalesInvoiceRow | undefined;
-    if (!invoice) {
-      res.status(404).json({ error: 'BL not found' });
-      return;
-    }
-    if (invoice.document_type === 'facture') {
-      res.json({ invoice: mapSalesInvoiceRow(invoice) });
-      return;
-    }
-
-    const originalBlNumber = invoice.bl_number || invoice.invoice_number;
-    const formalNumber = generateNextInvoiceNumber(invoice.sale_date);
-    const now = new Date().toISOString();
-    const lineItems = parseInvoiceItemsJson(invoice);
-
-    const tx = db.transaction(() => {
-      db.prepare(
-        "UPDATE sales_invoices SET invoice_number = ?, document_type = 'facture', bl_number = ? WHERE id = ?"
-      ).run(formalNumber, originalBlNumber, invoice.id);
-      db.prepare(
-        'UPDATE payment_instruments SET invoice_number = ?, bl_number = ?, updated_at = ? WHERE invoice_id = ?'
-      ).run(formalNumber, originalBlNumber, now, invoice.id);
-
-      for (const item of lineItems) {
-        const prod = db.prepare('SELECT quantity FROM products WHERE id = ?').get(item.productId) as
-          | { quantity: number }
-          | undefined;
-        logProductHistory(
-          item.productId,
-          'invoice_created',
-          `${formalNumber} (${originalBlNumber})`,
-          `${item.totalPrice} MAD`,
-          0,
-          prod?.quantity ?? 0,
-          now
-        );
-      }
-    });
-
-    tx();
-    const updated = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(invoice.id) as SalesInvoiceRow;
-    res.json({ invoice: mapSalesInvoiceRow(updated) });
+  app.post('/api/pos/sales/:invoiceId/convert', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.post('/api/pos/sales/:invoiceId/print', (req: Request, res: Response) => {
@@ -6944,178 +6726,12 @@ async function startServer() {
     });
   });
 
-  app.post('/api/payment-instruments', (req: Request, res: Response) => {
-    const body = req.body as {
-      instrumentType?: string;
-      invoiceId?: string;
-      invoiceNumber?: string;
-      blNumber?: string;
-      customerId?: string;
-      customerName?: string;
-      customerPhone?: string;
-      holderName?: string;
-      bankName?: string;
-      instrumentNumber?: string;
-      amount?: number;
-      receiptDate?: string;
-      dueDate?: string;
-      status?: string;
-      notes?: string;
-    };
-
-    const validTypes = new Set(['check', 'bill_of_exchange', 'card']);
-    const validStatuses = new Set(['pending', 'deposited', 'collected', 'bounced', 'cancelled']);
-    const instrumentType =
-      typeof body?.instrumentType === 'string' && validTypes.has(body.instrumentType)
-        ? body.instrumentType
-        : 'check';
-    const amount = Math.round(toNumber(body?.amount, 0) * 100) / 100;
-    if (amount <= 0) {
-      res.status(400).json({ error: 'Amount must be greater than 0' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const id = crypto.randomUUID();
-    const receiptDate =
-      typeof body?.receiptDate === 'string' && body.receiptDate.trim()
-        ? body.receiptDate.trim()
-        : now.slice(0, 10);
-    const dueDate =
-      typeof body?.dueDate === 'string' && body.dueDate.trim()
-        ? body.dueDate.trim()
-        : receiptDate;
-    const status =
-      typeof body?.status === 'string' && validStatuses.has(body.status)
-        ? body.status
-        : 'pending';
-
-    const holderName = typeof body?.holderName === 'string' ? body.holderName.trim() : '';
-    const customerName =
-      typeof body?.customerName === 'string' && body.customerName.trim()
-        ? body.customerName.trim()
-        : holderName;
-
-    db.prepare(
-      `INSERT INTO payment_instruments (
-        id, instrument_type, invoice_id, invoice_number, bl_number,
-        customer_id, customer_name, customer_phone,
-        holder_name, bank_name, instrument_number, amount,
-        receipt_date, due_date, status, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      instrumentType,
-      typeof body?.invoiceId === 'string' ? body.invoiceId.trim() : '',
-      typeof body?.invoiceNumber === 'string' ? body.invoiceNumber.trim() : '',
-      typeof body?.blNumber === 'string' ? body.blNumber.trim() : '',
-      typeof body?.customerId === 'string' ? body.customerId.trim() : '',
-      customerName,
-      typeof body?.customerPhone === 'string' ? body.customerPhone.trim() : '',
-      holderName,
-      typeof body?.bankName === 'string' ? body.bankName.trim() : '',
-      typeof body?.instrumentNumber === 'string' ? body.instrumentNumber.trim() : '',
-      amount,
-      receiptDate,
-      dueDate,
-      status,
-      typeof body?.notes === 'string' ? body.notes.trim() : '',
-      now,
-      now
-    );
-    stampAudit('payment_instruments', id);
-
-    const created = db
-      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
-      .get(id) as PaymentInstrumentRow;
-    const allRows = db
-      .prepare('SELECT * FROM payment_instruments ORDER BY due_date ASC, receipt_date DESC')
-      .all() as PaymentInstrumentRow[];
-    res.status(201).json({
-      instrument: mapPaymentInstrumentRow(created),
-      summary: computePaymentPortfolioSummary(allRows.map(mapPaymentInstrumentRow)),
-    });
+  app.post('/api/payment-instruments', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
-  app.put('/api/payment-instruments/:id', (req: Request, res: Response) => {
-    const existing = db
-      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
-      .get(req.params.id) as PaymentInstrumentRow | undefined;
-    if (!existing) {
-      res.status(404).json({ error: 'Payment instrument not found' });
-      return;
-    }
-
-    const body = req.body as {
-      instrumentType?: string;
-      blNumber?: string;
-      customerName?: string;
-      customerPhone?: string;
-      holderName?: string;
-      bankName?: string;
-      instrumentNumber?: string;
-      amount?: number;
-      receiptDate?: string;
-      dueDate?: string;
-      status?: string;
-      notes?: string;
-    };
-
-    const validTypes = new Set(['check', 'bill_of_exchange', 'card']);
-    const validStatuses = new Set(['pending', 'deposited', 'collected', 'bounced', 'cancelled']);
-    const instrumentType =
-      typeof body?.instrumentType === 'string' && validTypes.has(body.instrumentType)
-        ? body.instrumentType
-        : existing.instrument_type;
-    const status =
-      typeof body?.status === 'string' && validStatuses.has(body.status)
-        ? body.status
-        : existing.status;
-    const amount =
-      typeof body?.amount === 'number' && Number.isFinite(body.amount) && body.amount > 0
-        ? Math.round(body.amount * 100) / 100
-        : existing.amount;
-    const now = new Date().toISOString();
-
-    db.prepare(
-      `UPDATE payment_instruments SET
-        instrument_type = ?, bl_number = ?, customer_name = ?, customer_phone = ?,
-        holder_name = ?, bank_name = ?, instrument_number = ?, amount = ?,
-        receipt_date = ?, due_date = ?, status = ?, notes = ?, updated_at = ?
-      WHERE id = ?`
-    ).run(
-      instrumentType,
-      typeof body?.blNumber === 'string' ? body.blNumber.trim() : existing.bl_number,
-      typeof body?.customerName === 'string' ? body.customerName.trim() : existing.customer_name,
-      typeof body?.customerPhone === 'string' ? body.customerPhone.trim() : existing.customer_phone,
-      typeof body?.holderName === 'string' ? body.holderName.trim() : existing.holder_name,
-      typeof body?.bankName === 'string' ? body.bankName.trim() : existing.bank_name,
-      typeof body?.instrumentNumber === 'string'
-        ? body.instrumentNumber.trim()
-        : existing.instrument_number,
-      amount,
-      typeof body?.receiptDate === 'string' && body.receiptDate.trim()
-        ? body.receiptDate.trim()
-        : existing.receipt_date,
-      typeof body?.dueDate === 'string' && body.dueDate.trim()
-        ? body.dueDate.trim()
-        : existing.due_date,
-      status,
-      typeof body?.notes === 'string' ? body.notes.trim() : existing.notes,
-      now,
-      existing.id
-    );
-
-    const updated = db
-      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
-      .get(existing.id) as PaymentInstrumentRow;
-    const allRows = db
-      .prepare('SELECT * FROM payment_instruments ORDER BY due_date ASC, receipt_date DESC')
-      .all() as PaymentInstrumentRow[];
-    res.json({
-      instrument: mapPaymentInstrumentRow(updated),
-      summary: computePaymentPortfolioSummary(allRows.map(mapPaymentInstrumentRow)),
-    });
+  app.put('/api/payment-instruments/:id', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/payment-instruments/:id', (req: Request, res: Response) => {
@@ -10978,170 +10594,8 @@ async function startServer() {
     res.json({ adjustments: rows.map(mapAdjustmentRow) });
   });
 
-  app.post('/api/adjustments', (req: Request, res: Response) => {
-    const body = req.body as {
-      adjustmentType?: string;
-      warehouseId?: string;
-      targetWarehouseId?: string;
-      productId?: string;
-      quantityDelta?: number;
-      supplierId?: string;
-      reason?: string;
-      notes?: string;
-      adjustmentDate?: string;
-    };
-
-    const productId = typeof body?.productId === 'string' ? body.productId.trim() : '';
-    const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId) as ProductRow | undefined;
-    if (!product) {
-      res.status(404).json({ error: 'Product not found' });
-      return;
-    }
-
-    const validTypes = new Set(['deduction', 'restock', 'damage', 'loss', 'transfer', 'correction']);
-    const adjustmentType =
-      typeof body.adjustmentType === 'string' && validTypes.has(body.adjustmentType)
-        ? body.adjustmentType
-        : 'deduction';
-
-    const rawDelta = Math.trunc(Number(body.quantityDelta) || 0);
-    if (rawDelta === 0) {
-      res.status(400).json({ error: 'Non-zero quantity delta is required' });
-      return;
-    }
-
-    let signedDelta = rawDelta;
-    if (adjustmentType === 'deduction' || adjustmentType === 'damage' || adjustmentType === 'loss') {
-      signedDelta = -Math.abs(rawDelta);
-    } else if (adjustmentType === 'restock') {
-      signedDelta = Math.abs(rawDelta);
-    }
-
-    const qtyBefore = Number(product.quantity) || 0;
-    const qtyAfter =
-      adjustmentType === 'transfer' ? qtyBefore : Math.max(0, qtyBefore + signedDelta);
-    const effectiveDelta = adjustmentType === 'transfer' ? 0 : qtyAfter - qtyBefore;
-
-    let warehouseId = typeof body.warehouseId === 'string' && body.warehouseId.trim() ? body.warehouseId.trim() : product.warehouse_id;
-    let warehouseName = product.warehouse_name || '';
-    if (warehouseId) {
-      const wh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(warehouseId) as
-        | { id: string; name: string }
-        | undefined;
-      if (wh) warehouseName = wh.name;
-    }
-
-    let targetWarehouseId = typeof body.targetWarehouseId === 'string' ? body.targetWarehouseId.trim() : '';
-    let targetWarehouseName = '';
-    if (adjustmentType === 'transfer' && targetWarehouseId) {
-      const twh = db.prepare('SELECT id, name FROM warehouses WHERE id = ?').get(targetWarehouseId) as
-        | { id: string; name: string }
-        | undefined;
-      if (twh) {
-        targetWarehouseName = twh.name;
-      } else {
-        targetWarehouseId = '';
-      }
-    }
-
-    let supplierId = typeof body.supplierId === 'string' && body.supplierId.trim() ? body.supplierId.trim() : product.supplier_id || '';
-    let supplierName = product.supplier || '';
-    if (supplierId) {
-      const sup = db.prepare('SELECT id, name FROM suppliers WHERE id = ?').get(supplierId) as
-        | { id: string; name: string }
-        | undefined;
-      if (sup) supplierName = sup.name;
-    }
-
-    const unitCost = (Number(product.reference_price) || 0) + (Number(product.expenses) || 0);
-    const totalValue = Math.round(Math.abs(rawDelta) * unitCost * 100) / 100;
-    const now = new Date().toISOString();
-    const adjustmentDate =
-      typeof body.adjustmentDate === 'string' && body.adjustmentDate.trim()
-        ? body.adjustmentDate.trim()
-        : now.slice(0, 10);
-    const id = crypto.randomUUID();
-    const refNumber = generateNextAdjustmentRef();
-    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
-    const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
-
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO inventory_adjustments (
-          id, reference_number, adjustment_type,
-          warehouse_id, warehouse_name, target_warehouse_id, target_warehouse_name,
-          product_id, product_code, product_name, category, color,
-          supplier_id, supplier_name,
-          quantity_before, quantity_delta, quantity_after, unit_cost, total_value,
-          reason, notes, adjustment_date, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        refNumber,
-        adjustmentType,
-        warehouseId,
-        warehouseName,
-        targetWarehouseId,
-        targetWarehouseName,
-        product.id,
-        product.code,
-        product.name,
-        product.category || '',
-        product.color || '',
-        supplierId,
-        supplierName,
-        qtyBefore,
-        adjustmentType === 'transfer' ? Math.abs(rawDelta) : effectiveDelta,
-        qtyAfter,
-        unitCost,
-        totalValue,
-        reason,
-        notes,
-        adjustmentDate,
-        now
-      );
-      stampAudit('inventory_adjustments', id);
-
-      if (adjustmentType === 'transfer' && targetWarehouseId && targetWarehouseName) {
-        db.prepare(
-          'UPDATE products SET warehouse_id = ?, warehouse_name = ?, updated_at = ? WHERE id = ?'
-        ).run(targetWarehouseId, targetWarehouseName, now, product.id);
-        logProductHistory(
-          product.id,
-          'transferred',
-          `${refNumber} (${targetWarehouseName})`,
-          `${warehouseName} → ${targetWarehouseName}${reason ? ` · ${reason}` : ''}`,
-          0,
-          qtyAfter,
-          now
-        );
-      } else {
-        db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(
-          qtyAfter,
-          now,
-          product.id
-        );
-        logProductHistory(
-          product.id,
-          'adjusted',
-          `${refNumber} (${effectiveDelta >= 0 ? `+${effectiveDelta}` : effectiveDelta})`,
-          `${reason || adjustmentType}${warehouseName ? ` · ${warehouseName}` : ''}`,
-          effectiveDelta,
-          qtyAfter,
-          now
-        );
-      }
-    });
-
-    tx();
-
-    const created = db
-      .prepare('SELECT * FROM inventory_adjustments WHERE id = ?')
-      .get(id) as InventoryAdjustmentRow;
-    res.status(201).json({
-      adjustment: mapAdjustmentRow(created),
-      summary: getInventorySummary(),
-    });
+  app.post('/api/adjustments', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/adjustments/:id', (req: Request, res: Response) => {
@@ -11156,7 +10610,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Purchase Orders (BC) ---
+  // --- Purchase Orders (BC - retired) ---
   app.get('/api/purchase-orders', (_req: Request, res: Response) => {
     const rows = db
       .prepare('SELECT * FROM purchase_orders ORDER BY order_date DESC, created_at DESC')
@@ -11164,166 +10618,8 @@ async function startServer() {
     res.json({ purchaseOrders: rows.map(mapPurchaseOrderRow) });
   });
 
-  app.post('/api/purchase-orders', (req: Request, res: Response) => {
-    const body = req.body as {
-      bcNumber?: string;
-      orderDate?: string;
-      supplierId?: string;
-      supplierName?: string;
-      devisNumber?: string;
-      shippedTo?: string;
-      paymentMethod?: string;
-      items?: Array<{
-        productId?: string;
-        productCode?: string;
-        supplierCode?: string;
-        productName?: string;
-        unit?: string;
-        quantity?: number;
-        unitPrice?: number;
-      }>;
-      tvaRate?: number;
-      taxExtra?: number;
-      shippingHandling?: number;
-      otherAmount?: number;
-      notes?: string;
-      paymentInstrument?: {
-        instrumentType?: string;
-        holderName?: string;
-        bankName?: string;
-        instrumentNumber?: string;
-        amount?: number;
-        receiptDate?: string;
-        dueDate?: string;
-        notes?: string;
-      };
-    };
-
-    const rawItems = Array.isArray(body?.items) ? body.items : [];
-    const items = rawItems
-      .filter((it) => it && typeof it.productName === 'string' && it.productName.trim())
-      .map((it) => {
-        const qty = Math.max(1, toInt(it.quantity, 1));
-        const unitPrice = Math.max(0, toNumber(it.unitPrice, 0));
-        return {
-          productId: typeof it.productId === 'string' ? it.productId.trim() : '',
-          productCode: typeof it.productCode === 'string' ? it.productCode.trim() : '',
-          supplierCode: typeof it.supplierCode === 'string' ? it.supplierCode.trim() : '',
-          productName: String(it.productName).trim(),
-          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'u',
-          quantity: qty,
-          unitPrice: Math.round(unitPrice * 100) / 100,
-          totalPrice: Math.round(qty * unitPrice * 100) / 100,
-        };
-      });
-
-    if (items.length === 0) {
-      res.status(400).json({ error: 'At least one purchase order item is required' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const orderDate =
-      typeof body?.orderDate === 'string' && body.orderDate.trim() ? body.orderDate.trim() : now.slice(0, 10);
-    let supplierId = typeof body?.supplierId === 'string' ? body.supplierId.trim() : '';
-    let supplierName = typeof body?.supplierName === 'string' ? body.supplierName.trim() : '';
-    if (supplierId) {
-      const sup = db.prepare('SELECT id, name FROM suppliers WHERE id = ?').get(supplierId) as
-        | { id: string; name: string }
-        | undefined;
-      if (sup) {
-        if (!supplierName) supplierName = sup.name;
-      } else {
-        supplierId = '';
-      }
-    }
-
-    const subtotalLines = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
-    const tvaRate = toNumber(body?.tvaRate, 20);
-    const taxExtra = Math.max(0, Math.round(toNumber(body?.taxExtra, 0) * 100) / 100);
-    const shippingHandling = Math.max(0, Math.round(toNumber(body?.shippingHandling, 0) * 100) / 100);
-    const otherAmount = Math.max(0, Math.round(toNumber(body?.otherAmount, 0) * 100) / 100);
-    const totalTtc = Math.round((subtotalLines + taxExtra + shippingHandling + otherAmount) * 100) / 100;
-    const tvaAmount = Math.round(totalTtc * (tvaRate / 100) * 100) / 100;
-    const totalHt = Math.round((totalTtc - tvaAmount) * 100) / 100;
-    const paymentMethod = typeof body?.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'cash';
-
-    let bcNumber =
-      typeof body?.bcNumber === 'string' && body.bcNumber.trim()
-        ? body.bcNumber.trim().toUpperCase()
-        : generateNextBcNumber(orderDate);
-    if (db.prepare('SELECT id FROM purchase_orders WHERE bc_number = ?').get(bcNumber)) {
-      bcNumber = generateNextBcNumber(orderDate);
-    }
-
-    const id = crypto.randomUUID();
-    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO purchase_orders (
-          id, bc_number, order_date, supplier_id, supplier_name, devis_number, shipped_to,
-          payment_method, items_json, total_ht, tva_rate, tva_amount, tax_extra,
-          shipping_handling, other_amount, total_ttc, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        bcNumber,
-        orderDate,
-        supplierId,
-        supplierName,
-        typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
-        typeof body?.shippedTo === 'string' ? body.shippedTo.trim() : '',
-        paymentMethod,
-        JSON.stringify(items),
-        totalHt,
-        tvaRate,
-        tvaAmount,
-        taxExtra,
-        shippingHandling,
-        otherAmount,
-        totalTtc,
-        notes,
-        now,
-        now
-      );
-      stampAudit('purchase_orders', id);
-
-      if (paymentMethod === 'check' || paymentMethod === 'bill_of_exchange') {
-        const inst = body?.paymentInstrument;
-        const receiptDate = inst?.receiptDate?.trim() || orderDate;
-        const dueDate = inst?.dueDate?.trim() || receiptDate;
-        const instId = crypto.randomUUID();
-        db.prepare(
-          `INSERT INTO payment_instruments (
-            id, instrument_type, invoice_id, invoice_number, bl_number,
-            customer_id, customer_name, customer_phone,
-            holder_name, bank_name, instrument_number, amount,
-            receipt_date, due_date, status, notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
-        ).run(
-          instId,
-          paymentMethod,
-          id,
-          bcNumber,
-          bcNumber,
-          supplierName || 'Fournisseur',
-          inst?.holderName?.trim() || supplierName || 'Fournisseur',
-          inst?.bankName?.trim() || '',
-          inst?.instrumentNumber?.trim() || '',
-          Math.round((toNumber(inst?.amount, totalTtc) || totalTtc) * 100) / 100,
-          receiptDate,
-          dueDate,
-          `BC fournisseur ${bcNumber}${inst?.notes ? ` · ${inst.notes.trim()}` : ''}`,
-          now,
-          now
-        );
-        stampAudit('payment_instruments', instId);
-      }
-    });
-    tx();
-
-    const created = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id) as PurchaseOrderRow;
-    res.status(201).json({ purchaseOrder: mapPurchaseOrderRow(created) });
+  app.post('/api/purchase-orders', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/purchase-orders/:id', (req: Request, res: Response) => {
@@ -11337,7 +10633,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Entry Slips (BE) ---
+  // --- Entry Slips (BE - retired) ---
   app.get('/api/entry-slips', (_req: Request, res: Response) => {
     const rows = db
       .prepare('SELECT * FROM entry_slips ORDER BY entry_date DESC, created_at DESC')
@@ -11345,114 +10641,8 @@ async function startServer() {
     res.json({ entrySlips: rows.map(mapEntrySlipRow) });
   });
 
-  app.post('/api/entry-slips', (req: Request, res: Response) => {
-    const body = req.body as {
-      beNumber?: string;
-      entryDate?: string;
-      supplierId?: string;
-      supplierName?: string;
-      devisNumber?: string;
-      bcNumber?: string;
-      warehouseId?: string;
-      warehouseName?: string;
-      productId?: string;
-      productCode?: string;
-      productName?: string;
-      quantity?: number;
-      unitCost?: number;
-      notes?: string;
-      incrementStock?: boolean;
-    };
-
-    const now = new Date().toISOString();
-    const entryDate =
-      typeof body?.entryDate === 'string' && body.entryDate.trim() ? body.entryDate.trim() : now.slice(0, 10);
-    let beNumber =
-      typeof body?.beNumber === 'string' && body.beNumber.trim()
-        ? body.beNumber.trim().toUpperCase()
-        : generateNextBeNumber(entryDate);
-    if (db.prepare('SELECT id FROM entry_slips WHERE be_number = ?').get(beNumber)) {
-      beNumber = generateNextBeNumber(entryDate);
-    }
-
-    const quantity = Math.max(1, toInt(body?.quantity, 1));
-    const unitCost = Math.max(0, Math.round(toNumber(body?.unitCost, 0) * 100) / 100);
-    const totalCost = Math.round(quantity * unitCost * 100) / 100;
-    const productId = typeof body?.productId === 'string' ? body.productId.trim() : '';
-    let productCode = typeof body?.productCode === 'string' ? body.productCode.trim() : '';
-    let productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
-    const warehouseId = typeof body?.warehouseId === 'string' ? body.warehouseId.trim() : '';
-    const warehouseName = typeof body?.warehouseName === 'string' ? body.warehouseName.trim() : '';
-    const id = crypto.randomUUID();
-
-    const tx = db.transaction(() => {
-      if (productId) {
-        const prod = db
-          .prepare('SELECT id, code, name, quantity, warehouse_id, warehouse_name FROM products WHERE id = ?')
-          .get(productId) as
-          | {
-              id: string;
-              code: string;
-              name: string;
-              quantity: number;
-              warehouse_id: string;
-              warehouse_name: string;
-            }
-          | undefined;
-        if (prod) {
-          if (!productCode) productCode = prod.code;
-          if (!productName) productName = prod.name;
-          if (body?.incrementStock) {
-            const nextQty = Math.max(0, (Number(prod.quantity) || 0) + quantity);
-            db.prepare('UPDATE products SET quantity = ?, updated_at = ? WHERE id = ?').run(
-              nextQty,
-              now,
-              prod.id
-            );
-            logProductHistory(
-              prod.id,
-              'restocked',
-              `Entrée ${beNumber} (+${quantity})`,
-              [warehouseName || prod.warehouse_name, body?.supplierName].filter(Boolean).join(' · '),
-              quantity,
-              nextQty,
-              now
-            );
-          }
-        }
-      }
-
-      db.prepare(
-        `INSERT INTO entry_slips (
-          id, be_number, entry_date, supplier_id, supplier_name, devis_number, bc_number,
-          warehouse_id, warehouse_name, product_id, product_code, product_name,
-          quantity, unit_cost, total_cost, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        id,
-        beNumber,
-        entryDate,
-        typeof body?.supplierId === 'string' ? body.supplierId.trim() : '',
-        typeof body?.supplierName === 'string' ? body.supplierName.trim() : '',
-        typeof body?.devisNumber === 'string' ? body.devisNumber.trim() : '',
-        typeof body?.bcNumber === 'string' ? body.bcNumber.trim() : '',
-        warehouseId,
-        warehouseName,
-        productId,
-        productCode,
-        productName,
-        quantity,
-        unitCost,
-        totalCost,
-        typeof body?.notes === 'string' ? body.notes.trim() : '',
-        now
-      );
-      stampAudit('entry_slips', id);
-    });
-    tx();
-
-    const created = db.prepare('SELECT * FROM entry_slips WHERE id = ?').get(id) as EntrySlipRow;
-    res.status(201).json({ entrySlip: mapEntrySlipRow(created) });
+  app.post('/api/entry-slips', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/entry-slips/:id', (req: Request, res: Response) => {
@@ -11583,49 +10773,11 @@ async function startServer() {
 
       for (const entry of resolvedItems) {
         const prod = entry.productRow;
-        const unitCost = (Number(prod.reference_price) || 0) + (Number(prod.expenses) || 0);
-        const totalValue = Math.round(entry.quantity * unitCost * 100) / 100;
-        const refNumber = generateNextAdjustmentRef();
 
         if (targetWh) {
-          const adjId = crypto.randomUUID();
           db.prepare(
             'UPDATE products SET warehouse_id = ?, warehouse_name = ?, updated_at = ? WHERE id = ?'
           ).run(targetWh.id, targetWh.name, now, prod.id);
-          db.prepare(
-            `INSERT INTO inventory_adjustments (
-              id, reference_number, adjustment_type,
-              warehouse_id, warehouse_name, target_warehouse_id, target_warehouse_name,
-              product_id, product_code, product_name, category, color,
-              supplier_id, supplier_name,
-              quantity_before, quantity_delta, quantity_after, unit_cost, total_value,
-              reason, notes, adjustment_date, created_at
-            ) VALUES (?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            adjId,
-            refNumber,
-            sourceWh?.id || prod.warehouse_id || '',
-            sourceWh?.name || prod.warehouse_name || '',
-            targetWh.id,
-            targetWh.name,
-            prod.id,
-            prod.code,
-            prod.name,
-            prod.category || '',
-            prod.color || '',
-            prod.supplier_id || '',
-            prod.supplier || '',
-            prod.quantity,
-            entry.quantity,
-            prod.quantity,
-            unitCost,
-            totalValue,
-            bsNumber,
-            notes,
-            exitDate,
-            now
-          );
-          stampAudit('inventory_adjustments', adjId);
           logProductHistory(
             prod.id,
             'transferred',
@@ -11724,7 +10876,6 @@ async function startServer() {
       'rent',
       'transport',
       'return',
-      'avoir',
       'other',
     ]);
     const category =
@@ -11790,10 +10941,6 @@ async function startServer() {
       : undefined;
     if (!customer) {
       res.status(404).json({ error: 'Customer not found' });
-      return;
-    }
-    if (!customer.credit_enabled && Number(customer.credit_limit_mad) <= 0) {
-      res.status(403).json({ error: 'CREDIT_NOT_AUTHORIZED' });
       return;
     }
 
@@ -11945,149 +11092,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/credit-slips/convert-to-invoice', (req: Request, res: Response) => {
-    const body = req.body as {
-      customerId?: string;
-      creditSlipIds?: string[];
-      startDate?: string;
-      endDate?: string;
-      paymentMethod?: string;
-      saleDate?: string;
-      notes?: string;
-    };
-
-    const customerId = typeof body?.customerId === 'string' ? body.customerId.trim() : '';
-    const customer = customerId
-      ? (db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as CustomerRow | undefined)
-      : undefined;
-    if (!customer) {
-      res.status(404).json({ error: 'Customer not found' });
-      return;
-    }
-
-    const allCustomerSlips = db
-      .prepare('SELECT * FROM credit_slips WHERE customer_id = ? ORDER BY slip_date ASC, created_at ASC')
-      .all(customerId) as CreditSlipRow[];
-
-    const requestedIds = Array.isArray(body?.creditSlipIds)
-      ? new Set(body.creditSlipIds.map((x) => String(x)))
-      : null;
-    const startDate = typeof body?.startDate === 'string' ? body.startDate.trim() : '';
-    const endDate = typeof body?.endDate === 'string' ? body.endDate.trim() : '';
-
-    const eligibleSlips = allCustomerSlips.filter((s) => {
-      if (s.converted_invoice_id) return false;
-      if (requestedIds && requestedIds.size > 0 && !requestedIds.has(s.id)) return false;
-      if (startDate && s.slip_date < startDate) return false;
-      if (endDate && s.slip_date > endDate) return false;
-      return Math.max(0, Number(s.total_amount) - Number(s.returned_amount)) > 0;
-    });
-
-    if (eligibleSlips.length === 0) {
-      res.status(400).json({ error: 'NO_ELIGIBLE_CREDIT_SLIPS' });
-      return;
-    }
-
-    const invoiceItems: SalesInvoiceItem[] = [];
-    for (const slip of eligibleSlips) {
-      const items = safeParseJsonArray<{
-        productId: string;
-        productCode: string;
-        productName: string;
-        quantity: number;
-        returnedQuantity?: number;
-        unitPrice: number;
-        totalPrice: number;
-        purchasePrice: number;
-      }>(slip.items_json);
-      for (const item of items) {
-        const netQty = Math.max(0, (Number(item.quantity) || 0) - (Number(item.returnedQuantity) || 0));
-        if (netQty <= 0) continue;
-        const unitPrice = Number(item.unitPrice) || 0;
-        invoiceItems.push({
-          productId: item.productId,
-          productCode: item.productCode,
-          productName: item.productName,
-          quantity: netQty,
-          unitPrice,
-          discountPercent: 0,
-          totalPrice: Math.round(netQty * unitPrice * 100) / 100,
-          purchasePrice: Number(item.purchasePrice) || 0,
-        });
-      }
-    }
-
-    if (invoiceItems.length === 0) {
-      res.status(400).json({ error: 'ALL_ITEMS_RETURNED' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const saleDate =
-      typeof body?.saleDate === 'string' && body.saleDate.trim() ? body.saleDate.trim() : now.slice(0, 10);
-    const invoiceId = crypto.randomUUID();
-    const invoiceNumber = generateNextInvoiceNumber(saleDate);
-    const totalQuantity = invoiceItems.reduce((s, i) => s + i.quantity, 0);
-    const grandTotalPrice = Math.round(invoiceItems.reduce((s, i) => s + i.totalPrice, 0) * 100) / 100;
-    const avgUnitPrice = totalQuantity > 0 ? Math.round((grandTotalPrice / totalQuantity) * 100) / 100 : 0;
-    const totalCost = invoiceItems.reduce((s, i) => s + i.purchasePrice * i.quantity, 0);
-    const avgCost = totalQuantity > 0 ? Math.round((totalCost / totalQuantity) * 100) / 100 : 0;
-    const customerAddress = [customer.address, customer.city].filter(Boolean).join(', ');
-    const slipIds = eligibleSlips.map((s) => s.id);
-    const slipNumbers = eligibleSlips.map((s) => s.bcrt_number).join(', ');
-    const paymentMethod = typeof body?.paymentMethod === 'string' && body.paymentMethod.trim() ? body.paymentMethod.trim() : 'credit';
-    const notes = typeof body?.notes === 'string' && body.notes.trim() ? body.notes.trim() : `Regroupement crédit: ${slipNumbers}`;
-
-    const tx = db.transaction(() => {
-      db.prepare(
-        `INSERT INTO sales_invoices (
-          id, invoice_number, document_type, bl_number, product_id, product_code, product_name,
-          category, warehouse_id, warehouse_name, items_json,
-          customer_id, customer_name, customer_address, customer_phone,
-          quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, 'facture', ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-      ).run(
-        invoiceId,
-        invoiceNumber,
-        slipNumbers,
-        invoiceItems[0].productId,
-        invoiceItems.map((i) => i.productCode).join(', '),
-        invoiceItems.length === 1 ? invoiceItems[0].productName : `${invoiceItems[0].productName} (+${invoiceItems.length - 1})`,
-        JSON.stringify(invoiceItems),
-        customer.id,
-        customer.name,
-        customerAddress,
-        customer.phone || '',
-        totalQuantity,
-        avgUnitPrice,
-        grandTotalPrice,
-        avgCost,
-        paymentMethod,
-        JSON.stringify([{ method: paymentMethod, amount: grandTotalPrice }]),
-        JSON.stringify(slipIds),
-        saleDate,
-        notes,
-        now
-      );
-      stampAudit('sales_invoices', invoiceId);
-
-      for (const slipId of slipIds) {
-        db.prepare(
-          'UPDATE credit_slips SET converted_invoice_id = ?, converted_invoice_number = ? WHERE id = ?'
-        ).run(invoiceId, invoiceNumber, slipId);
-      }
-    });
-    tx();
-
-    const invoiceRow = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(invoiceId) as SalesInvoiceRow;
-    const updatedSlips = db
-      .prepare('SELECT * FROM credit_slips ORDER BY slip_date DESC, created_at DESC')
-      .all() as CreditSlipRow[];
-    res.status(201).json({
-      invoice: mapSalesInvoiceRow(invoiceRow),
-      creditSlips: updatedSlips.map(mapCreditSlipRow),
-    });
+  app.post('/api/credit-slips/convert-to-invoice', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/credit-slips/:id', (req: Request, res: Response) => {
@@ -12116,7 +11122,7 @@ async function startServer() {
     res.json({ ok: true, summary: getInventorySummary() });
   });
 
-  // --- Sales Quotes (Devis - Zero stock & zero caisse impact) ---
+  // --- Sales Quotes (Devis - retired) ---
   app.get('/api/sales-quotes', (_req: Request, res: Response) => {
     const rows = db
       .prepare('SELECT * FROM sales_quotes ORDER BY quote_date DESC, created_at DESC')
@@ -12124,101 +11130,8 @@ async function startServer() {
     res.json({ salesQuotes: rows.map(mapSalesQuoteRow) });
   });
 
-  app.post('/api/sales-quotes', (req: Request, res: Response) => {
-    const body = req.body as {
-      quoteNumber?: string;
-      quoteDate?: string;
-      customerId?: string;
-      customerName?: string;
-      customerAddress?: string;
-      customerPhone?: string;
-      items?: Array<{
-        productId?: string;
-        productCode?: string;
-        productName?: string;
-        unit?: string;
-        quantity?: number;
-        unitPrice?: number;
-        discountPercent?: number;
-      }>;
-      notes?: string;
-    };
-
-    const rawItems = Array.isArray(body?.items) ? body.items : [];
-    const items = rawItems
-      .filter((it) => it && typeof it.productName === 'string' && it.productName.trim())
-      .map((it) => {
-        const qty = Math.max(1, toInt(it.quantity, 1));
-        const unitPrice = Math.max(0, Math.round(toNumber(it.unitPrice, 0) * 100) / 100);
-        const discountPercent = Math.max(0, Math.min(100, toNumber(it.discountPercent, 0)));
-        const totalPrice = Math.round(qty * unitPrice * (1 - discountPercent / 100) * 100) / 100;
-        return {
-          productId: typeof it.productId === 'string' ? it.productId.trim() : '',
-          productCode: typeof it.productCode === 'string' ? it.productCode.trim() : '',
-          productName: String(it.productName).trim(),
-          unit: typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : 'u',
-          quantity: qty,
-          unitPrice,
-          discountPercent,
-          totalPrice,
-        };
-      });
-
-    if (items.length === 0) {
-      res.status(400).json({ error: 'At least one quote item is required' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const quoteDate =
-      typeof body?.quoteDate === 'string' && body.quoteDate.trim() ? body.quoteDate.trim() : now.slice(0, 10);
-    let quoteNumber =
-      typeof body?.quoteNumber === 'string' && body.quoteNumber.trim()
-        ? body.quoteNumber.trim().toUpperCase()
-        : generateNextQuoteNumber(quoteDate);
-    if (db.prepare('SELECT id FROM sales_quotes WHERE quote_number = ?').get(quoteNumber)) {
-      quoteNumber = generateNextQuoteNumber(quoteDate);
-    }
-
-    let customerId = typeof body?.customerId === 'string' ? body.customerId.trim() : '';
-    let customerName = typeof body?.customerName === 'string' ? body.customerName.trim() : '';
-    let customerAddress = typeof body?.customerAddress === 'string' ? body.customerAddress.trim() : '';
-    let customerPhone = typeof body?.customerPhone === 'string' ? body.customerPhone.trim() : '';
-    if (customerId) {
-      const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId) as CustomerRow | undefined;
-      if (cust) {
-        if (!customerName) customerName = cust.name;
-        if (!customerPhone) customerPhone = cust.phone;
-        if (!customerAddress) customerAddress = [cust.address, cust.city].filter(Boolean).join(', ');
-      } else {
-        customerId = '';
-      }
-    }
-
-    const totalPrice = Math.round(items.reduce((s, x) => s + x.totalPrice, 0) * 100) / 100;
-    const id = crypto.randomUUID();
-    db.prepare(
-      `INSERT INTO sales_quotes (
-        id, quote_number, quote_date, customer_id, customer_name, customer_address,
-        customer_phone, items_json, total_price, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      quoteNumber,
-      quoteDate,
-      customerId,
-      customerName,
-      customerAddress,
-      customerPhone,
-      JSON.stringify(items),
-      totalPrice,
-      typeof body?.notes === 'string' ? body.notes.trim() : '',
-      now
-    );
-    stampAudit('sales_quotes', id);
-
-    const created = db.prepare('SELECT * FROM sales_quotes WHERE id = ?').get(id) as SalesQuoteRow;
-    res.status(201).json({ salesQuote: mapSalesQuoteRow(created) });
+  app.post('/api/sales-quotes', (_req: Request, res: Response) => {
+    res.status(410).json({ error: 'FEATURE_DISABLED' });
   });
 
   app.delete('/api/sales-quotes/:id', (req: Request, res: Response) => {
@@ -12231,7 +11144,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // --- Return Slips (BR, BRC, BAV) ---
+  // --- Return Slips (BR, BRC) ---
   app.get('/api/return-slips', (_req: Request, res: Response) => {
     const rows = db
       .prepare('SELECT * FROM return_slips ORDER BY return_date DESC, created_at DESC')
@@ -12248,12 +11161,13 @@ async function startServer() {
       notes?: string;
     };
 
-    const returnType: 'retour' | 'retour_credit' | 'avoir' =
-      body?.returnType === 'retour_credit'
-        ? 'retour_credit'
-        : body?.returnType === 'avoir'
-          ? 'avoir'
-          : 'retour';
+    if (body?.returnType === 'avoir') {
+      res.status(410).json({ error: 'FEATURE_DISABLED' });
+      return;
+    }
+
+    const returnType: 'retour' | 'retour_credit' =
+      body?.returnType === 'retour_credit' ? 'retour_credit' : 'retour';
 
     const sourceId = typeof body?.sourceDocumentId === 'string' ? body.sourceDocumentId.trim() : '';
     if (!sourceId) {
@@ -12287,15 +11201,7 @@ async function startServer() {
         res.status(404).json({ error: 'Source document not found' });
         return;
       }
-      if (returnType === 'retour' && inv.document_type !== 'bl' && !inv.bl_number) {
-        res.status(400).json({ error: 'RETOUR_REQUIRES_BL' });
-        return;
-      }
-      if (returnType === 'avoir' && inv.document_type !== 'facture') {
-        res.status(400).json({ error: 'AVOIR_REQUIRES_FACTURE' });
-        return;
-      }
-      sourceDocNumber = inv.invoice_number;
+      sourceDocNumber = inv.bl_number || inv.invoice_number;
       customerId = inv.customer_id || '';
       customerName = inv.customer_name || '';
       customerAddress = inv.customer_address || '';

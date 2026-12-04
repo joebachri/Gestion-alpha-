@@ -4,10 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowRightLeft,
-  BarChart3,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Edit3,
   FileSpreadsheet,
   Image as ImageIcon,
@@ -37,38 +34,25 @@ import type {
   CreditSlipPayload,
   Customer,
   CustomerCategory,
-  CustomerCreditTransactionPayload,
   CustomerGalleryPayload,
   CustomerPayload,
   CustomerPurchasePayload,
   CustomerSummary,
-  EntrySlip,
-  EntrySlipPayload,
   ExcelImportMode,
   ExitSlip,
   ExitSlipPayload,
-  InventoryAdjustment,
-  InventoryAdjustmentPayload,
   InventorySummary,
   Language,
   MetaAuthStatus,
-  PaymentInstrument,
-  PaymentInstrumentPayload,
-  PaymentPortfolioSummary,
   PosInvoice,
   PosSalePayload,
   PosSummary,
   Product,
   ProductDigitalFile,
   ProductPayload,
-  PurchaseOrder,
-  PurchaseOrderPayload,
-  PurchasePaymentMethod,
   ReportFilters,
   ReturnSlip,
   ReturnSlipPayload,
-  SalesQuote,
-  SalesQuotePayload,
   ShopSettings,
   Supplier,
   SupplierCategory,
@@ -84,59 +68,40 @@ import { formatCurrency, formatNumber, translations } from './i18n';
 import {
   buildCustomersExcelBlob,
   buildExcelBlob,
-  buildStockPurchasesExcelBlob,
   buildSuppliersExcelBlob,
 } from './utils/excel';
 import {
   apiFetch,
-  convertBlToInvoiceApi,
-  convertCreditSlipsToInvoiceApi,
-  createAdjustmentApi,
   createCashVoucherApi,
   createCreditSlipApi,
-  createEntrySlipApi,
   createExitSlipApi,
-  createPaymentInstrumentApi,
   createPosSaleApi,
-  createPurchaseOrderApi,
   createReturnSlipApi,
-  createSalesQuoteApi,
-  deleteAdjustmentApi,
   deleteCashVoucherApi,
   deleteCreditSlipApi,
   deleteCustomerApi,
-  deleteCustomerCreditTransactionApi,
   deleteCustomerGalleryImageApi,
   deleteCustomerPurchaseApi,
-  deleteEntrySlipApi,
   deleteExitSlipApi,
-  deletePaymentInstrumentApi,
   deletePosSaleApi,
   deleteProductApi,
-  deletePurchaseOrderApi,
   deleteReturnSlipApi,
-  deleteSalesQuoteApi,
   deleteSupplierApi,
   deleteSupplierGalleryImageApi,
   deleteSupplierPurchaseApi,
   deleteWarehouseApi,
   exportFullBackupZipApi,
-  fetchAdjustmentsApi,
   fetchAuthStatusApi,
   fetchCashVouchersApi,
   fetchCreditSlipsApi,
   fetchCustomersApi,
-  fetchEntrySlipsApi,
   fetchExchangeRatesApi,
   fetchExitSlipsApi,
   fetchMetaAuthStatusApi,
-  fetchPaymentInstrumentsApi,
   fetchPosSalesApi,
   fetchProductDigitalFileApi,
   fetchProductsApi,
-  fetchPurchaseOrdersApi,
   fetchReturnSlipsApi,
-  fetchSalesQuotesApi,
   fetchSettingsApi,
   fetchSuppliersApi,
   fetchWarehousesApi,
@@ -145,10 +110,9 @@ import {
   markInvoicePrintedApi,
   restoreFullBackupZipApi,
   saveCustomerApi,
-  saveCustomerCreditTransactionApi,
   saveCustomerGalleryImagesApi,
   saveCustomerPurchaseApi,
-  saveProductWithEntryApi,
+  saveProductApi,
   saveSettingsApi,
   saveSupplierApi,
   saveSupplierGalleryImagesApi,
@@ -156,9 +120,7 @@ import {
   saveWarehouseApi,
   setNextBlSequenceApi,
   setUnauthorizedListener,
-  updatePaymentInstrumentApi,
 } from './utils/api';
-import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from './utils/creditWallet';
 import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
 import { normalizeBackupTime } from './utils/backup';
 import { isVideoMedia } from './utils/image';
@@ -166,7 +128,6 @@ import { createFullPermissions, normalizeUserPermissions } from './utils/permiss
 import { localizeProduct, localizeWarehouse } from './utils/productTranslation';
 import { extractQrParamFromLocation, extractSnapshotExtrasFromQrInput } from './utils/qr';
 import { buildReportSpec, executeReportOutput } from './utils/printReports';
-import { printEntrySlipDocument } from './utils/businessDocsPrint';
 import { isBluetoothPrinterConnected, printThermalTicketBluetooth } from './utils/printer';
 import { Header } from './components/Header';
 import { LauncherHome } from './components/LauncherHome';
@@ -184,16 +145,13 @@ import { SuppliersView } from './components/SuppliersView';
 import { SupplierFormModal } from './components/SupplierFormModal';
 import { SupplierDetailModal } from './components/SupplierDetailModal';
 import { WarehousesModal } from './components/WarehousesModal';
-import { InventoryAdjustmentModal } from './components/InventoryAdjustmentModal';
 import { ReportsPrintModal } from './components/ReportsPrintModal';
 import { CalculatorModal } from './components/CalculatorModal';
 import { QrScannerModal, type QrScanMode } from './components/QrScannerModal';
 import { ProductDigitalFileModal } from './components/ProductDigitalFileModal';
 import { QrCodeDisplayModal } from './components/QrCodeDisplayModal';
 import { PosSalesModal } from './components/PosSalesModal';
-import { PaymentPortfolioModal } from './components/PaymentPortfolioModal';
 import { ImportProductsExcelModal } from './components/ImportProductsExcelModal';
-import { PurchasesModal } from './components/PurchasesModal';
 import { ExitSlipModal } from './components/ExitSlipModal';
 
 export default function App() {
@@ -279,8 +237,6 @@ export default function App() {
     storeName?: string;
     whatsappPhone?: string;
   }>({});
-  const [showStockPurchasesReport, setShowStockPurchasesReport] = useState(false);
-  const [exportingStockPurchases, setExportingStockPurchases] = useState(false);
   const [posModalOpen, setPosModalOpen] = useState(false);
   const [posModalInitialView, setPosModalInitialView] = useState<'caisse' | 'invoices'>('invoices');
   const [posInvoices, setPosInvoices] = useState<PosInvoice[]>([]);
@@ -326,7 +282,7 @@ export default function App() {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [detailCustomer, setDetailCustomer] = useState<Customer | null>(null);
   const [detailStartAddPurchase, setDetailStartAddPurchase] = useState(false);
-  const [detailInitialTab, setDetailInitialTab] = useState<'purchases' | 'gallery' | 'credit'>('purchases');
+  const [detailInitialTab, setDetailInitialTab] = useState<'purchases' | 'gallery'>('purchases');
   const [exportingCustomers, setExportingCustomers] = useState(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -348,36 +304,15 @@ export default function App() {
   const [detailSupInitialTab, setDetailSupInitialTab] = useState<'purchases' | 'gallery'>('purchases');
   const [exportingSuppliers, setExportingSuppliers] = useState(false);
 
-  const [adjustments, setAdjustments] = useState<InventoryAdjustment[]>([]);
-  const [adjustmentsModalOpen, setAdjustmentsModalOpen] = useState(false);
-
   const [reportsModalOpen, setReportsModalOpen] = useState(false);
   const [reportsInitialFilters, setReportsInitialFilters] = useState<Partial<ReportFilters>>({
     reportType: 'inventory',
   });
 
-  const [paymentInstruments, setPaymentInstruments] = useState<PaymentInstrument[]>([]);
-  const [portfolioSummary, setPortfolioSummary] = useState<PaymentPortfolioSummary>({
-    totalCount: 0,
-    pendingCount: 0,
-    pendingAmountMad: 0,
-    dueSoonCount: 0,
-    dueSoonAmountMad: 0,
-    collectedCount: 0,
-    collectedAmountMad: 0,
-    bouncedCount: 0,
-    bouncedAmountMad: 0,
-  });
-  const [portfolioModalOpen, setPortfolioModalOpen] = useState(false);
-
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
-  const [purchasesModalOpen, setPurchasesModalOpen] = useState(false);
-  const [entrySlips, setEntrySlips] = useState<EntrySlip[]>([]);
   const [exitSlips, setExitSlips] = useState<ExitSlip[]>([]);
   const [exitSlipsModalOpen, setExitSlipsModalOpen] = useState(false);
   const [cashVouchers, setCashVouchers] = useState<CashVoucher[]>([]);
   const [creditSlips, setCreditSlips] = useState<CreditSlip[]>([]);
-  const [salesQuotes, setSalesQuotes] = useState<SalesQuote[]>([]);
   const [returnSlips, setReturnSlips] = useState<ReturnSlip[]>([]);
 
   const showToast = useCallback((message: string, tone: 'success' | 'warning' = 'success') => {
@@ -469,43 +404,6 @@ export default function App() {
     }
   }, []);
 
-  const fetchAdjustments = useCallback(async () => {
-    try {
-      const data = await fetchAdjustmentsApi();
-      setAdjustments(data.adjustments);
-    } catch {
-      // keep current adjustments
-    }
-  }, []);
-
-  const fetchPortfolio = useCallback(async () => {
-    try {
-      const data = await fetchPaymentInstrumentsApi();
-      setPaymentInstruments(data.instruments);
-      setPortfolioSummary(data.summary);
-    } catch {
-      // keep existing portfolio
-    }
-  }, []);
-
-  const fetchPurchaseOrders = useCallback(async () => {
-    try {
-      const data = await fetchPurchaseOrdersApi();
-      setPurchaseOrders(data.purchaseOrders);
-    } catch {
-      // keep existing
-    }
-  }, []);
-
-  const fetchEntrySlips = useCallback(async () => {
-    try {
-      const data = await fetchEntrySlipsApi();
-      setEntrySlips(data.entrySlips);
-    } catch {
-      // keep existing
-    }
-  }, []);
-
   const fetchExitSlips = useCallback(async () => {
     try {
       const data = await fetchExitSlipsApi();
@@ -528,15 +426,6 @@ export default function App() {
     try {
       const data = await fetchCreditSlipsApi();
       setCreditSlips(data.creditSlips);
-    } catch {
-      // keep existing
-    }
-  }, []);
-
-  const fetchSalesQuotes = useCallback(async () => {
-    try {
-      const data = await fetchSalesQuotesApi();
-      setSalesQuotes(data.salesQuotes);
     } catch {
       // keep existing
     }
@@ -589,14 +478,9 @@ export default function App() {
     void refreshMetaStatus();
     void fetchPosSales();
     void fetchWarehouses();
-    void fetchAdjustments();
-    void fetchPortfolio();
-    void fetchPurchaseOrders();
-    void fetchEntrySlips();
     void fetchExitSlips();
     void fetchCashVouchers();
     void fetchCreditSlips();
-    void fetchSalesQuotes();
     void fetchReturnSlips();
     void fetchExchangeRatesApi().then(() => setRatesVersion((v) => v + 1));
   }, [
@@ -604,14 +488,9 @@ export default function App() {
     refreshMetaStatus,
     fetchPosSales,
     fetchWarehouses,
-    fetchAdjustments,
-    fetchPortfolio,
-    fetchPurchaseOrders,
-    fetchEntrySlips,
     fetchExitSlips,
     fetchCashVouchers,
     fetchCreditSlips,
-    fetchSalesQuotes,
     fetchReturnSlips,
   ]);
 
@@ -703,31 +582,21 @@ export default function App() {
       fetchSuppliers(supplierSearch, supplierCategory),
       fetchWarehouses(),
       fetchPosSales(),
-      fetchAdjustments(),
-      fetchPortfolio(),
-      fetchPurchaseOrders(),
-      fetchEntrySlips(),
       fetchExitSlips(),
       fetchCashVouchers(),
       fetchCreditSlips(),
-      fetchSalesQuotes(),
       fetchReturnSlips(),
     ]);
   }, [
     customerCategory,
     customerSearch,
-    fetchAdjustments,
     fetchCashVouchers,
     fetchCreditSlips,
     fetchCustomers,
-    fetchEntrySlips,
     fetchExitSlips,
-    fetchPortfolio,
     fetchPosSales,
     fetchProducts,
-    fetchPurchaseOrders,
     fetchReturnSlips,
-    fetchSalesQuotes,
     fetchSettings,
     fetchSuppliers,
     fetchWarehouses,
@@ -840,18 +709,6 @@ export default function App() {
     }
   };
 
-  const handleCreateAdjustment = async (payload: InventoryAdjustmentPayload) => {
-    await createAdjustmentApi(payload);
-    showToast(t.adjustmentSavedToast);
-    await Promise.all([fetchAdjustments(), fetchProducts(searchQuery), fetchWarehouses()]);
-  };
-
-  const handleDeleteAdjustment = async (adjustmentId: string) => {
-    await deleteAdjustmentApi(adjustmentId);
-    showToast(t.adjustmentDeletedToast);
-    await Promise.all([fetchAdjustments(), fetchProducts(searchQuery)]);
-  };
-
   const openReportsHub = useCallback((filters: Partial<ReportFilters>) => {
     setReportsInitialFilters({ ...filters });
     setReportsModalOpen(true);
@@ -939,24 +796,24 @@ export default function App() {
           invoices: posInvoices.some((i) => i.id === invoice.id)
             ? posInvoices
             : [invoice, ...posInvoices],
-          adjustments,
           storeName: settings.storeName || qrSnapshotExtras.storeName || '',
           currency: settings.currency,
           lang,
           shopSettings: settings,
         }
       );
+      const docRef = invoice.blNumber || invoice.invoiceNumber;
       const outcome = await executeReportOutput({
         mode: 'print',
         spec,
-        filename: `${invoice.invoiceNumber.toLowerCase()}${isCopy ? '-copie' : ''}.pdf`,
+        filename: `${docRef.toLowerCase()}${isCopy ? '-copie' : ''}.pdf`,
         lang,
       });
       await handleMarkInvoicePrinted(invoice.id);
       if (outcome === 'pdf_fallback') {
         showToast(t.reportPrintBlockedPdfToast);
       } else {
-        showToast(`${t.invoicePrintedToast} ${invoice.invoiceNumber}`);
+        showToast(`${t.invoicePrintedToast} ${docRef}`);
       }
     },
     [
@@ -965,7 +822,6 @@ export default function App() {
       customers,
       suppliers,
       posInvoices,
-      adjustments,
       settings,
       qrSnapshotExtras.storeName,
       lang,
@@ -981,15 +837,7 @@ export default function App() {
     if (detailCustomer?.id === saved.id) {
       setDetailCustomer(saved);
     }
-    const creditStats = computeCustomerCreditStats(saved);
-    if (creditStats.status === 'approaching' || creditStats.status === 'exceeded') {
-      showToast(
-        formatCreditLimitAlertMessage(saved, creditStats, settings.currency, lang),
-        'warning'
-      );
-    } else {
-      showToast(t.customerSavedToast);
-    }
+    showToast(t.customerSavedToast);
     await fetchCustomers(customerSearch, customerCategory);
   };
 
@@ -1010,79 +858,6 @@ export default function App() {
       return res;
     },
     [fetchPosSales]
-  );
-
-  const handleConvertBlToInvoice = useCallback(
-    async (invoiceId: string): Promise<PosInvoice | null> => {
-      const converted = await convertBlToInvoiceApi(invoiceId);
-      await Promise.all([fetchPosSales(), fetchProducts(searchQuery), fetchPortfolio()]);
-      showToast(`${t.posConvertedToInvoiceToast} ${converted.invoiceNumber}`);
-      return converted;
-    },
-    [fetchPosSales, fetchProducts, fetchPortfolio, searchQuery, showToast, t.posConvertedToInvoiceToast]
-  );
-
-  const handleCreatePortfolioInstrument = useCallback(
-    async (payload: PaymentInstrumentPayload) => {
-      await createPaymentInstrumentApi(payload);
-      await fetchPortfolio();
-    },
-    [fetchPortfolio]
-  );
-
-  const handleUpdatePortfolioInstrument = useCallback(
-    async (id: string, payload: Partial<PaymentInstrumentPayload>) => {
-      await updatePaymentInstrumentApi(id, payload);
-      await fetchPortfolio();
-    },
-    [fetchPortfolio]
-  );
-
-  const handleDeletePortfolioInstrument = useCallback(
-    async (id: string) => {
-      await deletePaymentInstrumentApi(id);
-      await fetchPortfolio();
-    },
-    [fetchPortfolio]
-  );
-
-  const handleCreatePurchaseOrder = useCallback(
-    async (payload: PurchaseOrderPayload): Promise<PurchaseOrder> => {
-      const res = await createPurchaseOrderApi(payload);
-      await Promise.all([fetchPurchaseOrders(), fetchPortfolio()]);
-      showToast(`${t.bcSavedToast} ${res.purchaseOrder.bcNumber}`);
-      return res.purchaseOrder;
-    },
-    [fetchPurchaseOrders, fetchPortfolio, showToast, t.bcSavedToast]
-  );
-
-  const handleDeletePurchaseOrder = useCallback(
-    async (id: string) => {
-      await deletePurchaseOrderApi(id);
-      await Promise.all([fetchPurchaseOrders(), fetchPortfolio()]);
-    },
-    [fetchPurchaseOrders, fetchPortfolio]
-  );
-
-  const handleCreateEntrySlip = useCallback(
-    async (payload: EntrySlipPayload): Promise<EntrySlip> => {
-      const res = await createEntrySlipApi(payload);
-      await Promise.all([
-        fetchEntrySlips(),
-        ...(payload.incrementStock ? [fetchProducts(searchQuery)] : []),
-      ]);
-      showToast(`${t.beSavedToast} ${res.entrySlip.beNumber}`);
-      return res.entrySlip;
-    },
-    [fetchEntrySlips, fetchProducts, searchQuery, showToast, t.beSavedToast]
-  );
-
-  const handleDeleteEntrySlip = useCallback(
-    async (id: string) => {
-      await deleteEntrySlipApi(id);
-      await fetchEntrySlips();
-    },
-    [fetchEntrySlips]
   );
 
   const handleCreateExitSlip = useCallback(
@@ -1154,56 +929,6 @@ export default function App() {
       ]);
     },
     [fetchCreditSlips, fetchProducts, fetchCustomers, searchQuery, customerSearch, customerCategory]
-  );
-
-  const handleConvertCreditSlipsToInvoice = useCallback(
-    async (payload: {
-      customerId: string;
-      creditSlipIds?: string[];
-      startDate?: string;
-      endDate?: string;
-      paymentMethod?: PurchasePaymentMethod;
-      saleDate?: string;
-      notes?: string;
-    }): Promise<PosInvoice> => {
-      const res = await convertCreditSlipsToInvoiceApi(payload);
-      await Promise.all([
-        fetchCreditSlips(),
-        fetchPosSales(),
-        fetchCustomers(customerSearch, customerCategory),
-        fetchPortfolio(),
-      ]);
-      showToast(`${t.posConvertedToInvoiceToast} ${res.invoice.invoiceNumber}`);
-      return res.invoice;
-    },
-    [
-      fetchCreditSlips,
-      fetchPosSales,
-      fetchCustomers,
-      fetchPortfolio,
-      customerSearch,
-      customerCategory,
-      showToast,
-      t.posConvertedToInvoiceToast,
-    ]
-  );
-
-  const handleCreateSalesQuote = useCallback(
-    async (payload: SalesQuotePayload): Promise<SalesQuote> => {
-      const res = await createSalesQuoteApi(payload);
-      await fetchSalesQuotes();
-      showToast(`${t.devisSavedToast} ${res.salesQuote.quoteNumber}`);
-      return res.salesQuote;
-    },
-    [fetchSalesQuotes, showToast, t.devisSavedToast]
-  );
-
-  const handleDeleteSalesQuote = useCallback(
-    async (id: string) => {
-      await deleteSalesQuoteApi(id);
-      await fetchSalesQuotes();
-    },
-    [fetchSalesQuotes]
   );
 
   const handleCreateReturnSlip = useCallback(
@@ -1293,52 +1018,13 @@ export default function App() {
       editingPurchaseId
     );
     setDetailCustomer(updatedCustomer);
-    const creditStats = computeCustomerCreditStats(updatedCustomer);
-    if (
-      (payload.paymentMethod === 'credit' || (Number(payload.creditAmount) || 0) > 0) &&
-      (creditStats.status === 'approaching' || creditStats.status === 'exceeded')
-    ) {
-      showToast(
-        formatCreditLimitAlertMessage(updatedCustomer, creditStats, settings.currency, lang),
-        'warning'
-      );
-    } else {
-      showToast(t.purchaseSavedToast);
-    }
+    showToast(t.purchaseSavedToast);
     await fetchCustomers(customerSearch, customerCategory);
   };
 
   const handleDeletePurchase = async (customerId: string, purchaseId: string) => {
     const updatedCustomer = await deleteCustomerPurchaseApi(customerId, purchaseId);
     setDetailCustomer(updatedCustomer);
-    await fetchCustomers(customerSearch, customerCategory);
-  };
-
-  const handleSaveCreditTransaction = async (
-    customerId: string,
-    payload: CustomerCreditTransactionPayload
-  ) => {
-    const updatedCustomer = await saveCustomerCreditTransactionApi(customerId, payload);
-    setDetailCustomer(updatedCustomer);
-    const creditStats = computeCustomerCreditStats(updatedCustomer);
-    if (
-      payload.txType === 'loan' &&
-      (creditStats.status === 'approaching' || creditStats.status === 'exceeded')
-    ) {
-      showToast(
-        formatCreditLimitAlertMessage(updatedCustomer, creditStats, settings.currency, lang),
-        'warning'
-      );
-    } else {
-      showToast(t.creditTxSavedToast);
-    }
-    await fetchCustomers(customerSearch, customerCategory);
-  };
-
-  const handleDeleteCreditTransaction = async (customerId: string, txId: string) => {
-    const updatedCustomer = await deleteCustomerCreditTransactionApi(customerId, txId);
-    setDetailCustomer(updatedCustomer);
-    showToast(t.creditTxDeletedToast);
     await fetchCustomers(customerSearch, customerCategory);
   };
 
@@ -1369,7 +1055,7 @@ export default function App() {
     try {
       const dateStamp = new Date().toISOString().slice(0, 10);
       const label = singleCustomer ? singleCustomer.code.toLowerCase() : 'tous';
-      const filename = `clients-achats-${label}-${dateStamp}.xlsx`;
+      const filename = `clients-ventes-${label}-${dateStamp}.xlsx`;
       let xlsxBlob: Blob | null = null;
 
       try {
@@ -1419,17 +1105,11 @@ export default function App() {
   };
 
   const handleSaveProduct = async (payload: ProductPayload, editingId?: string) => {
-    const result = await saveProductWithEntryApi(payload, editingId);
-    const savedProduct = result.product;
-    await Promise.all([fetchProducts(searchQuery), fetchEntrySlips()]);
+    const savedProduct = await saveProductApi(payload, editingId);
+    await fetchProducts(searchQuery);
     if (!editingId && savedProduct) {
       setQrCodeProduct(savedProduct);
-      if (result.entrySlip && payload.printEntrySlip) {
-        await printEntrySlipDocument(result.entrySlip, settings, settings.currency, lang);
-        showToast(`${t.beSavedToast} ${result.entrySlip.beNumber}`);
-      } else {
-        showToast(`${t.qrGeneratedToast} (${savedProduct.code})`);
-      }
+      showToast(`${t.qrGeneratedToast} (${savedProduct.code})`);
     }
     if (editingId && digitalFileData?.product.id === editingId) {
       try {
@@ -1467,33 +1147,6 @@ export default function App() {
     [showToast, t.qrScannerNotFound]
   );
 
-  const notifyCreditLimitOnSale = useCallback(
-    (payload: PosSalePayload, invoiceTotalMad: number) => {
-      if (!payload.customerId) return;
-      const creditUsedMad =
-        payload.paymentMethod === 'credit'
-          ? invoiceTotalMad
-          : payload.paymentMethod === 'mixed' && payload.paymentBreakdown
-          ? payload.paymentBreakdown
-              .filter((s) => s.method === 'credit')
-              .reduce((sum, s) => sum + Math.max(0, Number(s.amount) || 0), 0)
-          : 0;
-      if (creditUsedMad <= 0) return false;
-      const targetCust = customers.find((c) => c.id === payload.customerId);
-      if (!targetCust) return false;
-      const projected = computeCustomerCreditStats(targetCust, creditUsedMad);
-      if (projected.status === 'approaching' || projected.status === 'exceeded') {
-        showToast(
-          formatCreditLimitAlertMessage(targetCust, projected, settings.currency, lang),
-          'warning'
-        );
-        return true;
-      }
-      return false;
-    },
-    [customers, lang, settings.currency, showToast]
-  );
-
   const handleRecordPosSale = useCallback(
     async (payload: PosSalePayload): Promise<PosInvoice | null> => {
       const result = await createPosSaleApi(payload);
@@ -1501,7 +1154,6 @@ export default function App() {
         fetchProducts(searchQuery),
         fetchPosSales(),
         fetchCustomers(customerSearch, customerCategory),
-        fetchPortfolio(),
       ]);
       const matchedOpenProduct =
         digitalFileData?.product.id &&
@@ -1510,10 +1162,7 @@ export default function App() {
       if (matchedOpenProduct) {
         setDigitalFileData(result.digitalFile);
       }
-      const warned = notifyCreditLimitOnSale(payload, result.invoice.totalPrice);
-      if (!warned) {
-        showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
-      }
+      showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
       return result.invoice;
     },
     [
@@ -1521,11 +1170,9 @@ export default function App() {
       searchQuery,
       fetchPosSales,
       fetchCustomers,
-      fetchPortfolio,
       customerSearch,
       customerCategory,
       digitalFileData?.product.id,
-      notifyCreditLimitOnSale,
       showToast,
       t.qrScannerSoldSuccess,
     ]
@@ -1541,7 +1188,6 @@ export default function App() {
         fetchProducts(searchQuery),
         fetchPosSales(),
         fetchCustomers(customerSearch, customerCategory),
-        fetchPortfolio(),
       ]);
       const matchedOpenProduct =
         digitalFileData?.product.id &&
@@ -1550,10 +1196,7 @@ export default function App() {
       if (matchedOpenProduct) {
         setDigitalFileData(result.digitalFile);
       }
-      const warned = notifyCreditLimitOnSale(payload, result.invoice.totalPrice);
-      if (!warned) {
-        showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
-      }
+      showToast(`${t.qrScannerSoldSuccess} ${result.invoice.invoiceNumber}`);
       return {
         invoice: result.invoice,
         digitalFile: result.digitalFile,
@@ -1564,11 +1207,9 @@ export default function App() {
       searchQuery,
       fetchPosSales,
       fetchCustomers,
-      fetchPortfolio,
       customerSearch,
       customerCategory,
       digitalFileData?.product.id,
-      notifyCreditLimitOnSale,
       showToast,
       t.qrScannerSoldSuccess,
     ]
@@ -1592,7 +1233,6 @@ export default function App() {
         fetchProducts(searchQuery),
         fetchPosSales(),
         fetchCustomers(customerSearch, customerCategory),
-        fetchPortfolio(),
       ]);
       if (digitalFileData) {
         try {
@@ -1609,7 +1249,6 @@ export default function App() {
       searchQuery,
       fetchPosSales,
       fetchCustomers,
-      fetchPortfolio,
       customerSearch,
       customerCategory,
       digitalFileData,
@@ -1706,14 +1345,9 @@ export default function App() {
           fetchSuppliers(supplierSearch, supplierCategory),
           fetchWarehouses(),
           fetchPosSales(),
-          fetchAdjustments(),
-          fetchPortfolio(),
-          fetchPurchaseOrders(),
-          fetchEntrySlips(),
           fetchExitSlips(),
           fetchCashVouchers(),
           fetchCreditSlips(),
-          fetchSalesQuotes(),
           fetchReturnSlips(),
         ]);
 
@@ -1725,18 +1359,13 @@ export default function App() {
     [
       customerCategory,
       customerSearch,
-      fetchAdjustments,
       fetchCashVouchers,
       fetchCreditSlips,
       fetchCustomers,
-      fetchEntrySlips,
       fetchExitSlips,
-      fetchPortfolio,
       fetchPosSales,
       fetchProducts,
-      fetchPurchaseOrders,
       fetchReturnSlips,
-      fetchSalesQuotes,
       fetchSettings,
       fetchSuppliers,
       fetchWarehouses,
@@ -1856,76 +1485,6 @@ export default function App() {
       setExporting(false);
     }
   };
-
-  const handleExportStockPurchasesExcel = async () => {
-    if (exportingStockPurchases) return;
-    setExportingStockPurchases(true);
-    try {
-      let targetProducts = products;
-      if (searchQuery.trim()) {
-        try {
-          const full = await fetchProductsApi('');
-          targetProducts = full.products;
-        } catch {
-          // use current products
-        }
-      }
-      const blob = buildStockPurchasesExcelBlob(
-        targetProducts.map((p) => localizeProduct(p, lang)),
-        settings.currency,
-        lang
-      );
-      const dateStamp = new Date().toISOString().slice(0, 10);
-      await saveOrShareBlob(
-        blob,
-        `bilan-achats-stock-${dateStamp}.xlsx`,
-        t.stockPurchasesReportTitle
-      );
-    } finally {
-      setExportingStockPurchases(false);
-    }
-  };
-
-  const stockPurchasesSummary = useMemo(() => {
-    let baseCostMad = 0;
-    let expensesMad = 0;
-    let totalInvestedMad = 0;
-    let sellingValueMad = 0;
-    const bySupplier = new Map<
-      string,
-      { refs: number; units: number; totalCostMad: number }
-    >();
-
-    for (const prod of localizedProducts) {
-      const qty = Math.max(0, Number(prod.quantity) || 0);
-      const refUnit = Number(prod.referencePrice) || 0;
-      const expUnit = Number(prod.expenses) || 0;
-      const unitCost = refUnit + expUnit;
-      const calcQty = qty > 0 ? qty : 1;
-
-      baseCostMad += refUnit * qty;
-      expensesMad += expUnit * qty;
-      totalInvestedMad += unitCost * qty;
-      sellingValueMad += (Number(prod.sellingPrice) || 0) * qty;
-
-      const supName = (prod.supplier || '').trim() || t.digitalMgmtNotSpecified;
-      const supEntry = bySupplier.get(supName) || { refs: 0, units: 0, totalCostMad: 0 };
-      supEntry.refs += 1;
-      supEntry.units += qty;
-      supEntry.totalCostMad += unitCost * calcQty;
-      bySupplier.set(supName, supEntry);
-    }
-
-    return {
-      baseCostMad,
-      expensesMad,
-      totalInvestedMad,
-      sellingValueMad,
-      supplierRows: Array.from(bySupplier.entries()).sort(
-        (a, b) => b[1].totalCostMad - a[1].totalCostMad
-      ),
-    };
-  }, [localizedProducts, t.digitalMgmtNotSpecified]);
 
   const availableCategories = useMemo(
     () =>
@@ -2079,8 +1638,6 @@ export default function App() {
             totalCustomers={customerSummary.totalCustomers}
             totalSuppliers={supplierSummary.totalSuppliers}
             totalInvoices={posSummary.totalInvoices}
-            portfolioPendingCount={portfolioSummary.pendingCount}
-            totalPurchaseOrders={purchaseOrders.length}
             visibleSections={effectivePermissions.visibleSections}
             onOpenInventory={() => setActiveTab('inventory')}
             onOpenAddProduct={() => {
@@ -2095,7 +1652,6 @@ export default function App() {
               setPosModalInitialView('invoices');
               setPosModalOpen(true);
             }}
-            onOpenPortfolio={() => setPortfolioModalOpen(true)}
             onOpenQrScanner={() => {
               setQrScannerLockedCustomer(null);
               setQrScannerInitialMode('view');
@@ -2104,8 +1660,6 @@ export default function App() {
             }}
             onOpenCustomers={() => setActiveTab('customers')}
             onOpenSuppliers={() => setActiveTab('suppliers')}
-            onOpenPurchases={() => setPurchasesModalOpen(true)}
-            onOpenAdjustments={() => setAdjustmentsModalOpen(true)}
             onOpenReports={() => openReportsHub({ reportType: 'inventory' })}
             onOpenCalculator={() => setCalculatorOpen(true)}
             onOpenSettings={() => setLogoModalOpen(true)}
@@ -2140,8 +1694,7 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {(effectivePermissions.canManageExitSlips ||
-                    effectivePermissions.visibleSections.adjustments) && (
+                  {effectivePermissions.canManageExitSlips && (
                     <button
                       type="button"
                       onClick={() => setExitSlipsModalOpen(true)}
@@ -2253,14 +1806,6 @@ export default function App() {
                 reportType: 'customers',
               })
             }
-            onPrintPurchasesReport={(filters) =>
-              openReportsHub({
-                reportType: 'purchases',
-                customerId: filters.customerId,
-                startDate: filters.startDate,
-                endDate: filters.endDate,
-              })
-            }
           />
         ) : activeTab === 'suppliers' ? (
           <SuppliersView
@@ -2293,11 +1838,6 @@ export default function App() {
             onPrintSuppliersList={() =>
               openReportsHub({
                 reportType: 'suppliers',
-              })
-            }
-            onPrintPurchasesReport={() =>
-              openReportsHub({
-                reportType: 'purchases',
               })
             }
           />
@@ -2445,38 +1985,6 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {effectivePermissions.canViewPurchasePrices && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowStockPurchasesReport((v) => !v)}
-                    className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      showStockPurchasesReport
-                        ? 'border-[#115E3B] bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981] dark:bg-[#132B20] dark:text-[#34D399]'
-                        : 'border-[#DCE7E0] bg-white text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
-                    }`}
-                  >
-                    <BarChart3 className="h-4 w-4" />
-                    <span>{t.stockPurchasesReportToggle}</span>
-                    {showStockPurchasesReport ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleExportStockPurchasesExcel()}
-                    disabled={exportingStockPurchases || products.length === 0}
-                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
-                  >
-                    <FileSpreadsheet className="h-4 w-4" />
-                    <span>{t.stockPurchasesExportExcel}</span>
-                  </button>
-                </>
-              )}
-
               <button
                 type="button"
                 onClick={() =>
@@ -2562,91 +2070,6 @@ export default function App() {
             </div>
           )}
         </section>
-
-        {/* Detailed Inventory Stock Purchases Balance / Report */}
-        {showStockPurchasesReport && effectivePermissions.canViewPurchasePrices && (
-          <section className="mb-6 space-y-4 rounded-2xl border border-[#115E3B]/25 bg-white p-4 sm:p-5 dark:border-[#10B981]/30 dark:bg-[#0F2119]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE7E0] pb-3 dark:border-[#1E3A2D]">
-              <h2 className="flex items-center gap-2 font-display text-base font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                <BarChart3 className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
-                <span>{t.stockPurchasesReportTitle}</span>
-              </h2>
-              <button
-                type="button"
-                onClick={() => void handleExportStockPurchasesExcel()}
-                disabled={exportingStockPurchases}
-                className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>{t.stockPurchasesExportExcel}</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-3 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                  {t.stockPurchasesBaseCost}
-                </span>
-                <span className="tabular-nums mt-0.5 block text-base font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                  {formatCurrency(stockPurchasesSummary.baseCostMad, settings.currency, lang)}
-                </span>
-              </div>
-              <div className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-3 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                  {t.stockPurchasesExpenses}
-                </span>
-                <span className="tabular-nums mt-0.5 block text-base font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                  {formatCurrency(stockPurchasesSummary.expensesMad, settings.currency, lang)}
-                </span>
-              </div>
-              <div className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-3 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                  {t.stockPurchasesTotalInvested}
-                </span>
-                <span className="tabular-nums mt-0.5 block text-base font-bold text-[#115E3B] dark:text-[#34D399]">
-                  {formatCurrency(stockPurchasesSummary.totalInvestedMad, settings.currency, lang)}
-                </span>
-              </div>
-              <div className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-3 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                <span className="block text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                  {t.stockPurchasesSellingValue}
-                </span>
-                <span className="tabular-nums mt-0.5 block text-base font-bold text-[#115E3B] dark:text-[#34D399]">
-                  {formatCurrency(stockPurchasesSummary.sellingValueMad, settings.currency, lang)}
-                </span>
-              </div>
-            </div>
-
-            {stockPurchasesSummary.supplierRows.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#335947] dark:text-[#9EC0AE]">
-                  {t.stockPurchasesBySupplier}
-                </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {stockPurchasesSummary.supplierRows.map(([supplierName, data]) => (
-                    <div
-                      key={supplierName}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 py-2 text-xs dark:border-[#1E3A2D] dark:bg-[#091611]"
-                    >
-                      <div className="min-w-0">
-                        <span className="block truncate font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                          {supplierName}
-                        </span>
-                        <span className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                          {formatNumber(data.refs, lang)} {t.referencesUnit} ·{' '}
-                          {formatNumber(data.units, lang)} {t.articlesUnit}
-                        </span>
-                      </div>
-                      <span className="tabular-nums shrink-0 font-bold text-[#115E3B] dark:text-[#34D399]">
-                        {formatCurrency(data.totalCostMad, settings.currency, lang)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-        )}
 
         {/* States */}
         {error && (
@@ -3079,7 +2502,6 @@ export default function App() {
         editingProduct={editingProduct}
         warehouses={localizedWarehouses}
         suppliers={suppliers}
-        entrySlips={entrySlips}
         existingCategories={availableCategories}
         onClose={() => {
           setFormOpen(false);
@@ -3261,7 +2683,6 @@ export default function App() {
       <CustomerFormModal
         isOpen={customerFormOpen}
         lang={lang}
-        currency={settings.currency}
         editingCustomer={editingCustomer}
         onClose={() => {
           setCustomerFormOpen(false);
@@ -3291,9 +2712,6 @@ export default function App() {
         onCreateMultiSale={handleRecordPosSale}
         onPrintInvoice={handlePrintInvoice}
         onDeletePurchase={handleDeletePurchase}
-        onSaveCreditTransaction={handleSaveCreditTransaction}
-        onDeleteCreditTransaction={handleDeleteCreditTransaction}
-        onNotify={showToast}
         onSaveGalleryImages={handleSaveGalleryImages}
         onDeleteGalleryImage={handleDeleteGalleryImage}
         onOpenQrSellForCustomer={(cust) => {
@@ -3356,28 +2774,6 @@ export default function App() {
         }
       />
 
-      <InventoryAdjustmentModal
-        isOpen={adjustmentsModalOpen}
-        lang={lang}
-        currency={settings.currency}
-        products={localizedProducts}
-        warehouses={localizedWarehouses}
-        suppliers={suppliers}
-        adjustments={adjustments}
-        canDeleteRecords={effectivePermissions.canDeleteRecords}
-        onClose={() => setAdjustmentsModalOpen(false)}
-        onCreateAdjustment={handleCreateAdjustment}
-        onDeleteAdjustment={handleDeleteAdjustment}
-        onPrintInventoryReport={(filters) =>
-          openReportsHub({
-            reportType: 'inventory',
-            warehouseId: filters.warehouseId,
-            category: filters.category,
-            productId: filters.productId,
-          })
-        }
-      />
-
       <ReportsPrintModal
         isOpen={reportsModalOpen}
         lang={lang}
@@ -3390,7 +2786,6 @@ export default function App() {
         customers={customers}
         suppliers={suppliers}
         invoices={posInvoices}
-        adjustments={adjustments}
         onClose={() => setReportsModalOpen(false)}
         onMarkInvoicePrinted={handleMarkInvoicePrinted}
         onNotify={showToast}
@@ -3526,7 +2921,6 @@ export default function App() {
         onCreateSale={handleRecordPosSale}
         onCancelInvoice={handleCancelPosInvoice}
         onUpdateBlSequence={handleUpdateBlSequence}
-        onConvertBlToInvoice={handleConvertBlToInvoice}
         onCreateCustomer={handleCreateCustomerForPos}
         onPickProductViaQr={(onSelect) => {
           qrPosPickHandlerRef.current = onSelect;
@@ -3561,61 +2955,16 @@ export default function App() {
             category: filters.category,
           })
         }
-        onOpenPortfolio={() => setPortfolioModalOpen(true)}
-        onPortfolioChanged={() => void fetchPortfolio()}
         onNotify={showToast}
         cashVouchers={cashVouchers}
         creditSlips={creditSlips}
-        salesQuotes={salesQuotes}
         returnSlips={returnSlips}
         onCreateCashVoucher={handleCreateCashVoucher}
         onDeleteCashVoucher={handleDeleteCashVoucher}
         onCreateCreditSlip={handleCreateCreditSlip}
         onDeleteCreditSlip={handleDeleteCreditSlip}
-        onConvertCreditSlipsToInvoice={handleConvertCreditSlipsToInvoice}
-        onCreateSalesQuote={handleCreateSalesQuote}
-        onDeleteSalesQuote={handleDeleteSalesQuote}
         onCreateReturnSlip={handleCreateReturnSlip}
         onDeleteReturnSlip={handleDeleteReturnSlip}
-      />
-
-      <PaymentPortfolioModal
-        isOpen={portfolioModalOpen}
-        lang={lang}
-        currency={settings.currency}
-        instruments={paymentInstruments}
-        summary={portfolioSummary}
-        customers={customers}
-        canDeleteRecords={effectivePermissions.canDeleteRecords}
-        onClose={() => setPortfolioModalOpen(false)}
-        onCreateInstrument={handleCreatePortfolioInstrument}
-        onUpdateInstrument={handleUpdatePortfolioInstrument}
-        onDeleteInstrument={handleDeletePortfolioInstrument}
-        onNotify={showToast}
-      />
-
-      <PurchasesModal
-        isOpen={purchasesModalOpen}
-        lang={lang}
-        currency={settings.currency}
-        shopSettings={settings}
-        purchaseOrders={purchaseOrders}
-        entrySlips={entrySlips}
-        suppliers={suppliers}
-        products={localizedProducts}
-        warehouses={localizedWarehouses}
-        permissions={effectivePermissions}
-        onClose={() => setPurchasesModalOpen(false)}
-        onCreatePurchaseOrder={handleCreatePurchaseOrder}
-        onDeletePurchaseOrder={handleDeletePurchaseOrder}
-        onCreateEntrySlip={handleCreateEntrySlip}
-        onDeleteEntrySlip={handleDeleteEntrySlip}
-        onOpenNewArticle={() => {
-          setPurchasesModalOpen(false);
-          setEditingProduct(null);
-          setFormOpen(true);
-        }}
-        onNotify={showToast}
       />
 
       <ExitSlipModal

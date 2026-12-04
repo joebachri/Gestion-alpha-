@@ -925,7 +925,7 @@ export function ProductDigitalFileModal({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-xs">
                             <span className="font-mono-code font-bold text-[#115E3B] dark:text-[#34D399]">
-                              {inv.invoiceNumber}
+                              {inv.blNumber || inv.invoiceNumber}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums text-[#335947] dark:text-[#9EC0AE]">
@@ -965,10 +965,11 @@ export function ProductDigitalFileModal({
                                 lang,
                                 { isCopy: (inv.printCount || 0) > 0 }
                               );
+                              const docRef = inv.blNumber || inv.invoiceNumber;
                               await saveOrShareBlob(
                                 blob,
-                                `${inv.invoiceNumber.toLowerCase()}.png`,
-                                inv.invoiceNumber
+                                `${docRef.toLowerCase()}.png`,
+                                docRef
                               );
                             }}
                             title={t.posDownloadReceipt}

@@ -2,7 +2,6 @@ import { Capacitor } from '@capacitor/core';
 import { jsPDF } from 'jspdf';
 import type {
   Customer,
-  InventoryAdjustment,
   Language,
   PosInvoice,
   PosInvoiceItem,
@@ -52,7 +51,6 @@ export interface ReportContextData {
   customers: Customer[];
   suppliers: Supplier[];
   invoices: PosInvoice[];
-  adjustments: InventoryAdjustment[];
   storeName: string;
   currency: string;
   lang: Language;
@@ -253,7 +251,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
   const prodMap = new Map(products.map((p) => [p.id, p]));
   const metaPairs = buildFilterSummaryPairs(filters, ctx);
 
-  // 1. INDIVIDUAL INVOICE / BL (never shows ORIGINAL; adds COPIE automatically on reprints)
+  // 1. INDIVIDUAL BL (never shows ORIGINAL; adds COPIE automatically on reprints)
   if (filters.reportType === 'invoice_single') {
     const inv = invoices.find((i) => i.id === filters.invoiceId) || invoices[0];
     if (!inv) {
@@ -269,33 +267,21 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
     }
     const items = getInvoiceItems(inv);
     const isCopy = Boolean(filters.isCopy || (inv.printCount || 0) > 0);
-    const isBl = inv.documentType === 'bl';
-    const docPrefix = isBl ? t.posBlNumberLabel : t.posInvoiceNumber;
-    const tvaAmount = Math.round(inv.totalPrice * 0.2 * 100) / 100;
-    const htAmount = Math.round((inv.totalPrice - tvaAmount) * 100) / 100;
-    const factureSummaryLines = !isBl
-      ? [
-          `TOTAL T.V.A. 20 % = ${formatCurrency(tvaAmount, currency, lang)}`,
-          `TOTAL H.T. = ${formatCurrency(htAmount, currency, lang)}`,
-          `TOTAL GÉNÉRAL = ${formatCurrency(inv.totalPrice, currency, lang)}`,
-        ]
-      : [];
+    const docNum = inv.blNumber || inv.invoiceNumber;
     return {
-      title: `${docPrefix} ${inv.invoiceNumber}`,
+      title: `${t.posBlNumberLabel} ${docNum}`,
       subtitle: isCopy ? `${t.invoiceCopyBadge} · ${inv.saleDate}` : inv.saleDate,
       storeName: cleanStore,
       generatedDate: '',
       watermark: isCopy ? t.invoiceCopyBadge : undefined,
       metaPairs: [
-        ...(inv.blNumber && !isBl ? [{ label: t.posBlNumberLabel, value: inv.blNumber }] : []),
         {
           label: t.posCustomerLabel,
           value: inv.customerName
             ? `${inv.customerName}${inv.customerPhone ? ` (${inv.customerPhone})` : ''}`
             : t.posWalkInCustomer,
         },
-        ...(!isBl && inv.customerAddress ? [{ label: isAr ? 'العنوان' : 'Adresse', value: inv.customerAddress }] : []),
-        ...(isBl && inv.warehouseName ? [{ label: t.productWarehouseLabel, value: inv.warehouseName }] : []),
+        ...(inv.warehouseName ? [{ label: t.productWarehouseLabel, value: inv.warehouseName }] : []),
         ...(inv.notes ? [{ label: t.purchaseNotesLabel, value: inv.notes }] : []),
         ...(inv.createdByUserName ? [{ label: t.operatorLabel, value: inv.createdByUserName }] : []),
         ...(inv.branchName ? [{ label: t.branchMetaLabel, value: inv.branchName }] : []),
@@ -332,19 +318,15 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
           ],
         },
       ],
-      paymentSummaryLines: [...factureSummaryLines, ...formatPaymentBelowTableLines(inv, lang, currency)],
+      paymentSummaryLines: formatPaymentBelowTableLines(inv, lang, currency),
       companyFooterLines: buildCompanyFooterLines(ctx.shopSettings, storeName, lang),
       footerNote: isCopy
         ? isAr
           ? 'نسخة مطابقة للأصل — شكراً لثقتكم'
           : 'COPIE — Merci pour votre confiance'
-        : isBl
-        ? isAr
-          ? 'بيان تسليم (BL) — شكراً لثقتكم'
-          : 'BON DE LIVRAISON (BL) — Merci pour votre confiance'
         : isAr
-        ? 'فاتورة — شكراً لثقتكم'
-        : 'FACTURE — Merci pour votre confiance',
+        ? 'بيان تسليم (BL) — شكراً لثقتكم'
+        : 'BON DE LIVRAISON (BL) — Merci pour votre confiance',
     };
   }
 
@@ -435,12 +417,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
           rows: filtered.map((inv) => {
             const items = getInvoiceItems(inv);
             const itemCodes = items.map((x) => `${x.productCode} (×${x.quantity})`).join(', ');
-            const blLabel =
-              inv.documentType === 'bl'
-                ? inv.invoiceNumber
-                : inv.blNumber
-                ? `${inv.blNumber} → ${inv.invoiceNumber}`
-                : inv.invoiceNumber;
+            const blLabel = inv.blNumber || inv.invoiceNumber;
             return [
               blLabel,
               inv.saleDate,
@@ -506,7 +483,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       tables: [
         {
           columns: [
-            { label: isAr ? 'رقم الفاتورة' : 'N° Facture', widthWeight: 1.4 },
+            { label: isAr ? 'رقم بيان التسليم (BL)' : 'N° BL', widthWeight: 1.4 },
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
             { label: isAr ? 'العميل' : 'Client', widthWeight: 1.7 },
             { label: isAr ? 'المنتجات' : 'Articles', widthWeight: 2.3 },
@@ -518,7 +495,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             const items = getInvoiceItems(inv);
             const summaryItems = items.map((x) => `${x.productCode} (×${x.quantity})`).join(', ');
             return [
-              `${inv.invoiceNumber}${(inv.printCount || 0) > 0 ? ` [${t.invoiceCopyBadge}]` : ''}`,
+              `${inv.blNumber || inv.invoiceNumber}${(inv.printCount || 0) > 0 ? ` [${t.invoiceCopyBadge}]` : ''}`,
               inv.saleDate,
               inv.customerName || t.posWalkInCustomer,
               summaryItems,
@@ -640,7 +617,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             { label: t.customerCategoryLabel, widthWeight: 1.4 },
             { label: t.customerPhoneLabel, widthWeight: 1.4 },
             { label: t.customerCityLabel, widthWeight: 1.2 },
-            { label: isAr ? 'المشتريات' : 'Achats', align: 'right', widthWeight: 0.9 },
+            { label: isAr ? 'المبيعات' : 'Ventes', align: 'right', widthWeight: 0.9 },
             { label: t.customerTotalSpent, align: 'right', widthWeight: 1.5 },
           ],
           rows: filtered.map((c) => {
@@ -726,177 +703,6 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
     };
   }
 
-  // 6. PURCHASES / ACQUISITIONS (filterable by supplier, customer, product, category, date)
-  if (filters.reportType === 'purchases') {
-    const supRows: Array<string[]> = [];
-    let supUnits = 0;
-    let supTotal = 0;
-
-    const targetSuppliers = filters.supplierId
-      ? suppliers.filter((s) => s.id === filters.supplierId)
-      : suppliers;
-
-    for (const sup of targetSuppliers) {
-      for (const p of sup.purchases || []) {
-        if (!withinDateRange(p.purchaseDate, filters.startDate, filters.endDate)) continue;
-        if (filters.productId && p.productId !== filters.productId) continue;
-        const prodCat = p.category || (p.productId ? prodMap.get(p.productId)?.category : '') || '';
-        if (filters.category && prodCat !== filters.category) continue;
-        supUnits += Number(p.quantity) || 0;
-        supTotal += Number(p.totalCost) || 0;
-        supRows.push([
-          p.purchaseDate,
-          sup.name,
-          p.productCode || '—',
-          p.productName,
-          prodCat || '—',
-          formatNumber(p.quantity, lang),
-          formatCurrency(p.unitCost, currency, lang),
-          formatCurrency(p.totalCost, currency, lang),
-        ]);
-      }
-    }
-
-    // Also include matching stock acquisitions from products if no supplier-only conflict
-    const stockProducts = products.filter((p) => {
-      if (!withinDateRange(p.addedDate, filters.startDate, filters.endDate)) return false;
-      if (filters.productId && p.id !== filters.productId) return false;
-      if (filters.category && (p.category || '') !== filters.category) return false;
-      if (filters.supplierId) {
-        const sup = suppliers.find((s) => s.id === filters.supplierId);
-        if (p.supplierId !== filters.supplierId && p.supplier !== sup?.name) return false;
-      }
-      return true;
-    });
-    const stockInvested = stockProducts.reduce(
-      (s, p) => s + ((Number(p.referencePrice) || 0) + (Number(p.expenses) || 0)) * (Number(p.quantity) || 0),
-      0
-    );
-
-    const custRows: Array<string[]> = [];
-    let custUnits = 0;
-    let custTotal = 0;
-    if (!filters.supplierId) {
-      const targetCustomers = filters.customerId
-        ? customers.filter((c) => c.id === filters.customerId)
-        : customers;
-      for (const cust of targetCustomers) {
-        for (const p of cust.purchases || []) {
-          if (!withinDateRange(p.purchaseDate, filters.startDate, filters.endDate)) continue;
-          if (filters.productId && p.productId !== filters.productId) continue;
-          const prodCat = (p.productId ? prodMap.get(p.productId)?.category : '') || '';
-          if (filters.category && prodCat !== filters.category) continue;
-          custUnits += Number(p.quantity) || 0;
-          custTotal += Number(p.totalPrice) || 0;
-          custRows.push([
-            p.purchaseDate,
-            cust.name,
-            p.productCode || '—',
-            p.productName,
-            formatNumber(p.quantity, lang),
-            formatCurrency(p.unitPrice, currency, lang),
-            formatCurrency(p.totalPrice, currency, lang),
-          ]);
-        }
-      }
-    }
-
-    const tables: PrintableTable[] = [
-      {
-        heading: isAr ? 'مشتريات التوريد (الموردون)' : 'Acquisitions Fournisseurs',
-        columns: [
-          { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
-          { label: t.digitalMgmtSupplier, widthWeight: 1.7 },
-          { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-          { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.0 },
-          { label: t.productCategoryLabel, widthWeight: 1.1 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-          { label: isAr ? 'تكلفة الوحدة' : 'Coût u.', align: 'right', widthWeight: 1.2 },
-          { label: isAr ? 'الإجمالي' : 'Total', align: 'right', widthWeight: 1.3 },
-        ],
-        rows: supRows,
-        totalsRow: [
-          isAr ? 'المجموع' : 'TOTAL',
-          `${supRows.length}`,
-          '',
-          '',
-          '',
-          formatNumber(supUnits, lang),
-          '',
-          formatCurrency(supTotal, currency, lang),
-        ],
-      },
-      {
-        heading: t.stockPurchasesReportTitle,
-        columns: [
-          { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
-          { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-          { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.0 },
-          { label: t.digitalMgmtSupplier, widthWeight: 1.6 },
-          { label: t.productCategoryLabel, widthWeight: 1.1 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-          { label: isAr ? 'التكلفة المستثمرة' : 'Coût stock', align: 'right', widthWeight: 1.4 },
-        ],
-        rows: stockProducts.map((p) => [
-          p.addedDate,
-          p.code,
-          p.name,
-          p.supplier || t.digitalMgmtNotSpecified,
-          p.category || '—',
-          formatNumber(p.quantity, lang),
-          formatCurrency(((Number(p.referencePrice) || 0) + (Number(p.expenses) || 0)) * (Number(p.quantity) || 0), currency, lang),
-        ]),
-        totalsRow: [
-          isAr ? 'المجموع' : 'TOTAL',
-          '',
-          `${stockProducts.length}`,
-          '',
-          '',
-          formatNumber(stockProducts.reduce((s, p) => s + (Number(p.quantity) || 0), 0), lang),
-          formatCurrency(stockInvested, currency, lang),
-        ],
-      },
-    ];
-
-    if (custRows.length > 0 || filters.customerId) {
-      tables.push({
-        heading: t.purchasesReportTitle,
-        columns: [
-          { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
-          { label: t.posCustomerLabel, widthWeight: 1.8 },
-          { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-          { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.1 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-          { label: isAr ? 'سعر الوحدة' : 'P.U.', align: 'right', widthWeight: 1.2 },
-          { label: isAr ? 'المجموع' : 'Total', align: 'right', widthWeight: 1.3 },
-        ],
-        rows: custRows,
-        totalsRow: [
-          isAr ? 'المجموع' : 'TOTAL',
-          `${custRows.length}`,
-          '',
-          '',
-          formatNumber(custUnits, lang),
-          '',
-          formatCurrency(custTotal, currency, lang),
-        ],
-      });
-    }
-
-    return {
-      title: t.reportType6Title,
-      storeName: cleanStore,
-      generatedDate: today,
-      metaPairs,
-      kpis: [
-        { label: t.supplierPurchasesCountLabel, value: formatNumber(supRows.length, lang) },
-        { label: t.supplierTotalSpentLabel, value: formatCurrency(supTotal, currency, lang) },
-        { label: t.stockPurchasesTotalInvested, value: formatCurrency(stockInvested, currency, lang) },
-        { label: t.totalCustomerRevenueLabel, value: formatCurrency(custTotal, currency, lang) },
-      ],
-      tables,
-    };
-  }
 
   // 7. SALES REPORT
   if (filters.reportType === 'sales') {
@@ -922,7 +728,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         totalCost += cost;
         lineRows.push([
           inv.saleDate,
-          inv.invoiceNumber,
+          inv.blNumber || inv.invoiceNumber,
           inv.customerName || t.posWalkInCustomer,
           li.productCode || '—',
           li.productName,
@@ -950,7 +756,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           columns: [
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.0 },
-            { label: isAr ? 'الفاتورة' : 'Facture', widthWeight: 1.2 },
+            { label: isAr ? 'بيان التسليم (BL)' : 'N° BL', widthWeight: 1.2 },
             { label: t.posCustomerLabel, widthWeight: 1.5 },
             { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
             { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.0 },
@@ -1055,7 +861,6 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
     const prodInvoices = invoices.filter((inv) =>
       getInvoiceItems(inv).some((li) => li.productId === product.id || li.productCode === product.code)
     );
-    const prodAdjustments = ctx.adjustments.filter((a) => a.productId === product.id);
     const unitCost = (Number(product.referencePrice) || 0) + (Number(product.expenses) || 0);
     const margin = (Number(product.sellingPrice) || 0) - unitCost;
 
@@ -1063,35 +868,18 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       {
         heading: t.digitalMgmtInvoices,
         columns: [
-          { label: isAr ? 'رقم الفاتورة' : 'N° Facture', widthWeight: 1.4 },
+          { label: isAr ? 'رقم بيان التسليم (BL)' : 'N° BL', widthWeight: 1.4 },
           { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
           { label: t.posCustomerLabel, widthWeight: 2.0 },
           { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.8 },
           { label: isAr ? 'المجموع' : 'Total', align: 'right', widthWeight: 1.4 },
         ],
         rows: prodInvoices.map((inv) => [
-          inv.invoiceNumber,
+          inv.blNumber || inv.invoiceNumber,
           inv.saleDate,
           inv.customerName || t.posWalkInCustomer,
           formatNumber(inv.quantity, lang),
           formatCurrency(inv.totalPrice, currency, lang),
-        ]),
-      },
-      {
-        heading: t.adjustmentsNavLabel,
-        columns: [
-          { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
-          { label: t.adjustmentTypeLabel, widthWeight: 1.4 },
-          { label: t.adjustmentWarehouseLabel, widthWeight: 1.5 },
-          { label: isAr ? 'التعديل' : 'Delta', align: 'right', widthWeight: 0.9 },
-          { label: t.adjustmentReasonLabel, widthWeight: 2.2 },
-        ],
-        rows: prodAdjustments.map((a) => [
-          a.adjustmentDate,
-          a.adjustmentType,
-          a.warehouseName || '—',
-          a.quantityDelta > 0 ? `+${a.quantityDelta}` : String(a.quantityDelta),
-          a.reason || '—',
         ]),
       },
     ];

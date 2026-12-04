@@ -1,5 +1,4 @@
 import {
-  ArrowRightLeft,
   Banknote,
   Calculator,
   Package,
@@ -8,10 +7,8 @@ import {
   QrCode,
   Receipt,
   Settings,
-  ShoppingCart,
   Truck,
   Users,
-  Wallet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { AppSectionKey, Language } from '../types';
@@ -23,19 +20,14 @@ interface LauncherHomeProps {
   totalCustomers: number;
   totalSuppliers: number;
   totalInvoices: number;
-  portfolioPendingCount?: number;
-  totalPurchaseOrders?: number;
   visibleSections?: Record<AppSectionKey, boolean>;
   onOpenInventory: () => void;
   onOpenAddProduct: () => void;
   onOpenCaisse: () => void;
   onOpenInvoices: () => void;
-  onOpenPortfolio: () => void;
   onOpenQrScanner: () => void;
   onOpenCustomers: () => void;
   onOpenSuppliers: () => void;
-  onOpenPurchases?: () => void;
-  onOpenAdjustments: () => void;
   onOpenReports: () => void;
   onOpenCalculator: () => void;
   onOpenSettings: () => void;
@@ -58,19 +50,14 @@ export function LauncherHome({
   totalCustomers,
   totalSuppliers,
   totalInvoices,
-  portfolioPendingCount = 0,
-  totalPurchaseOrders = 0,
   visibleSections,
   onOpenInventory,
   onOpenAddProduct,
   onOpenCaisse,
   onOpenInvoices,
-  onOpenPortfolio,
   onOpenQrScanner,
   onOpenCustomers,
   onOpenSuppliers,
-  onOpenPurchases,
-  onOpenAdjustments,
   onOpenReports,
   onOpenCalculator,
   onOpenSettings,
@@ -118,19 +105,6 @@ export function LauncherHome({
       onClick: onOpenInvoices,
     },
     {
-      id: 'portfolio',
-      sectionKey: 'portfolio',
-      label: t.portfolioNavLabel,
-      subtitle:
-        portfolioPendingCount > 0
-          ? `${formatNumber(portfolioPendingCount, lang)} · ${t.portfolioLauncherSubtitle}`
-          : t.portfolioLauncherSubtitle,
-      icon: Wallet,
-      toneClass:
-        'border-[#0369A1]/25 bg-[#E0F2FE] text-[#075985] dark:border-[#38BDF8]/30 dark:bg-[#0B2333] dark:text-[#7DD3FC]',
-      onClick: onOpenPortfolio,
-    },
-    {
       id: 'qr-scanner',
       sectionKey: 'qrScanner',
       label: t.qrScanButtonLabel,
@@ -158,29 +132,6 @@ export function LauncherHome({
       toneClass:
         'border-[#9A3412]/20 bg-[#FFEDD5] text-[#9A3412] dark:border-[#FB923C]/30 dark:bg-[#2C180B] dark:text-[#FDBA74]',
       onClick: onOpenSuppliers,
-    },
-    ...(onOpenPurchases
-      ? [
-          {
-            id: 'achats',
-            sectionKey: 'purchases' as AppSectionKey,
-            label: t.achatsNavLabel,
-            subtitle: `${formatNumber(totalPurchaseOrders, lang)} BC`,
-            icon: ShoppingCart,
-            toneClass:
-              'border-[#115E3B]/25 bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981]/30 dark:bg-[#132B20] dark:text-[#34D399]',
-            onClick: onOpenPurchases,
-          },
-        ]
-      : []),
-    {
-      id: 'adjustments',
-      sectionKey: 'adjustments',
-      label: t.adjustmentsNavLabel,
-      icon: ArrowRightLeft,
-      toneClass:
-        'border-[#0369A1]/20 bg-[#E0F2FE] text-[#075985] dark:border-[#38BDF8]/30 dark:bg-[#0B2333] dark:text-[#7DD3FC]',
-      onClick: onOpenAdjustments,
     },
     {
       id: 'reports',

@@ -464,15 +464,12 @@ export async function buildInvoiceReceiptBlob(
           },
         ];
 
-  const isBlDoc = invoice.documentType === 'bl';
   const activeSplits = (invoice.paymentBreakdown || []).filter((b) => (Number(b.amount) || 0) > 0);
-  const vatExtraHeight = !isBlDoc ? 92 : 0;
-  const paymentBlockHeight = (activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190) + vatExtraHeight;
+  const paymentBlockHeight = activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190;
   const metaCount =
     2 +
     (invoice.customerName ? 1 : 0) +
-    (!isBlDoc && invoice.customerAddress ? 1 : 0) +
-    (isBlDoc && invoice.warehouseName ? 1 : 0) +
+    (invoice.warehouseName ? 1 : 0) +
     (invoice.notes ? 1 : 0);
   const companyFooterHeight = companyLines.length > 0 ? companyLines.length * 24 + 28 : 0;
   const canvasHeight = Math.max(820, 380 + metaCount * 54 + items.length * 64 + paymentBlockHeight + companyFooterHeight);
@@ -495,10 +492,11 @@ export async function buildInvoiceReceiptBlob(
   ctx.font = 'bold 30px Georgia, serif';
   ctx.fillText(storeName.trim() || (isAr ? 'إدارة التحف' : 'Gestion Antiquités'), 44, 62);
 
+  const docNum = invoice.blNumber || invoice.invoiceNumber;
   ctx.fillStyle = '#A7F3D0';
   ctx.font = 'bold 21px monospace';
   ctx.fillText(
-    `${isBlDoc ? (isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON') : (isAr ? 'فاتورة' : 'FACTURE')}  ${invoice.invoiceNumber} · ${invoice.saleDate}`,
+    `${isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON'}  ${docNum} · ${invoice.saleDate}`,
     44,
     110
   );
@@ -548,9 +546,6 @@ export async function buildInvoiceReceiptBlob(
     y += 34;
   };
 
-  if (!isBlDoc && invoice.blNumber && invoice.blNumber !== invoice.invoiceNumber) {
-    drawMetaRow(isAr ? 'بيان التسليم المرتبط / BL' : 'BL lié', invoice.blNumber);
-  }
   drawMetaRow(
     isAr ? 'العميل / Client' : 'Client',
     invoice.customerName
@@ -560,10 +555,7 @@ export async function buildInvoiceReceiptBlob(
       : 'Client de passage',
     true
   );
-  if (!isBlDoc && invoice.customerAddress) {
-    drawMetaRow(isAr ? 'العنوان / Adresse' : 'Adresse', invoice.customerAddress);
-  }
-  if (isBlDoc && invoice.warehouseName) {
+  if (invoice.warehouseName) {
     drawMetaRow(isAr ? 'المستودع / Entrepôt' : 'Entrepôt / Magasin', invoice.warehouseName);
   }
   if (invoice.notes) {
@@ -652,17 +644,7 @@ export async function buildInvoiceReceiptBlob(
           } ........ ${formatCurrency(invoice.totalPrice, currency, lang)}`,
         ];
 
-  const tvaAmount = Math.round(invoice.totalPrice * 0.2 * 100) / 100;
-  const htAmount = Math.round((invoice.totalPrice - tvaAmount) * 100) / 100;
-  const vatLines = !isBlDoc
-    ? [
-        `TOTAL T.V.A. 20 % = ${formatCurrency(tvaAmount, currency, lang)}`,
-        `TOTAL H.T. = ${formatCurrency(htAmount, currency, lang)}`,
-        `TOTAL GÉNÉRAL = ${formatCurrency(invoice.totalPrice, currency, lang)}`,
-      ]
-    : [];
-
-  const summaryLines = [...vatLines, ...payLines];
+  const summaryLines = payLines;
   ctx.fillStyle = '#0B1F16';
   ctx.font = 'bold 18px system-ui, sans-serif';
   ctx.textAlign = 'right';
@@ -676,8 +658,8 @@ export async function buildInvoiceReceiptBlob(
   const thanksY = companyLines.length > 0 ? canvas.height - companyFooterHeight - 16 : canvas.height - 26;
   ctx.fillText(
     isAr
-      ? `شكراً لثقتكم${isCopy ? ' — نسخة مطابقة للأصل' : isBlDoc ? ' — بيان تسليم' : ''}`
-      : `Merci pour votre confiance${isCopy ? ' — COPIE' : isBlDoc ? ' — Bon de livraison' : ''}`,
+      ? `شكراً لثقتكم${isCopy ? ' — نسخة مطابقة للأصل' : ' — بيان تسليم'}`
+      : `Merci pour votre confiance${isCopy ? ' — COPIE' : ' — Bon de livraison'}`,
     canvas.width / 2,
     thanksY
   );

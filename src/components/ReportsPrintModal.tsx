@@ -8,7 +8,6 @@ import {
 } from 'lucide-react';
 import type {
   Customer,
-  InventoryAdjustment,
   Language,
   PosInvoice,
   Product,
@@ -33,7 +32,6 @@ interface ReportsPrintModalProps {
   customers: Customer[];
   suppliers: Supplier[];
   invoices: PosInvoice[];
-  adjustments: InventoryAdjustment[];
   onClose: () => void;
   onMarkInvoicePrinted?: (invoiceId: string) => Promise<void>;
   onNotify?: (message: string) => void;
@@ -51,7 +49,6 @@ export function ReportsPrintModal({
   customers,
   suppliers,
   invoices,
-  adjustments,
   onClose,
   onMarkInvoicePrinted,
   onNotify,
@@ -64,7 +61,6 @@ export function ReportsPrintModal({
     { type: 'inventory', title: t.reportType3Title },
     { type: 'customers', title: t.reportType4Title },
     { type: 'suppliers', title: t.reportType5Title },
-    { type: 'purchases', title: t.reportType6Title },
     { type: 'sales', title: t.reportType7Title },
     { type: 'products', title: t.reportType8Title },
     { type: 'product_single', title: t.reportType9Title },
@@ -144,7 +140,6 @@ export function ReportsPrintModal({
         customers,
         suppliers,
         invoices,
-        adjustments,
         storeName,
         currency,
         lang,
@@ -157,7 +152,6 @@ export function ReportsPrintModal({
       customers,
       suppliers,
       invoices,
-      adjustments,
       storeName,
       currency,
       lang,
@@ -171,7 +165,6 @@ export function ReportsPrintModal({
 
   const showDateRange = [
     'invoices_aggregate',
-    'purchases',
     'sales',
     'products',
     'warehouses',
@@ -181,7 +174,6 @@ export function ReportsPrintModal({
   const showCategoryFilter = [
     'invoices_aggregate',
     'inventory',
-    'purchases',
     'sales',
     'products',
     'warehouses',
@@ -189,7 +181,6 @@ export function ReportsPrintModal({
   const showProductFilter = [
     'invoices_aggregate',
     'inventory',
-    'purchases',
     'sales',
     'products',
     'product_single',
@@ -198,10 +189,9 @@ export function ReportsPrintModal({
   const showCustomerFilter = [
     'invoices_aggregate',
     'customers',
-    'purchases',
     'sales',
   ].includes(reportType);
-  const showSupplierFilter = ['suppliers', 'purchases'].includes(reportType);
+  const showSupplierFilter = reportType === 'suppliers';
   const showInvoicePicker = reportType === 'invoice_single';
 
   const handleRunReport = async (mode: 'print' | 'pdf') => {
@@ -219,7 +209,6 @@ export function ReportsPrintModal({
           customers,
           suppliers,
           invoices,
-          adjustments,
           storeName,
           currency,
           lang,
@@ -305,7 +294,7 @@ export function ReportsPrintModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Left Sidebar: 10 Report Types */}
+            {/* Left Sidebar: Report Types */}
             <div className="space-y-1.5 lg:col-span-4">
               {reportOptions.map((opt) => {
                 const active = reportType === opt.type;
@@ -362,7 +351,7 @@ export function ReportsPrintModal({
                           ) : (
                             invoices.map((inv) => (
                               <option key={inv.id} value={inv.id}>
-                                {inv.invoiceNumber} · {inv.saleDate} · {inv.customerName || t.posWalkInCustomer} ({formatNumber(inv.totalPrice, lang)} {currency})
+                                {inv.blNumber || inv.invoiceNumber} · {inv.saleDate} · {inv.customerName || t.posWalkInCustomer} ({formatNumber(inv.totalPrice, lang)} {currency})
                               </option>
                             ))
                           )}

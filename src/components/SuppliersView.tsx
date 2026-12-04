@@ -51,7 +51,6 @@ interface SuppliersViewProps {
   ) => void;
   onDeleteSupplier: (supplierId: string) => Promise<void>;
   onPrintSuppliersList?: () => void;
-  onPrintPurchasesReport?: () => void;
 }
 
 const CATEGORY_FILTERS: Array<'all' | SupplierCategory> = [
@@ -80,7 +79,6 @@ export function SuppliersView({
   onViewSupplier,
   onDeleteSupplier,
   onPrintSuppliersList,
-  onPrintPurchasesReport,
 }: SuppliersViewProps) {
   const t = translations[lang];
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -206,17 +204,6 @@ export function SuppliersView({
             );
           })}
         </div>
-
-        {onPrintPurchasesReport && (
-          <button
-            type="button"
-            onClick={onPrintPurchasesReport}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
-          >
-            <Printer className="h-4 w-4" />
-            <span>{t.reportType6Title}</span>
-          </button>
-        )}
       </section>
 
       {/* Supplier Cards List */}

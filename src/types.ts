@@ -168,7 +168,7 @@ export interface ProductHistoryEvent {
   branchName?: string;
 }
 
-export type PosDocumentType = 'bl' | 'facture';
+export type PosDocumentType = 'bl';
 
 export interface PosPaymentSplit {
   method: Exclude<PurchasePaymentMethod, 'mixed'>;
@@ -709,7 +709,6 @@ export type ReportType =
   | 'inventory'
   | 'customers'
   | 'suppliers'
-  | 'purchases'
   | 'sales'
   | 'products'
   | 'product_single'
@@ -873,7 +872,6 @@ export type CashExpenseCategory =
   | 'rent'
   | 'transport'
   | 'return'
-  | 'avoir'
   | 'other';
 
 export interface CashVoucherLineItem {
@@ -996,7 +994,7 @@ export interface SalesQuotePayload {
   notes?: string;
 }
 
-export type ReturnSlipType = 'retour' | 'retour_credit' | 'avoir';
+export type ReturnSlipType = 'retour' | 'retour_credit';
 
 export interface ReturnSlipLineItem {
   productId: string;
@@ -1090,12 +1088,9 @@ export type AppSectionKey =
   | 'addProduct'
   | 'caisse'
   | 'invoices'
-  | 'portfolio'
   | 'qrScanner'
   | 'customers'
   | 'suppliers'
-  | 'purchases'
-  | 'adjustments'
   | 'warehouses'
   | 'reports'
   | 'calculator'
@@ -1104,12 +1099,9 @@ export type AppSectionKey =
 export interface UserPermissions {
   visibleSections: Record<AppSectionKey, boolean>;
   canCreateSales: boolean;
-  canConvertBl: boolean;
   canManageReturns: boolean;
   canManageCreditSlips: boolean;
-  canManageQuotes: boolean;
   canManageCashVouchers: boolean;
-  canManagePurchases: boolean;
   canManageExitSlips: boolean;
   canManageProducts: boolean;
   canDeleteRecords: boolean;

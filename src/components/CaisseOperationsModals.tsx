@@ -2,8 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   Check,
   CreditCard,
-  FileCheck2,
-  FileText,
   Plus,
   Printer,
   RotateCcw,
@@ -25,12 +23,10 @@ import type {
   ReturnSlip,
   ReturnSlipPayload,
   ReturnSlipType,
-  SalesQuote,
-  SalesQuotePayload,
   ShopSettings,
   UserPermissions,
 } from '../types';
-import { formatCurrency, formatNumber, translations } from '../i18n';
+import { formatCurrency, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { generateMonthlyDocNumber } from '../utils/docNumbers';
 import { createFullPermissions } from '../utils/permissions';
@@ -39,10 +35,9 @@ import {
   printCashVoucherDocument,
   printCreditSlipDocument,
   printReturnSlipDocument,
-  printSalesQuoteDocument,
 } from '../utils/businessDocsPrint';
 
-export type ActiveCaisseOpModal = 'none' | 'bcss' | 'bcrt' | 'devis' | 'retour';
+export type ActiveCaisseOpModal = 'none' | 'bcss' | 'bcrt' | 'retour';
 
 interface CaisseOperationsModalsProps {
   activeModal: ActiveCaisseOpModal;
@@ -55,21 +50,12 @@ interface CaisseOperationsModalsProps {
   invoices: PosInvoice[];
   cashVouchers: CashVoucher[];
   creditSlips: CreditSlip[];
-  salesQuotes: SalesQuote[];
   returnSlips: ReturnSlip[];
   onClose: () => void;
   onCreateCashVoucher: (payload: CashVoucherPayload) => Promise<CashVoucher>;
   onDeleteCashVoucher: (id: string) => Promise<void>;
   onCreateCreditSlip: (payload: CreditSlipPayload) => Promise<CreditSlip>;
   onDeleteCreditSlip: (id: string) => Promise<void>;
-  onConvertCreditSlipsToInvoice: (payload: {
-    customerId: string;
-    startDate?: string;
-    endDate?: string;
-    creditSlipIds?: string[];
-  }) => Promise<PosInvoice>;
-  onCreateSalesQuote: (payload: SalesQuotePayload) => Promise<SalesQuote>;
-  onDeleteSalesQuote: (id: string) => Promise<void>;
   onCreateReturnSlip: (payload: ReturnSlipPayload) => Promise<ReturnSlip>;
   onDeleteReturnSlip: (id: string) => Promise<void>;
   onNotify?: (msg: string, tone?: 'success' | 'warning') => void;
@@ -86,16 +72,12 @@ export function CaisseOperationsModals({
   invoices,
   cashVouchers,
   creditSlips,
-  salesQuotes,
   returnSlips,
   onClose,
   onCreateCashVoucher,
   onDeleteCashVoucher,
   onCreateCreditSlip,
   onDeleteCreditSlip,
-  onConvertCreditSlipsToInvoice,
-  onCreateSalesQuote,
-  onDeleteSalesQuote,
   onCreateReturnSlip,
   onDeleteReturnSlip,
   onNotify,
@@ -118,7 +100,6 @@ export function CaisseOperationsModals({
   ]);
 
   // --- BCRT State ---
-  const [bcrtTab, setBcrtTab] = useState<'new' | 'convert'>('new');
   const [bcrtDate, setBcrtDate] = useState(today);
   const [bcrtCustomerId, setBcrtCustomerId] = useState('');
   const [bcrtClientOrderNo, setBcrtClientOrderNo] = useState('');
@@ -126,32 +107,13 @@ export function CaisseOperationsModals({
   const [bcrtLines, setBcrtLines] = useState<Array<{ productId: string; unit: string; quantity: string; unitPrice: string }>>([
     { productId: '', unit: 'U', quantity: '1', unitPrice: '0' },
   ]);
-  const [convertCustId, setConvertCustId] = useState('');
-  const [convertStartDate, setConvertStartDate] = useState('');
-  const [convertEndDate, setConvertEndDate] = useState('');
 
-  // --- DEVIS State ---
-  const [quoteDate, setQuoteDate] = useState(today);
-  const [quoteCustomerId, setQuoteCustomerId] = useState('');
-  const [quoteCustomerName, setQuoteCustomerName] = useState('');
-  const [quoteCustomerAddress, setQuoteCustomerAddress] = useState('');
-  const [quoteCustomerPhone, setQuoteCustomerPhone] = useState('');
-  const [quoteNotes, setQuoteNotes] = useState('');
-  const [quoteLines, setQuoteLines] = useState<
-    Array<{ productId: string; productCode: string; productName: string; unit: string; quantity: string; unitPrice: string; discountPercent: string }>
-  >([{ productId: '', productCode: '', productName: '', unit: 'U', quantity: '1', unitPrice: '0', discountPercent: '0' }]);
-
-  // --- RETOUR / BRC / AVOIR State ---
+  // --- RETOUR / BRC State ---
   const [retType, setRetType] = useState<ReturnSlipType>('retour');
   const [retDate, setRetDate] = useState(today);
   const [retSourceId, setRetSourceId] = useState('');
   const [retNotes, setRetNotes] = useState('');
   const [retLineQtys, setRetLineQtys] = useState<Record<string, string>>({});
-
-  const creditAuthorizedCustomers = useMemo(
-    () => customers.filter((c) => Boolean(c.creditEnabled)),
-    [customers]
-  );
 
   const nextBcssNumber = useMemo(
     () => generateMonthlyDocNumber('BCSS', cashVouchers.map((v) => v.bcssNumber), bcssDate),
@@ -161,45 +123,13 @@ export function CaisseOperationsModals({
     () => generateMonthlyDocNumber('BCRT', creditSlips.map((c) => c.bcrtNumber), bcrtDate),
     [creditSlips, bcrtDate]
   );
-  const nextDevisNumber = useMemo(
-    () => generateMonthlyDocNumber('D', salesQuotes.map((q) => q.quoteNumber), quoteDate),
-    [salesQuotes, quoteDate]
-  );
   const nextReturnNumber = useMemo(() => {
-    const prefix = retType === 'retour' ? 'BR' : retType === 'retour_credit' ? 'BRC' : 'BAV';
+    const prefix = retType === 'retour_credit' ? 'BRC' : 'BR';
     return generateMonthlyDocNumber(prefix, returnSlips.map((r) => r.returnNumber), retDate);
   }, [returnSlips, retType, retDate]);
 
-  // Available source docs for Retour / Retour crédit / Avoir
+  // Available source docs for Retour / Retour crédit
   const returnSourceOptions = useMemo(() => {
-    if (retType === 'retour') {
-      return invoices
-        .filter((inv) => (inv.documentType || 'facture') === 'bl')
-        .map((inv) => ({
-          id: inv.id,
-          label: `${inv.blNumber || inv.invoiceNumber} · ${inv.saleDate} · ${inv.customerName || t.posWalkInShort}`,
-          items:
-            inv.items && inv.items.length > 0
-              ? inv.items.map((it) => ({
-                  productId: it.productId,
-                  productCode: it.productCode,
-                  productName: it.productName,
-                  unit: 'U',
-                  maxQty: it.quantity,
-                  unitPrice: it.unitPrice,
-                }))
-              : [
-                  {
-                    productId: inv.productId,
-                    productCode: inv.productCode,
-                    productName: inv.productName,
-                    unit: 'U',
-                    maxQty: inv.quantity,
-                    unitPrice: inv.unitPrice,
-                  },
-                ],
-        }));
-    }
     if (retType === 'retour_credit') {
       return creditSlips
         .filter((s) => !s.convertedInvoiceId)
@@ -216,46 +146,33 @@ export function CaisseOperationsModals({
           })),
         }));
     }
-    return invoices
-      .filter((inv) => (inv.documentType || 'facture') === 'facture')
-      .map((inv) => ({
-        id: inv.id,
-        label: `${inv.invoiceNumber} · ${inv.saleDate} · ${inv.customerName || t.posWalkInShort}`,
-        items:
-          inv.items && inv.items.length > 0
-            ? inv.items.map((it) => ({
-                productId: it.productId,
-                productCode: it.productCode,
-                productName: it.productName,
+    return invoices.map((inv) => ({
+      id: inv.id,
+      label: `${inv.blNumber || inv.invoiceNumber} · ${inv.saleDate} · ${inv.customerName || t.posWalkInShort}`,
+      items:
+        inv.items && inv.items.length > 0
+          ? inv.items.map((it) => ({
+              productId: it.productId,
+              productCode: it.productCode,
+              productName: it.productName,
+              unit: 'U',
+              maxQty: it.quantity,
+              unitPrice: it.unitPrice,
+            }))
+          : [
+              {
+                productId: inv.productId,
+                productCode: inv.productCode,
+                productName: inv.productName,
                 unit: 'U',
-                maxQty: it.quantity,
-                unitPrice: it.unitPrice,
-              }))
-            : [
-                {
-                  productId: inv.productId,
-                  productCode: inv.productCode,
-                  productName: inv.productName,
-                  unit: 'U',
-                  maxQty: inv.quantity,
-                  unitPrice: inv.unitPrice,
-                },
-              ],
-      }));
+                maxQty: inv.quantity,
+                unitPrice: inv.unitPrice,
+              },
+            ],
+    }));
   }, [retType, invoices, creditSlips, t.posWalkInShort]);
 
   const selectedReturnSource = returnSourceOptions.find((o) => o.id === retSourceId) || null;
-
-  const matchingConvertSlips = useMemo(() => {
-    if (!convertCustId) return [];
-    return creditSlips.filter((s) => {
-      if (s.customerId !== convertCustId || s.convertedInvoiceId) return false;
-      const d = (s.slipDate || '').slice(0, 10);
-      if (convertStartDate && d < convertStartDate) return false;
-      if (convertEndDate && d > convertEndDate) return false;
-      return true;
-    });
-  }, [creditSlips, convertCustId, convertStartDate, convertEndDate]);
 
   if (activeModal === 'none') return null;
 
@@ -304,7 +221,7 @@ export function CaisseOperationsModals({
 
   const handleSaveBcrt = async (andPrint: boolean) => {
     if (!bcrtCustomerId) {
-      setErrorMsg(t.creditSlipOnlyAuthorizedHint);
+      setErrorMsg(isAr ? 'اختر العميل أولاً.' : 'Sélectionnez un client.');
       return;
     }
     const valid = bcrtLines
@@ -335,73 +252,6 @@ export function CaisseOperationsModals({
       setBcrtLines([{ productId: '', unit: 'U', quantity: '1', unitPrice: '0' }]);
       setBcrtClientOrderNo('');
       setBcrtNotes('');
-    } catch {
-      setErrorMsg(t.errorSave);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleConvertSelectedSlips = async () => {
-    if (!convertCustId || matchingConvertSlips.length === 0) return;
-    setSaving(true);
-    setErrorMsg('');
-    try {
-      const fac = await onConvertCreditSlipsToInvoice({
-        customerId: convertCustId,
-        startDate: convertStartDate || undefined,
-        endDate: convertEndDate || undefined,
-        creditSlipIds: matchingConvertSlips.map((s) => s.id),
-      });
-      onNotify?.(`${t.posConvertedToInvoiceToast} ${fac.invoiceNumber}`, 'success');
-    } catch {
-      setErrorMsg(t.errorSave);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSaveDevis = async (andPrint: boolean) => {
-    const valid = quoteLines
-      .map((l) => {
-        const q = Math.max(1, Math.floor(Number(l.quantity) || 0));
-        const upMad = convertToMad(Math.max(0, Number(l.unitPrice) || 0), currency);
-        const disc = Math.min(100, Math.max(0, Number(l.discountPercent) || 0));
-        return {
-          productId: l.productId || undefined,
-          productCode: l.productCode || undefined,
-          productName: l.productName.trim(),
-          unit: l.unit.trim() || 'U',
-          quantity: q,
-          unitPrice: upMad,
-          discountPercent: disc,
-          totalPrice: Math.round(q * upMad * (1 - disc / 100) * 100) / 100,
-        };
-      })
-      .filter((x) => x.productName && x.quantity > 0);
-    if (valid.length === 0) {
-      setErrorMsg(isAr ? 'أضف منتجاً واحداً على الأقل.' : 'Ajoutez au moins un article.');
-      return;
-    }
-    setSaving(true);
-    setErrorMsg('');
-    try {
-      const created = await onCreateSalesQuote({
-        quoteNumber: nextDevisNumber,
-        quoteDate,
-        customerId: quoteCustomerId || undefined,
-        customerName: quoteCustomerName.trim() || t.posWalkInShort,
-        customerAddress: quoteCustomerAddress.trim(),
-        customerPhone: quoteCustomerPhone.trim(),
-        items: valid,
-        notes: quoteNotes.trim(),
-      });
-      onNotify?.(t.devisSavedToast, 'success');
-      if (andPrint) await printSalesQuoteDocument(created, shopSettings, currency, lang);
-      setQuoteLines([
-        { productId: '', productCode: '', productName: '', unit: 'U', quantity: '1', unitPrice: '0', discountPercent: '0' },
-      ]);
-      setQuoteNotes('');
     } catch {
       setErrorMsg(t.errorSave);
     } finally {
@@ -451,15 +301,6 @@ export function CaisseOperationsModals({
     }
   };
 
-  const quoteTotalDisplay = quoteLines.reduce((s, l) => {
-    const q = Math.max(0, Number(l.quantity) || 0);
-    const up = Math.max(0, Number(l.unitPrice) || 0);
-    const d = Math.min(100, Math.max(0, Number(l.discountPercent) || 0));
-    return s + q * up * (1 - d / 100);
-  }, 0);
-  const quoteTva20Display = Math.round(quoteTotalDisplay * 0.2 * 100) / 100;
-  const quoteHtDisplay = Math.round((quoteTotalDisplay - quoteTva20Display) * 100) / 100;
-
   return (
     <div
       dir={isAr ? 'rtl' : 'ltr'}
@@ -478,8 +319,6 @@ export function CaisseOperationsModals({
                 <Vault className="h-5 w-5" />
               ) : activeModal === 'bcrt' ? (
                 <CreditCard className="h-5 w-5" />
-              ) : activeModal === 'devis' ? (
-                <FileText className="h-5 w-5" />
               ) : (
                 <RotateCcw className="h-5 w-5" />
               )}
@@ -489,8 +328,6 @@ export function CaisseOperationsModals({
                 ? t.cashVoucherTitle
                 : activeModal === 'bcrt'
                 ? t.creditSlipTitle
-                : activeModal === 'devis'
-                ? t.devisTitle
                 : t.returnsTitle}
             </h3>
           </div>
@@ -541,7 +378,6 @@ export function CaisseOperationsModals({
                         <option value="rent">{expenseCategoryLabel('rent', lang)}</option>
                         <option value="transport">{expenseCategoryLabel('transport', lang)}</option>
                         <option value="return">{expenseCategoryLabel('return', lang)}</option>
-                        <option value="avoir">{expenseCategoryLabel('avoir', lang)}</option>
                         <option value="other">{expenseCategoryLabel('other', lang)}</option>
                       </select>
                     </div>
@@ -641,131 +477,75 @@ export function CaisseOperationsModals({
           {activeModal === 'bcrt' && (
             <>
               {perms.canManageCreditSlips && (
-                <>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setBcrtTab('new')}
-                      className={`min-h-[40px] rounded-xl px-4 text-xs font-bold ${bcrtTab === 'new' ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]' : 'border border-[#DCE7E0] bg-[#F7FAF8] text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]'}`}
-                    >
-                      {t.creditSlipButton} ({nextBcrtNumber})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBcrtTab('convert')}
-                      className={`min-h-[40px] rounded-xl px-4 text-xs font-bold ${bcrtTab === 'convert' ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]' : 'border border-[#DCE7E0] bg-[#F7FAF8] text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]'}`}
-                    >
-                      {t.creditSlipConvertBtn}
-                    </button>
+                <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold">Date</label>
+                      <input type="date" value={bcrtDate} onChange={(e) => setBcrtDate(e.target.value)} className={`${inputClass} tabular-nums`} />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold">N° BCRT</label>
+                      <input type="text" readOnly value={nextBcrtNumber} className={`${inputClass} tabular-nums font-bold`} />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold">{t.creditSlipClientBcLabel}</label>
+                      <input type="text" value={bcrtClientOrderNo} onChange={(e) => setBcrtClientOrderNo(e.target.value)} placeholder="BC client..." className={inputClass} />
+                    </div>
                   </div>
 
-                  {bcrtTab === 'new' ? (
-                    <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                      <p className="text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">{t.creditSlipOnlyAuthorizedHint}</p>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <div>
-                          <label className="mb-1 block text-[11px] font-semibold">Date</label>
-                          <input type="date" value={bcrtDate} onChange={(e) => setBcrtDate(e.target.value)} className={`${inputClass} tabular-nums`} />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] font-semibold">N° BCRT</label>
-                          <input type="text" readOnly value={nextBcrtNumber} className={`${inputClass} tabular-nums font-bold`} />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] font-semibold">{t.creditSlipClientBcLabel}</label>
-                          <input type="text" value={bcrtClientOrderNo} onChange={(e) => setBcrtClientOrderNo(e.target.value)} placeholder="BC client..." className={inputClass} />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold">{t.posCustomerLabel} (Crédit autorisé) *</label>
-                        <select value={bcrtCustomerId} onChange={(e) => setBcrtCustomerId(e.target.value)} className={inputClass}>
-                          <option value="">{isAr ? '— اختر عميلاً —' : '— Choisir un client autorisé —'}</option>
-                          {creditAuthorizedCustomers.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.code} · {c.name} {c.phone ? `(${c.phone})` : ''} {c.address ? `— ${c.address}` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {bcrtLines.map((l, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-2">
-                          <select
-                            value={l.productId}
-                            onChange={(e) => {
-                              const p = products.find((x) => x.id === e.target.value);
-                              setBcrtLines((prev) =>
-                                prev.map((it, i) =>
-                                  i !== idx ? it : p ? { ...it, productId: p.id, unitPrice: String(convertFromMad(p.sellingPrice, currency)) } : { ...it, productId: '' }
-                                )
-                              );
-                            }}
-                            className={`${inputClass} col-span-6`}
-                          >
-                            <option value="">{isAr ? 'اختر منتجاً...' : 'Choisir un article...'}</option>
-                            {products.filter((p) => (Number(p.quantity) || 0) > 0).map((p) => (
-                              <option key={p.id} value={p.id}>{p.code} · {p.name} ({p.quantity})</option>
-                            ))}
-                          </select>
-                          <input type="text" value={l.unit} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, unit: e.target.value } : it)))} placeholder="U" className={`${inputClass} col-span-1`} />
-                          <input type="number" min="1" value={l.quantity} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, quantity: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
-                          <input type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, unitPrice: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
-                          <button
-                            type="button"
-                            onClick={() => setBcrtLines((p) => (p.length > 1 ? p.filter((_, i) => i !== idx) : [...p, { productId: '', unit: 'U', quantity: '1', unitPrice: '0' }]))}
-                            className="col-span-1 flex min-h-[42px] items-center justify-center rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]"
-                          >
-                            {bcrtLines.length > 1 ? <Trash2 className="h-4 w-4 text-red-500" /> : <Plus className="h-4 w-4" />}
-                          </button>
-                        </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold">{t.posCustomerLabel} *</label>
+                    <select value={bcrtCustomerId} onChange={(e) => setBcrtCustomerId(e.target.value)} className={inputClass}>
+                      <option value="">{isAr ? '— اختر عميلاً —' : '— Choisir un client —'}</option>
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} · {c.name} {c.phone ? `(${c.phone})` : ''} {c.address ? `— ${c.address}` : ''}
+                        </option>
                       ))}
+                    </select>
+                  </div>
 
-                      <div className="flex justify-end gap-2">
-                        <button type="button" disabled={saving} onClick={() => void handleSaveBcrt(false)} className="min-h-[42px] rounded-xl border border-[#115E3B] px-4 text-xs font-bold text-[#115E3B] dark:border-[#10B981] dark:text-[#34D399]">
-                          <Check className="inline h-4 w-4 me-1" />{t.save}
-                        </button>
-                        <button type="button" disabled={saving} onClick={() => void handleSaveBcrt(true)} className="min-h-[42px] rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white dark:bg-[#10B981] dark:text-[#052E1C]">
-                          <Printer className="inline h-4 w-4 me-1" />{t.save} &amp; {t.reportPrintNow}
-                        </button>
-                      </div>
+                  {bcrtLines.map((l, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2">
+                      <select
+                        value={l.productId}
+                        onChange={(e) => {
+                          const p = products.find((x) => x.id === e.target.value);
+                          setBcrtLines((prev) =>
+                            prev.map((it, i) =>
+                              i !== idx ? it : p ? { ...it, productId: p.id, unitPrice: String(convertFromMad(p.sellingPrice, currency)) } : { ...it, productId: '' }
+                            )
+                          );
+                        }}
+                        className={`${inputClass} col-span-6`}
+                      >
+                        <option value="">{isAr ? 'اختر منتجاً...' : 'Choisir un article...'}</option>
+                        {products.filter((p) => (Number(p.quantity) || 0) > 0).map((p) => (
+                          <option key={p.id} value={p.id}>{p.code} · {p.name} ({p.quantity})</option>
+                        ))}
+                      </select>
+                      <input type="text" value={l.unit} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, unit: e.target.value } : it)))} placeholder="U" className={`${inputClass} col-span-1`} />
+                      <input type="number" min="1" value={l.quantity} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, quantity: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
+                      <input type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => setBcrtLines((p) => p.map((it, i) => (i === idx ? { ...it, unitPrice: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
+                      <button
+                        type="button"
+                        onClick={() => setBcrtLines((p) => (p.length > 1 ? p.filter((_, i) => i !== idx) : [...p, { productId: '', unit: 'U', quantity: '1', unitPrice: '0' }]))}
+                        className="col-span-1 flex min-h-[42px] items-center justify-center rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]"
+                      >
+                        {bcrtLines.length > 1 ? <Trash2 className="h-4 w-4 text-red-500" /> : <Plus className="h-4 w-4" />}
+                      </button>
                     </div>
-                  ) : (
-                    <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <select value={convertCustId} onChange={(e) => setConvertCustId(e.target.value)} className={inputClass}>
-                          <option value="">{isAr ? '— اختر عميلاً —' : '— Client crédit —'}</option>
-                          {creditAuthorizedCustomers.map((c) => (
-                            <option key={c.id} value={c.id}>{c.code} · {c.name}</option>
-                          ))}
-                        </select>
-                        <input type="date" value={convertStartDate} onChange={(e) => setConvertStartDate(e.target.value)} className={`${inputClass} tabular-nums`} />
-                        <input type="date" value={convertEndDate} onChange={(e) => setConvertEndDate(e.target.value)} className={`${inputClass} tabular-nums`} />
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                        <span>
-                          Bons trouvés: <strong>{formatNumber(matchingConvertSlips.length, lang)}</strong> · Net à facturer:{' '}
-                          <strong className="text-[#115E3B] dark:text-[#34D399]">
-                            {formatCurrency(
-                              matchingConvertSlips.reduce((s, b) => s + Math.max(0, b.totalAmount - (b.returnedAmount || 0)), 0),
-                              currency,
-                              lang
-                            )}
-                          </strong>
-                        </span>
-                        <button
-                          type="button"
-                          disabled={saving || matchingConvertSlips.length === 0}
-                          onClick={() => void handleConvertSelectedSlips()}
-                          className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white disabled:opacity-50 dark:bg-[#10B981] dark:text-[#052E1C]"
-                        >
-                          <FileCheck2 className="h-4 w-4" />
-                          <span>{t.creditSlipConvertBtn}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
+                  ))}
+
+                  <div className="flex justify-end gap-2">
+                    <button type="button" disabled={saving} onClick={() => void handleSaveBcrt(false)} className="min-h-[42px] rounded-xl border border-[#115E3B] px-4 text-xs font-bold text-[#115E3B] dark:border-[#10B981] dark:text-[#34D399]">
+                      <Check className="inline h-4 w-4 me-1" />{t.save}
+                    </button>
+                    <button type="button" disabled={saving} onClick={() => void handleSaveBcrt(true)} className="min-h-[42px] rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white dark:bg-[#10B981] dark:text-[#052E1C]">
+                      <Printer className="inline h-4 w-4 me-1" />{t.save} &amp; {t.reportPrintNow}
+                    </button>
+                  </div>
+                </div>
               )}
 
               <div className="space-y-2">
@@ -775,7 +555,6 @@ export function CaisseOperationsModals({
                       <div>
                         <strong>{s.bcrtNumber}</strong> · {s.slipDate} · {s.customerName} · Net:{' '}
                         <strong className="text-[#115E3B] dark:text-[#34D399]">{formatCurrency(Math.max(0, s.totalAmount - (s.returnedAmount || 0)), currency, lang)}</strong>
-                        {s.convertedInvoiceNumber ? ` · → ${s.convertedInvoiceNumber}` : ''}
                       </div>
                       {(s.createdByUserName || s.branchName) && (
                         <div className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
@@ -799,128 +578,16 @@ export function CaisseOperationsModals({
             </>
           )}
 
-          {/* ==================== 3. DEVIS (D) ==================== */}
-          {activeModal === 'devis' && (
-            <>
-              {perms.canManageQuotes && (
-                <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <input type="date" value={quoteDate} onChange={(e) => setQuoteDate(e.target.value)} className={`${inputClass} tabular-nums`} />
-                    <input type="text" readOnly value={nextDevisNumber} className={`${inputClass} tabular-nums font-bold`} />
-                    <select
-                      value={quoteCustomerId}
-                      onChange={(e) => {
-                        const c = customers.find((x) => x.id === e.target.value);
-                        setQuoteCustomerId(e.target.value);
-                        if (c) {
-                          setQuoteCustomerName(c.name);
-                          setQuoteCustomerAddress(c.address || c.city || '');
-                          setQuoteCustomerPhone(c.phone || '');
-                        }
-                      }}
-                      className={inputClass}
-                    >
-                      <option value="">{t.posWalkInShort}</option>
-                      {customers.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <input type="text" value={quoteCustomerName} onChange={(e) => setQuoteCustomerName(e.target.value)} placeholder={t.customerNameLabel} className={inputClass} />
-                    <input type="text" value={quoteCustomerAddress} onChange={(e) => setQuoteCustomerAddress(e.target.value)} placeholder={t.posCustomerAddressLabel} className={inputClass} />
-                    <input type="text" value={quoteCustomerPhone} onChange={(e) => setQuoteCustomerPhone(e.target.value)} placeholder={t.customerPhoneLabel} className={inputClass} />
-                  </div>
-
-                  {quoteLines.map((l, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2">
-                      <select
-                        value={l.productId}
-                        onChange={(e) => {
-                          const p = products.find((x) => x.id === e.target.value);
-                          setQuoteLines((prev) =>
-                            prev.map((it, i) =>
-                              i !== idx ? it : p ? { ...it, productId: p.id, productCode: p.code, productName: p.name, unitPrice: String(convertFromMad(p.sellingPrice, currency)) } : { ...it, productId: '' }
-                            )
-                          );
-                        }}
-                        className={`${inputClass} col-span-4`}
-                      >
-                        <option value="">{isAr ? '— منتج —' : '— Choisir article —'}</option>
-                        {products.map((p) => <option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}
-                      </select>
-                      <input type="text" value={l.productName} onChange={(e) => setQuoteLines((p) => p.map((it, i) => (i === idx ? { ...it, productName: e.target.value } : it)))} placeholder="Article *" className={`${inputClass} col-span-3`} />
-                      <input type="number" min="1" value={l.quantity} onChange={(e) => setQuoteLines((p) => p.map((it, i) => (i === idx ? { ...it, quantity: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
-                      <input type="number" min="0" step="any" value={l.unitPrice} onChange={(e) => setQuoteLines((p) => p.map((it, i) => (i === idx ? { ...it, unitPrice: e.target.value } : it)))} className={`${inputClass} col-span-2 tabular-nums`} />
-                      <button
-                        type="button"
-                        onClick={() => setQuoteLines((p) => (p.length > 1 ? p.filter((_, i) => i !== idx) : [...p, { productId: '', productCode: '', productName: '', unit: 'U', quantity: '1', unitPrice: '0', discountPercent: '0' }]))}
-                        className="col-span-1 flex min-h-[42px] items-center justify-center rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]"
-                      >
-                        {quoteLines.length > 1 ? <Trash2 className="h-4 w-4 text-red-500" /> : <Plus className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  ))}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DCE7E0] pt-2 text-xs tabular-nums dark:border-[#1E3A2D]">
-                    <div className="space-y-0.5 text-[#335947] dark:text-[#9EC0AE]">
-                      <div>TOTAL T.V.A. 20 % = <strong>{formatCurrency(convertToMad(quoteTva20Display, currency), currency, lang)}</strong></div>
-                      <div>TOTAL H.T. = <strong>{formatCurrency(convertToMad(quoteHtDisplay, currency), currency, lang)}</strong></div>
-                      <div className="text-sm font-extrabold text-[#115E3B] dark:text-[#34D399]">
-                        TOTAL GÉNÉRAL = {formatCurrency(convertToMad(quoteTotalDisplay, currency), currency, lang)}
-                      </div>
-                    </div>
-                    <div className="flex gap-2">
-                      <button type="button" disabled={saving} onClick={() => void handleSaveDevis(false)} className="min-h-[42px] rounded-xl border border-[#115E3B] px-4 text-xs font-bold text-[#115E3B] dark:border-[#10B981] dark:text-[#34D399]">
-                        <Check className="inline h-4 w-4 me-1" />{t.save}
-                      </button>
-                      <button type="button" disabled={saving} onClick={() => void handleSaveDevis(true)} className="min-h-[42px] rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white dark:bg-[#10B981] dark:text-[#052E1C]">
-                        <Printer className="inline h-4 w-4 me-1" />{t.save} &amp; {t.reportPrintNow}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                {salesQuotes.map((q) => (
-                  <div key={q.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCE7E0] bg-white p-3 text-xs dark:border-[#1E3A2D] dark:bg-[#091611]">
-                    <div className="tabular-nums space-y-0.5">
-                      <div>
-                        <strong>{q.quoteNumber}</strong> · {q.quoteDate} · {q.customerName || t.posWalkInShort} ·{' '}
-                        <strong className="text-[#115E3B] dark:text-[#34D399]">{formatCurrency(q.totalPrice, currency, lang)}</strong>
-                      </div>
-                      {(q.createdByUserName || q.branchName) && (
-                        <div className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                          {[q.createdByUserName ? `${t.operatorLabel}: ${q.createdByUserName}` : '', q.branchName ? `${t.branchMetaLabel}: ${q.branchName}` : ''].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex gap-1.5">
-                      <button type="button" onClick={() => void printSalesQuoteDocument(q, shopSettings, currency, lang)} className="flex h-9 items-center gap-1 rounded-lg border border-[#DCE7E0] px-2.5 text-[#115E3B] dark:border-[#1E3A2D] dark:text-[#34D399]">
-                        <Printer className="h-3.5 w-3.5" />
-                      </button>
-                      {perms.canDeleteRecords && (
-                        <button type="button" onClick={() => void onDeleteSalesQuote(q.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 text-red-600 dark:border-red-900/40 dark:text-red-400">
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          {/* ==================== 4. RETOUR / RETOUR CREDIT / AVOIR ==================== */}
+          {/* ==================== 3. RETOUR / RETOUR CREDIT ==================== */}
           {activeModal === 'retour' && (
             <>
               {perms.canManageReturns && (
                 <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {(
                       [
                         ['retour', t.returnTypeRetour],
                         ['retour_credit', t.returnTypeRetourCredit],
-                        ['avoir', t.returnTypeAvoir],
                       ] as const
                     ).map(([rt, label]) => (
                       <button

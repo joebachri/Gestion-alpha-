@@ -1165,7 +1165,7 @@ function renderCanvasContent(sectionId: GuideSectionId, lang: Language, activeSt
                   <Receipt className="h-3 w-3 text-[#115E3B] dark:text-[#34D399]" />
                   <span>{t.posTabLabel}</span>
                 </span>
-                <span className="font-mono-code text-[#115E3B] dark:text-[#34D399]">FAC-0001</span>
+                <span className="font-mono-code text-[#115E3B] dark:text-[#34D399]">BL-0001</span>
               </div>
 
               <div className="space-y-1 rounded-lg border border-[#DCE7E0] bg-[#F7FAF8] p-2 text-[8px] dark:border-[#1E3A2D] dark:bg-[#091611]">

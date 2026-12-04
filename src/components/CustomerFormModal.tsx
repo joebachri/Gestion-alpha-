@@ -3,17 +3,14 @@ import {
   Check,
   ExternalLink,
   Facebook,
-  FileCheck2,
   Globe,
   Instagram,
   MessageCircle,
   UserCheck,
-  Wallet,
   X,
 } from 'lucide-react';
 import type { Customer, CustomerCategory, CustomerPayload, Language } from '../types';
 import { translations } from '../i18n';
-import { convertFromMad, convertToMad } from '../utils/currency';
 import { getCustomerWhatsAppUrl, normalizePhoneForWhatsApp } from '../utils/phone';
 import {
   getCustomerFacebookUrl,
@@ -24,7 +21,6 @@ import {
 interface CustomerFormModalProps {
   isOpen: boolean;
   lang: Language;
-  currency: string;
   editingCustomer: Customer | null;
   onClose: () => void;
   onSubmit: (payload: CustomerPayload, editingId?: string) => Promise<void>;
@@ -43,7 +39,6 @@ export function getCustomerCategoryLabel(category: CustomerCategory, lang: Langu
 export function CustomerFormModal({
   isOpen,
   lang,
-  currency,
   editingCustomer,
   onClose,
   onSubmit,
@@ -58,17 +53,6 @@ export function CustomerFormModal({
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [category, setCategory] = useState<CustomerCategory>('regular');
   const [notes, setNotes] = useState('');
-  const [creditEnabled, setCreditEnabled] = useState(false);
-  const [creditLimitDisplay, setCreditLimitDisplay] = useState('');
-  const [creditThresholdPct, setCreditThresholdPct] = useState('80');
-  const [creditConditions, setCreditConditions] = useState('');
-  const [collateralCheckNumber, setCollateralCheckNumber] = useState('');
-  const [collateralBankName, setCollateralBankName] = useState('');
-  const [collateralHolderName, setCollateralHolderName] = useState('');
-  const [collateralAmountDisplay, setCollateralAmountDisplay] = useState('');
-  const [collateralIssueDate, setCollateralIssueDate] = useState('');
-  const [collateralDueDate, setCollateralDueDate] = useState('');
-  const [collateralNotes, setCollateralNotes] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -85,25 +69,6 @@ export function CustomerFormModal({
       setWebsiteUrl(editingCustomer.websiteUrl || '');
       setCategory(editingCustomer.category || 'regular');
       setNotes(editingCustomer.notes);
-      const limitMad = Number(editingCustomer.creditLimitMad) || 0;
-      const hasCredit =
-        Boolean(editingCustomer.creditEnabled) ||
-        limitMad > 0 ||
-        Boolean((editingCustomer.collateralCheckNumber || '').trim());
-      setCreditEnabled(hasCredit);
-      setCreditLimitDisplay(limitMad > 0 ? String(convertFromMad(limitMad, currency)) : '');
-      setCreditThresholdPct(String(editingCustomer.creditAlertThresholdPct || 80));
-      setCreditConditions(editingCustomer.creditConditions || '');
-      setCollateralCheckNumber(editingCustomer.collateralCheckNumber || '');
-      setCollateralBankName(editingCustomer.collateralBankName || '');
-      setCollateralHolderName(editingCustomer.collateralHolderName || '');
-      const colAmtMad = Number(editingCustomer.collateralAmountMad) || 0;
-      setCollateralAmountDisplay(
-        colAmtMad > 0 ? String(convertFromMad(colAmtMad, currency)) : ''
-      );
-      setCollateralIssueDate(editingCustomer.collateralIssueDate || '');
-      setCollateralDueDate(editingCustomer.collateralDueDate || '');
-      setCollateralNotes(editingCustomer.collateralNotes || '');
     } else {
       setName('');
       setPhone('');
@@ -114,19 +79,8 @@ export function CustomerFormModal({
       setWebsiteUrl('');
       setCategory('regular');
       setNotes('');
-      setCreditEnabled(false);
-      setCreditLimitDisplay('');
-      setCreditThresholdPct('80');
-      setCreditConditions('');
-      setCollateralCheckNumber('');
-      setCollateralBankName('');
-      setCollateralHolderName('');
-      setCollateralAmountDisplay('');
-      setCollateralIssueDate('');
-      setCollateralDueDate('');
-      setCollateralNotes('');
     }
-  }, [isOpen, editingCustomer, currency]);
+  }, [isOpen, editingCustomer]);
 
   if (!isOpen) return null;
 
@@ -136,13 +90,6 @@ export function CustomerFormModal({
       setError(t.customerValidationNameRequired);
       return;
     }
-    const limitNum = Math.max(0, Number(creditLimitDisplay) || 0);
-    const creditLimitMad = creditEnabled || limitNum > 0 ? convertToMad(limitNum, currency) : 0;
-    const rawThreshold = Math.round(Number(creditThresholdPct) || 80);
-    const creditAlertThresholdPct =
-      Number.isFinite(rawThreshold) && rawThreshold >= 50 && rawThreshold <= 99 ? rawThreshold : 80;
-    const colAmtNum = Math.max(0, Number(collateralAmountDisplay) || 0);
-    const collateralAmountMad = colAmtNum > 0 ? convertToMad(colAmtNum, currency) : 0;
 
     setSaving(true);
     setError('');
@@ -158,17 +105,6 @@ export function CustomerFormModal({
           facebookUrl: facebookUrl.trim(),
           instagramUrl: instagramUrl.trim(),
           websiteUrl: websiteUrl.trim(),
-          creditEnabled: creditEnabled || creditLimitMad > 0,
-          creditLimitMad,
-          creditAlertThresholdPct,
-          creditConditions: creditConditions.trim(),
-          collateralCheckNumber: collateralCheckNumber.trim(),
-          collateralBankName: collateralBankName.trim(),
-          collateralHolderName: collateralHolderName.trim(),
-          collateralAmountMad,
-          collateralIssueDate: collateralIssueDate.trim(),
-          collateralDueDate: collateralDueDate.trim(),
-          collateralNotes: collateralNotes.trim(),
         },
         editingCustomer?.id
       );
@@ -428,167 +364,6 @@ export function CustomerFormModal({
                 );
               })()}
             </div>
-          </div>
-
-          {/* Credit Wallet & Collateral Check Registration */}
-          <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8]/85 p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]/85">
-            <label className="flex cursor-pointer items-center justify-between gap-3">
-              <span className="flex items-center gap-2 text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                <Wallet className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
-                <span>{t.creditWalletTitle}</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={creditEnabled}
-                onChange={(e) => setCreditEnabled(e.target.checked)}
-                className="h-4 w-4 rounded border-[#DCE7E0] text-[#115E3B] focus:ring-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#10B981]"
-              />
-            </label>
-
-            {creditEnabled && (
-              <div className="space-y-3 border-t border-[#DCE7E0] pt-3 dark:border-[#1E3A2D]">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                      {t.creditLimitLabel} ({currency})
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={creditLimitDisplay}
-                      onChange={(e) => setCreditLimitDisplay(e.target.value)}
-                      placeholder={t.creditLimitPlaceholder}
-                      className="tabular-nums min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981]"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                      {t.creditThresholdLabel}
-                    </label>
-                    <input
-                      type="number"
-                      min="50"
-                      max="99"
-                      step="1"
-                      value={creditThresholdPct}
-                      onChange={(e) => setCreditThresholdPct(e.target.value)}
-                      className="tabular-nums min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:focus:border-[#10B981]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                    {t.creditConditionsLabel}
-                  </label>
-                  <input
-                    type="text"
-                    value={creditConditions}
-                    onChange={(e) => setCreditConditions(e.target.value)}
-                    placeholder={t.creditConditionsPlaceholder}
-                    className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981]"
-                  />
-                </div>
-
-                {/* Collateral Check Registration */}
-                <div className="space-y-2.5 rounded-xl border border-[#DCE7E0] bg-white/85 p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]/85">
-                  <p className="flex items-center gap-1.5 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
-                    <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t.creditCollateralSectionTitle}</span>
-                  </p>
-
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralCheckNumberLabel}
-                      </label>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        value={collateralCheckNumber}
-                        onChange={(e) => setCollateralCheckNumber(e.target.value)}
-                        placeholder={t.creditCollateralCheckNumberPlaceholder}
-                        className="font-mono-code min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralBankLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={collateralBankName}
-                        onChange={(e) => setCollateralBankName(e.target.value)}
-                        placeholder={t.creditCollateralBankPlaceholder}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralHolderLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={collateralHolderName}
-                        onChange={(e) => setCollateralHolderName(e.target.value)}
-                        placeholder={name.trim() || t.creditCollateralHolderPlaceholder}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralAmountLabel} ({currency})
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={collateralAmountDisplay}
-                        onChange={(e) => setCollateralAmountDisplay(e.target.value)}
-                        placeholder="0.00"
-                        className="tabular-nums min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-semibold text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralIssueDateLabel}
-                      </label>
-                      <input
-                        type="date"
-                        value={collateralIssueDate}
-                        onChange={(e) => setCollateralIssueDate(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {t.creditCollateralDueDateLabel}
-                      </label>
-                      <input
-                        type="date"
-                        value={collateralDueDate}
-                        onChange={(e) => setCollateralDueDate(e.target.value)}
-                        className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                      {t.creditCollateralNotesLabel}
-                    </label>
-                    <input
-                      type="text"
-                      value={collateralNotes}
-                      onChange={(e) => setCollateralNotes(e.target.value)}
-                      placeholder={t.creditCollateralNotesPlaceholder}
-                      className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:bg-[#0D1E16] dark:placeholder:text-[#8FB39E]"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Notes */}

@@ -346,11 +346,11 @@ export async function printThermalTicketBluetooth(
   );
   y += 28;
 
-  const isBl = invoice.documentType === 'bl';
   const isCopy = (invoice.printCount || 0) > 0;
+  const docNum = invoice.blNumber || invoice.invoiceNumber;
   ctx.font = 'bold 18px monospace';
   ctx.fillText(
-    `${isBl ? (isAr ? 'بيان تسليم' : 'BON DE LIVRAISON') : (isAr ? 'فاتورة' : 'FACTURE')} ${invoice.invoiceNumber}${isCopy ? (isAr ? ' [نسخة]' : ' [COPIE]') : ''}`,
+    `${isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON'} ${docNum}${isCopy ? (isAr ? ' [نسخة]' : ' [COPIE]') : ''}`,
     widthPx / 2,
     y
   );

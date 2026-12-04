@@ -253,7 +253,7 @@ function getGuideSections(lang: Language): GuideSection[] {
       {
         id: 'customers',
         navLabel: 'العملاء والواتساب',
-        title: 'ملفات العملاء، واتساب، الروابط والمشتريات',
+        title: 'ملفات العملاء، واتساب، الروابط والمبيعات',
         summary:
           'أدر عملاءك (بائع، هاوٍ، عميل دائم) مع ربط الهاتف بواتساب وحسابات فيسبوك وإنستغرام والموقع وتصدير Excel.',
         icon: Users,
@@ -261,12 +261,12 @@ function getGuideSections(lang: Language): GuideSection[] {
           {
             title: 'أنشئ ملف العميل وروابطه',
             description:
-              'من تبويب «العملاء والمشتريات» اضغط «عميل جديد» وأدخل الاسم والهاتف والمدينة والفئة مع روابط فيسبوك وإنستغرام والموقع.',
+              'من تبويب «العملاء والمبيعات» اضغط «عميل جديد» وأدخل الاسم والهاتف والمدينة والفئة مع روابط فيسبوك وإنستغرام والموقع.',
           },
           {
-            title: 'افتح واتساب أو الروابط وسجّل الشراء',
+            title: 'افتح واتساب أو الروابط وسجّل البيع',
             description:
-              'انقر على رقم الهاتف لفتح واتساب العميل مباشرة، أو اضغط على روابط فيسبوك/إنستغرام/الموقع، أو سجّل عملية شراء جديدة.',
+              'انقر على رقم الهاتف لفتح واتساب العميل مباشرة، أو اضغط على روابط فيسبوك/إنستغرام/الموقع، أو سجّل عملية بيع جديدة.',
           },
           {
             title: 'صدّر إلى Excel (فردي أو جماعي)',
@@ -303,7 +303,7 @@ function getGuideSections(lang: Language): GuideSection[] {
       {
         id: 'qr-pos',
         navLabel: 'رمز QR ونظام البيع',
-        title: 'رمز QR، الملف الرقمي (عميل / إدارة) والفواتير POS',
+        title: 'رمز QR، الملف الرقمي (عميل / إدارة) وبيانات التسليم (BL) POS',
         summary:
           'لكل منتج رمز QR فريد مرتبط بملفه الرقمي بواجهتين (عميل وإدارة) مع ماسح بخيارين وتحديث تلقائي للمخزون.',
         icon: QrCode,
@@ -312,17 +312,17 @@ function getGuideSections(lang: Language): GuideSection[] {
           {
             title: 'اختر خيار المسح (عرض أو بيع)',
             description:
-              'اضغط «مسح QR» في الأعلى واختر: 1. عرض المعلومات فقط، أو 2. تم بيع المنتج لخصمه من المخزون وإصدار فاتورة فوراً.',
+              'اضغط «مسح QR» في الأعلى واختر: 1. عرض المعلومات فقط، أو 2. تم بيع المنتج لخصمه من المخزون وإصدار بيان تسليم (BL) فوراً.',
           },
           {
             title: 'واجهة العميل وواجهة الإدارة',
             description:
-              'تعرض واجهة العميل الرمز، الصور/الفيديو، السعر، الحالة وزر واتساب؛ بينما تضم واجهة الإدارة سعر الشراء والمورد والمخزون والمبيعات والفواتير والسجل.',
+              'تعرض واجهة العميل الرمز، الصور/الفيديو، السعر، الحالة وزر واتساب؛ بينما تضم واجهة الإدارة سعر الشراء والمورد والمخزون والمبيعات وبيانات التسليم والسجل.',
           },
           {
-            title: 'الفواتير والمخزون التلقائي (POS)',
+            title: 'بيانات التسليم والمخزون التلقائي (POS)',
             description:
-              'عند المسح للبيع يُنقل المنتج تلقائياً إلى «تم بيعه» مع فاتورة PNG جاهزة للتنزيل وإمكانية الإلغاء وإرجاع الكمية.',
+              'عند المسح للبيع يُنقل المنتج تلقائياً إلى «تم بيعه» مع بيان تسليم (BL) بصيغة PNG جاهز للتنزيل وإمكانية الإلغاء وإرجاع الكمية.',
           },
         ],
       },
@@ -567,12 +567,12 @@ function getGuideSections(lang: Language): GuideSection[] {
         {
           title: 'Créer un profil & lier ses comptes',
           description:
-            'Dans « Clients & Achats », appuyez sur « Nouveau client » pour saisir nom, téléphone, ville, catégorie ainsi que ses liens Facebook, Instagram et Site web.',
+            'Dans « Clients & Ventes », appuyez sur « Nouveau client » pour saisir nom, téléphone, ville, catégorie ainsi que ses liens Facebook, Instagram et Site web.',
         },
         {
-          title: 'Ouvrir WhatsApp, réseaux ou ajouter un achat',
+          title: 'Ouvrir WhatsApp, réseaux ou ajouter une vente',
           description:
-            'Cliquez sur le numéro de téléphone pour lancer WhatsApp, sur Facebook / Instagram / Site pour ouvrir sa page, ou sur « Ajouter un achat ».',
+            'Cliquez sur le numéro de téléphone pour lancer WhatsApp, sur Facebook / Instagram / Site pour ouvrir sa page, ou sur « Ajouter une vente ».',
         },
         {
           title: 'Exporter Excel (Individuel / Tous)',
@@ -623,12 +623,12 @@ function getGuideSections(lang: Language): GuideSection[] {
         {
           title: 'Interface Client & Interface Gestion',
           description:
-            'L’Interface Client affiche code série, médias, prix, statut et bouton WhatsApp ; l’Interface Gestion affiche prix d’achat, fournisseur, stock, ventes, factures et historique.',
+            'L’Interface Client affiche code série, médias, prix, statut et bouton WhatsApp ; l’Interface Gestion affiche prix d’achat, fournisseur, stock, ventes, bons de livraison (BL) et historique.',
         },
         {
-          title: 'Factures POS & Stock automatique',
+          title: 'Bons de livraison POS & Stock automatique',
           description:
-            'Chaque vente génère une facture FAC-XXXX téléchargeable en PNG, retire l’article du stock actif et enregistre l’historique.',
+            'Chaque vente génère un bon de livraison (BL) téléchargeable en PNG, retire l’article du stock actif et enregistre l’historique.',
         },
       ],
     },

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Banknote,
   BarChart3,
   Check,
@@ -28,7 +27,6 @@ import {
   UserPlus,
   Users,
   Vault,
-  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -40,27 +38,22 @@ import type {
   CustomerCategory,
   CustomerPayload,
   Language,
-  PaymentInstrumentType,
   PosInvoice,
   PosInvoiceItem,
   PosPaymentSplit,
-  PosSaleInstrumentInput,
   PosSalePayload,
   PosSummary,
   Product,
   PurchasePaymentMethod,
   ReturnSlip,
   ReturnSlipPayload,
-  SalesQuote,
-  SalesQuotePayload,
   ShopSettings,
   UserPermissions,
   Warehouse,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
-import { computeCustomerCreditStats, formatCreditLimitAlertMessage } from '../utils/creditWallet';
-import { generateMonthlyDocNumber, getYYMM } from '../utils/docNumbers';
+import { getYYMM } from '../utils/docNumbers';
 import { createFullPermissions } from '../utils/permissions';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { buildSalesReportExcelBlob } from '../utils/excel';
@@ -93,7 +86,6 @@ interface PosSalesModalProps {
   onUpdateBlSequence?: (
     nextSeqOrLabel: number | string
   ) => Promise<{ nextBlSeq: number; blNumber: string }>;
-  onConvertBlToInvoice?: (invoiceId: string) => Promise<PosInvoice | null>;
   onCreateCustomer?: (payload: CustomerPayload) => Promise<Customer>;
   onPickProductViaQr?: (onSelect: (product: Product) => void) => void;
   onPrintInvoice?: (invoice: PosInvoice, isCopy: boolean) => Promise<void>;
@@ -113,25 +105,14 @@ interface PosSalesModalProps {
     productId?: string;
     category?: string;
   }) => void;
-  onOpenPortfolio?: () => void;
-  onPortfolioChanged?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'warning') => void;
   cashVouchers?: CashVoucher[];
   creditSlips?: CreditSlip[];
-  salesQuotes?: SalesQuote[];
   returnSlips?: ReturnSlip[];
   onCreateCashVoucher?: (payload: CashVoucherPayload) => Promise<CashVoucher>;
   onDeleteCashVoucher?: (id: string) => Promise<void>;
   onCreateCreditSlip?: (payload: CreditSlipPayload) => Promise<CreditSlip>;
   onDeleteCreditSlip?: (id: string) => Promise<void>;
-  onConvertCreditSlipsToInvoice?: (payload: {
-    customerId: string;
-    startDate?: string;
-    endDate?: string;
-    creditSlipIds?: string[];
-  }) => Promise<PosInvoice>;
-  onCreateSalesQuote?: (payload: SalesQuotePayload) => Promise<SalesQuote>;
-  onDeleteSalesQuote?: (id: string) => Promise<void>;
   onCreateReturnSlip?: (payload: ReturnSlipPayload) => Promise<ReturnSlip>;
   onDeleteReturnSlip?: (id: string) => Promise<void>;
 }
@@ -148,57 +129,6 @@ interface CartLineItem {
 
 type DailyPreset = 'today' | 'morning' | 'afternoon' | 'week' | 'month' | 'custom';
 type SplitMethod = 'cash' | 'check' | 'bill_of_exchange' | 'card' | 'credit';
-
-interface InstrumentDraft {
-  bankName: string;
-  instrumentNumber: string;
-  holderName: string;
-  customerPhone: string;
-  blNumber: string;
-  receiptDate: string;
-  dueDate: string;
-  notes: string;
-}
-
-function createEmptyInstrumentDrafts(
-  receiptDate: string,
-  blNumber: string,
-  customerName: string,
-  customerPhone: string
-): Record<PaymentInstrumentType, InstrumentDraft> {
-  return {
-    check: {
-      bankName: '',
-      instrumentNumber: '',
-      holderName: customerName,
-      customerPhone,
-      blNumber,
-      receiptDate,
-      dueDate: '',
-      notes: '',
-    },
-    bill_of_exchange: {
-      bankName: '',
-      instrumentNumber: '',
-      holderName: customerName,
-      customerPhone,
-      blNumber,
-      receiptDate,
-      dueDate: '',
-      notes: '',
-    },
-    card: {
-      bankName: '',
-      instrumentNumber: '',
-      holderName: customerName,
-      customerPhone,
-      blNumber,
-      receiptDate,
-      dueDate: receiptDate,
-      notes: '',
-    },
-  };
-}
 
 function formatBlCode(seq: number, dateStr?: string): string {
   const safe = Math.max(1, Math.floor(Number(seq) || 1));
@@ -253,7 +183,6 @@ export function PosSalesModal({
   onCreateSale,
   onCancelInvoice,
   onUpdateBlSequence,
-  onConvertBlToInvoice,
   onCreateCustomer,
   onPickProductViaQr,
   onPrintInvoice,
@@ -261,20 +190,14 @@ export function PosSalesModal({
   onOpenProductDigitalFile,
   onPrintAggregateInvoices,
   onPrintSalesReport,
-  onOpenPortfolio,
-  onPortfolioChanged,
   onNotify,
   cashVouchers = [],
   creditSlips = [],
-  salesQuotes = [],
   returnSlips = [],
   onCreateCashVoucher,
   onDeleteCashVoucher,
   onCreateCreditSlip,
   onDeleteCreditSlip,
-  onConvertCreditSlipsToInvoice,
-  onCreateSalesQuote,
-  onDeleteSalesQuote,
   onCreateReturnSlip,
   onDeleteReturnSlip,
 }: PosSalesModalProps) {
@@ -295,14 +218,12 @@ export function PosSalesModal({
     [products]
   );
 
-  // Shared / Invoices state
+  // Shared / BL Archive state
   const [showReport, setShowReport] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
-  const [docTypeFilter, setDocTypeFilter] = useState<'all' | 'bl' | 'facture'>('all');
   const [exportingSales, setExportingSales] = useState(false);
   const [lastCreatedInvoice, setLastCreatedInvoice] = useState<PosInvoice | null>(null);
   const [cancelingId, setCancelingId] = useState<string | null>(null);
-  const [convertingId, setConvertingId] = useState<string | null>(null);
   const [printingId, setPrintingId] = useState<string | null>(null);
 
   // CAISSE BL Workspace state
@@ -323,7 +244,6 @@ export function PosSalesModal({
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
-  const [posDocumentType, setPosDocumentType] = useState<'bl' | 'facture'>('bl');
   const [activeCaisseOp, setActiveCaisseOp] = useState<ActiveCaisseOpModal>('none');
   const [salesCatFilter, setSalesCatFilter] = useState<string>('all');
   const [payCatFilter, setPayCatFilter] = useState<string>('all');
@@ -349,11 +269,6 @@ export function PosSalesModal({
     card: '',
     credit: '',
   });
-  const [instrumentDrafts, setInstrumentDrafts] = useState<
-    Record<PaymentInstrumentType, InstrumentDraft>
-  >(() =>
-    createEmptyInstrumentDrafts(new Date().toISOString().slice(0, 10), 'BL-0001', '', '')
-  );
   const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -398,7 +313,6 @@ export function PosSalesModal({
     setLastCreatedInvoice(null);
     setShowFilters(false);
     setShowReport(false);
-    setDocTypeFilter('all');
     setCartItems([]);
     setProductSearchInput('');
     setSearchDropdownOpen(false);
@@ -410,16 +324,12 @@ export function PosSalesModal({
     setCustomerName('');
     setCustomerPhone('');
     setCustomerAddress('');
-    setPosDocumentType('bl');
     setActiveCaisseOp('none');
     setCustomerModalOpen(false);
     setPaymentModalOpen(false);
     setPaymentMode('single');
     setSinglePaymentMethod('cash');
     setSplitAmounts({ cash: '', check: '', bill_of_exchange: '', card: '', credit: '' });
-    setInstrumentDrafts(
-      createEmptyInstrumentDrafts(todayStr, formatBlCode(summary.nextBlSeq || 1), '', '')
-    );
     setSaleDate(todayStr);
     setNotes('');
     setDailySummaryOpen(false);
@@ -448,11 +358,6 @@ export function PosSalesModal({
   }, [searchDropdownOpen]);
 
   const currentBlLabel = formatBlCode(summary.nextBlSeq || 1, saleDate);
-  const currentFacLabel = useMemo(
-    () => generateMonthlyDocNumber('FAC', invoices.map((i) => i.invoiceNumber), saleDate),
-    [invoices, saleDate]
-  );
-  const currentPosDocLabel = posDocumentType === 'facture' ? currentFacLabel : currentBlLabel;
 
   const filteredAvailableProducts = useMemo(() => {
     const q = productSearchInput.trim().toLowerCase();
@@ -538,7 +443,6 @@ export function PosSalesModal({
         customers,
         suppliers: [],
         invoices,
-        adjustments: [],
         storeName,
         currency,
         lang,
@@ -577,23 +481,15 @@ export function PosSalesModal({
     const dayVouchers = cashVouchers.filter((v) => withinDaily(v.voucherDate, v.createdAt));
     const dayReturns = returnSlips.filter((r) => withinDaily(r.returnDate, r.createdAt));
 
-    // LES Ventes (BL, FAC, B de crédit, autres)
-    const blInvs = dayInvoices.filter((i) => (i.documentType || 'facture') === 'bl');
-    const facInvs = dayInvoices.filter((i) => (i.documentType || 'facture') === 'facture');
+    // LES Ventes (BL, B de crédit, autres)
     const inVouchers = dayVouchers.filter((v) => v.direction === 'in');
 
     const allSalesRows = [
       {
         key: 'BL',
-        qnt: blInvs.length,
+        qnt: dayInvoices.length,
         designation: 'BL',
-        total: blInvs.reduce((s, i) => s + (Number(i.totalPrice) || 0), 0),
-      },
-      {
-        key: 'FAC',
-        qnt: facInvs.length,
-        designation: 'FAC',
-        total: facInvs.reduce((s, i) => s + (Number(i.totalPrice) || 0), 0),
+        total: dayInvoices.reduce((s, i) => s + (Number(i.totalPrice) || 0), 0),
       },
       {
         key: 'B de crédit',
@@ -658,7 +554,7 @@ export function PosSalesModal({
         : allPaymentRows.filter((r) => r.key === payCatFilter);
     const paymentTotal = paymentRows.reduce((s, r) => s + r.total, 0);
 
-    // Les dépenses (facture d'électricité, facture de téléphone, facture fournisseur, facture de loyer, transports, RETOUR, AVOIR, autre)
+    // Les dépenses (électricité, téléphone, fournisseur, loyer, transports, RETOUR, autre)
     const outVouchers = dayVouchers.filter((v) => v.direction === 'out');
     const expCats = [
       'electricity',
@@ -667,7 +563,6 @@ export function PosSalesModal({
       'rent',
       'transport',
       'RETOUR',
-      'AVOIR',
       'other',
     ] as const;
     const allExpenseRows = expCats.map((cat) => {
@@ -681,18 +576,6 @@ export function PosSalesModal({
           total:
             rets.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0) +
             vRets.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
-        };
-      }
-      if (cat === 'AVOIR') {
-        const avs = dayReturns.filter((r) => r.returnType === 'avoir');
-        const vAvs = outVouchers.filter((v) => v.category === 'avoir');
-        return {
-          key: 'AVOIR',
-          qnt: avs.length + vAvs.length,
-          designation: 'AVOIR',
-          total:
-            avs.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0) +
-            vAvs.reduce((s, v) => s + (Number(v.totalAmount) || 0), 0),
         };
       }
       const matched = outVouchers.filter((v) => v.category === cat);
@@ -740,8 +623,6 @@ export function PosSalesModal({
   const blHistoryMatches = useMemo(() => {
     const q = blHistorySearch.trim().toLowerCase();
     return invoices.filter((inv) => {
-      const hasBl = inv.documentType === 'bl' || Boolean(inv.blNumber);
-      if (!hasBl) return false;
       if (blHistoryPrintedOnly && (inv.printCount || 0) <= 0) return false;
       const d = (inv.saleDate || '').slice(0, 10);
       if (blHistoryDate && d !== blHistoryDate) return false;
@@ -786,12 +667,10 @@ export function PosSalesModal({
     blHistoryPrintedOnly,
   ]);
 
-  // Factures filtering
+  // BL Archive filtering
   const filteredInvoices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return invoices.filter((inv) => {
-      const docType = inv.documentType || 'facture';
-      if (docTypeFilter !== 'all' && docType !== docTypeFilter) return false;
       const items = getInvoiceLineItems(inv);
       const d = (inv.saleDate || '').slice(0, 10);
       if (filterFrom && (!d || d < filterFrom)) return false;
@@ -830,7 +709,6 @@ export function PosSalesModal({
     });
   }, [
     invoices,
-    docTypeFilter,
     searchQuery,
     filterFrom,
     filterTo,
@@ -843,7 +721,6 @@ export function PosSalesModal({
 
   const hasActiveFilters = Boolean(
     searchQuery ||
-      docTypeFilter !== 'all' ||
       filterFrom ||
       filterTo ||
       filterCustomerId ||
@@ -856,19 +733,12 @@ export function PosSalesModal({
     let totalUnitsSold = 0;
     let totalRevenueMad = 0;
     let totalCostMad = 0;
-    let totalBlCount = 0;
-    let totalFormalInvoices = 0;
+    const totalBlCount = filteredInvoices.length;
     const todayStr = new Date().toISOString().slice(0, 10);
     let todayBlCount = 0;
 
     for (const inv of filteredInvoices) {
-      const docType = inv.documentType || 'facture';
-      if (docType === 'bl') {
-        totalBlCount += 1;
-        if ((inv.saleDate || '').slice(0, 10) === todayStr) todayBlCount += 1;
-      } else {
-        totalFormalInvoices += 1;
-      }
+      if ((inv.saleDate || '').slice(0, 10) === todayStr) todayBlCount += 1;
       const items = getInvoiceLineItems(inv);
       for (const li of items) {
         const qty = Number(li.quantity) || 0;
@@ -879,7 +749,7 @@ export function PosSalesModal({
     }
     return {
       totalInvoices: filteredInvoices.length,
-      totalFormalInvoices,
+      totalFormalInvoices: 0,
       totalBlCount,
       todayBlCount,
       totalUnitsSold,
@@ -970,22 +840,6 @@ export function PosSalesModal({
   const cartTotalUnits = cartItems.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const cartGrandTotalDisplay =
     Math.round(cartItems.reduce((sum, item) => sum + calcLineTotalDisplay(item), 0) * 100) / 100;
-
-  const selectedCustomer = customers.find((c) => c.id === customerId) || null;
-  const selectedCustomerCreditStats = selectedCustomer
-    ? computeCustomerCreditStats(selectedCustomer)
-    : null;
-  const pendingCreditDisplay =
-    paymentMode === 'single'
-      ? singlePaymentMethod === 'credit'
-        ? cartGrandTotalDisplay
-        : 0
-      : Math.max(0, Number(splitAmounts.credit) || 0);
-  const pendingCreditMad =
-    pendingCreditDisplay > 0 ? convertToMad(pendingCreditDisplay, currency) : 0;
-  const projectedCreditStats = selectedCustomer
-    ? computeCustomerCreditStats(selectedCustomer, pendingCreditMad)
-    : null;
 
   const paymentLabel = (method: string) => {
     if (method === 'transfer') return t.paymentTransfer;
@@ -1136,27 +990,6 @@ export function PosSalesModal({
     }));
   };
 
-  const activeInstrumentTypes: Array<{ type: PaymentInstrumentType; amountDisplay: number }> = (() => {
-    const tracked: PaymentInstrumentType[] = ['check', 'bill_of_exchange', 'card'];
-    if (paymentMode === 'single') {
-      if (tracked.includes(singlePaymentMethod as PaymentInstrumentType)) {
-        return [
-          {
-            type: singlePaymentMethod as PaymentInstrumentType,
-            amountDisplay: cartGrandTotalDisplay,
-          },
-        ];
-      }
-      return [];
-    }
-    return tracked
-      .map((m) => ({
-        type: m,
-        amountDisplay: Math.max(0, Number(splitAmounts[m]) || 0),
-      }))
-      .filter((x) => x.amountDisplay > 0);
-  })();
-
   const handleConfirmPaymentAndPrint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cartItems.length === 0 || submitting) return;
@@ -1190,45 +1023,6 @@ export function PosSalesModal({
       }
     }
 
-    const paymentInstrumentsPayload: PosSaleInstrumentInput[] = [];
-    for (const item of activeInstrumentTypes) {
-      const d = instrumentDrafts[item.type];
-      if (item.type === 'check' || item.type === 'bill_of_exchange') {
-        if (
-          !d.bankName.trim() ||
-          !d.instrumentNumber.trim() ||
-          !d.holderName.trim() ||
-          !d.dueDate.trim()
-        ) {
-          setErrorMsg(
-            `${t.portfolioValidationRequired} ${
-              item.type === 'check' ? t.portfolioTypeCheck : t.portfolioTypeBillOfExchange
-            }`
-          );
-          return;
-        }
-      } else if (item.type === 'card') {
-        if (!d.holderName.trim() || !d.instrumentNumber.trim()) {
-          setErrorMsg(t.portfolioValidationCardRequired);
-          return;
-        }
-      }
-
-      const recDate = d.receiptDate.trim() || saleDate || new Date().toISOString().slice(0, 10);
-      paymentInstrumentsPayload.push({
-        instrumentType: item.type,
-        holderName: d.holderName.trim(),
-        customerPhone: (d.customerPhone || customerPhone).trim(),
-        bankName: d.bankName.trim(),
-        instrumentNumber: d.instrumentNumber.trim(),
-        amount: Math.round(convertToMad(item.amountDisplay, currency) * 100) / 100,
-        blNumber: d.blNumber.trim() || currentBlLabel,
-        receiptDate: recDate,
-        dueDate: d.dueDate.trim() || recDate,
-        notes: d.notes.trim() || notes.trim(),
-      });
-    }
-
     setSubmitting(true);
     setErrorMsg('');
     try {
@@ -1238,11 +1032,6 @@ export function PosSalesModal({
         unitPrice: convertToMad(item.unitPriceDisplay, currency),
         discountPercent: item.discountPercent || 0,
       }));
-      const alertCustomer = selectedCustomer;
-      const alertStatsAfterSale =
-        alertCustomer && pendingCreditMad > 0
-          ? computeCustomerCreditStats(alertCustomer, pendingCreditMad)
-          : null;
 
       const created = await onCreateSale({
         items: payloadItems,
@@ -1255,10 +1044,8 @@ export function PosSalesModal({
         customerAddress: customerAddress.trim(),
         paymentMethod: finalMethod,
         paymentBreakdown: breakdown,
-        paymentInstruments:
-          paymentInstrumentsPayload.length > 0 ? paymentInstrumentsPayload : undefined,
-        documentType: posDocumentType,
-        blNumber: posDocumentType === 'bl' ? currentBlLabel : undefined,
+        documentType: 'bl',
+        blNumber: currentBlLabel,
         saleDate: saleDate || new Date().toISOString().slice(0, 10),
         notes: notes.trim(),
         source: 'pos_manual',
@@ -1273,28 +1060,8 @@ export function PosSalesModal({
         setCustomerAddress('');
         setNotes('');
         setSplitAmounts({ cash: '', check: '', bill_of_exchange: '', card: '', credit: '' });
-        setInstrumentDrafts(
-          createEmptyInstrumentDrafts(
-            new Date().toISOString().slice(0, 10),
-            currentBlLabel,
-            '',
-            ''
-          )
-        );
         setPaymentModalOpen(false);
         setPriceEditMode(false);
-        onPortfolioChanged?.();
-
-        if (
-          alertCustomer &&
-          alertStatsAfterSale &&
-          (alertStatsAfterSale.status === 'approaching' || alertStatsAfterSale.status === 'exceeded')
-        ) {
-          onNotify?.(
-            formatCreditLimitAlertMessage(alertCustomer, alertStatsAfterSale, currency, lang),
-            'warning'
-          );
-        }
 
         // Open drawer + auto print BL ticket
         await openCashDrawer();
@@ -1409,16 +1176,6 @@ export function PosSalesModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {onOpenPortfolio && perms.visibleSections.portfolio && (
-              <button
-                type="button"
-                onClick={onOpenPortfolio}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#34D399]"
-              >
-                <Wallet className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">{t.portfolioNavLabel}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}
@@ -1437,8 +1194,8 @@ export function PosSalesModal({
           {/* ================================================================ */}
           {isCaisseMode && (
             <>
-              {/* A) TOP SECTION: 5 Separate KPI Fields */}
-              <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+              {/* A) TOP SECTION: 4 Separate KPI Fields */}
+              <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
                 <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
                   <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
                     1. {t.caisseTodayBlLabel}
@@ -1450,16 +1207,7 @@ export function PosSalesModal({
 
                 <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
                   <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    2. {t.caisseFormalInvoicesLabel}
-                  </span>
-                  <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                    {formatNumber(summary.totalFormalInvoices, lang)}
-                  </span>
-                </div>
-
-                <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    3. {t.posTotalRevenue}
+                    2. {t.posTotalRevenue}
                   </span>
                   <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
                     {formatCurrency(summary.totalRevenueMad, currency, lang)}
@@ -1469,7 +1217,7 @@ export function PosSalesModal({
                 {perms.canViewPurchasePrices && (
                   <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
                     <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                      4. {t.posTotalProfit}
+                      3. {t.posTotalProfit}
                     </span>
                     <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#115E3B] dark:text-[#34D399]">
                       {formatCurrency(summary.totalProfitMad, currency, lang)}
@@ -1477,9 +1225,9 @@ export function PosSalesModal({
                   </div>
                 )}
 
-                <div className="col-span-2 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 sm:col-span-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                <div className="rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
                   <span className="block text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    5. {t.posTotalUnitsSold}
+                    {perms.canViewPurchasePrices ? '4.' : '3.'} {t.posTotalUnitsSold}
                   </span>
                   <span className="tabular-nums mt-1 block font-display text-xl font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
                     {formatNumber(summary.totalUnitsSold, lang)}
@@ -1607,32 +1355,6 @@ export function PosSalesModal({
                       </button>
                     )}
 
-                    {/* BL vs Facture (FC) emission selector */}
-                    <div className="inline-flex rounded-xl border border-[#DCE7E0] bg-white p-1 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
-                      <button
-                        type="button"
-                        onClick={() => setPosDocumentType('bl')}
-                        className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition-colors ${
-                          posDocumentType === 'bl'
-                            ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
-                            : 'text-[#335947] dark:text-[#9EC0AE]'
-                        }`}
-                      >
-                        BL ({currentBlLabel})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPosDocumentType('facture')}
-                        className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition-colors ${
-                          posDocumentType === 'facture'
-                            ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
-                            : 'text-[#335947] dark:text-[#9EC0AE]'
-                        }`}
-                      >
-                        FC ({currentFacLabel})
-                      </button>
-                    </div>
-
                     <button
                       type="button"
                       onClick={() => setCustomerModalOpen(true)}
@@ -1673,12 +1395,11 @@ export function PosSalesModal({
                   </div>
                 </div>
 
-                {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Devis (D), Retour / Avoir */}
+                {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Retour */}
                 {(perms.canManageCashVouchers ||
                   perms.canManageCreditSlips ||
-                  perms.canManageQuotes ||
                   perms.canManageReturns) && (
-                  <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {perms.canManageCashVouchers && (
                       <button
                         type="button"
@@ -1697,16 +1418,6 @@ export function PosSalesModal({
                       >
                         <CreditCard className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
                         <span>{t.creditSlipButton}</span>
-                      </button>
-                    )}
-                    {perms.canManageQuotes && (
-                      <button
-                        type="button"
-                        onClick={() => setActiveCaisseOp('devis')}
-                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-bold text-[#0B1F16] hover:border-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-                        <span>{t.devisButton}</span>
                       </button>
                     )}
                     {perms.canManageReturns && (
@@ -1983,48 +1694,6 @@ export function PosSalesModal({
                   </div>
                 </div>
 
-                {/* Selected Customer Credit Wallet & Limit Alert Strip */}
-                {selectedCustomer &&
-                  selectedCustomerCreditStats &&
-                  (selectedCustomerCreditStats.creditLimitMad > 0 ||
-                    selectedCustomerCreditStats.usedCreditMad > 0) && (
-                    <div
-                      className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
-                        selectedCustomerCreditStats.status === 'exceeded'
-                          ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200'
-                          : selectedCustomerCreditStats.status === 'approaching'
-                          ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
-                          : 'border-[#DCE7E0] bg-white text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        {selectedCustomerCreditStats.status === 'exceeded' ||
-                        selectedCustomerCreditStats.status === 'approaching' ? (
-                          <AlertTriangle className="h-4 w-4 shrink-0" />
-                        ) : (
-                          <Wallet className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
-                        )}
-                        <span className="font-bold">
-                          {selectedCustomer.name} · {t.creditWalletTitle}:
-                        </span>
-                        <span className="tabular-nums">
-                          {formatCurrency(selectedCustomerCreditStats.usedCreditMad, currency, lang)}
-                          {selectedCustomerCreditStats.creditLimitMad > 0
-                            ? ` / ${formatCurrency(selectedCustomerCreditStats.creditLimitMad, currency, lang)} (${formatNumber(Math.min(999, selectedCustomerCreditStats.utilizationPct), lang)}%)`
-                            : ''}
-                        </span>
-                      </div>
-                      {(selectedCustomerCreditStats.status === 'exceeded' ||
-                        selectedCustomerCreditStats.status === 'approaching') && (
-                        <span className="font-extrabold">
-                          {selectedCustomerCreditStats.status === 'exceeded'
-                            ? t.creditAlertBannerExceededTitle
-                            : t.creditAlertBannerApproachingTitle}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
                 {/* Bottom 6-Action Row (Items 9-14) */}
                 <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                   {/* 9 - Client */}
@@ -2114,15 +1783,6 @@ export function PosSalesModal({
                           card: '',
                           credit: '',
                         });
-                        const baseDate = saleDate || new Date().toISOString().slice(0, 10);
-                        setInstrumentDrafts(
-                          createEmptyInstrumentDrafts(
-                            baseDate,
-                            currentBlLabel,
-                            customerName.trim(),
-                            customerPhone.trim()
-                          )
-                        );
                         setPaymentModalOpen(true);
                       }}
                       className="col-span-2 flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 py-2 text-center text-xs font-extrabold text-white hover:bg-[#0D4A2E] disabled:opacity-50 sm:col-span-1 dark:bg-[#10B981] dark:text-[#052E1C]"
@@ -2177,30 +1837,6 @@ export function PosSalesModal({
                     </span>
                   </div>
                 )}
-              </div>
-
-              {/* Document Type Filter (Tous / BL / Factures) */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="inline-flex rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
-                  {(['all', 'bl', 'facture'] as const).map((dt) => (
-                    <button
-                      key={dt}
-                      type="button"
-                      onClick={() => setDocTypeFilter(dt)}
-                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        docTypeFilter === dt
-                          ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
-                          : 'text-[#335947] hover:bg-[#ECF7F1] dark:text-[#9EC0AE] dark:hover:bg-[#162E23]'
-                      }`}
-                    >
-                      {dt === 'all'
-                        ? t.facturesTabAll
-                        : dt === 'bl'
-                        ? t.facturesTabBl
-                        : t.facturesTabFc}
-                    </button>
-                  ))}
-                </div>
               </div>
 
               {/* Toolbar: Search + Filters + Report Toggle + Print + Excel Export */}
@@ -2298,7 +1934,6 @@ export function PosSalesModal({
                         type="button"
                         onClick={() => {
                           setSearchQuery('');
-                          setDocTypeFilter('all');
                           setFilterFrom('');
                           setFilterTo('');
                           setFilterProductId('');
@@ -2566,7 +2201,7 @@ export function PosSalesModal({
                   {filteredInvoices.map((inv) => {
                     const items = getInvoiceLineItems(inv);
                     const isCopy = (inv.printCount || 0) > 0;
-                    const isBl = (inv.documentType || 'facture') === 'bl';
+                    const docLabel = inv.blNumber || inv.invoiceNumber;
 
                     return (
                       <div
@@ -2575,25 +2210,13 @@ export function PosSalesModal({
                       >
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                            <span
-                              className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
-                                isBl
-                                  ? 'border border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-amber-950/40 dark:text-amber-200'
-                                  : 'border border-[#115E3B]/35 bg-[#ECF7F1] text-[#115E3B] dark:border-[#10B981]/35 dark:bg-[#132B20] dark:text-[#34D399]'
-                              }`}
-                            >
-                              {isBl ? t.posBlBadge : t.posFactureBadge}
+                            <span className="rounded-lg border border-amber-500/35 bg-amber-50 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-800 dark:border-amber-400/35 dark:bg-amber-950/40 dark:text-amber-200">
+                              {t.posBlBadge}
                             </span>
 
                             <span className="font-mono-code text-sm font-bold text-[#115E3B] dark:text-[#34D399]">
-                              {inv.invoiceNumber}
+                              {docLabel}
                             </span>
-
-                            {!isBl && inv.blNumber && (
-                              <span className="font-mono-code text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                                ({t.posConvertedFromBlPrefix} {inv.blNumber})
-                              </span>
-                            )}
 
                             <span aria-hidden="true" className="text-[#6B8A79]">
                               ·
@@ -2682,24 +2305,6 @@ export function PosSalesModal({
                           </span>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {isBl && onConvertBlToInvoice && perms.canConvertBl && (
-                              <button
-                                type="button"
-                                disabled={convertingId === inv.id}
-                                onClick={async () => {
-                                  setConvertingId(inv.id);
-                                  try {
-                                    await onConvertBlToInvoice(inv.id);
-                                  } finally {
-                                    setConvertingId(null);
-                                  }
-                                }}
-                                className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-xs font-bold text-white hover:bg-[#0D4A2E] disabled:opacity-60 whitespace-nowrap dark:bg-[#10B981] dark:text-[#052E1C]"
-                              >
-                                <FileCheck2 className="h-3.5 w-3.5" />
-                                <span>{t.posConvertToInvoice}</span>
-                              </button>
-                            )}
 
                             <button
                               type="button"
@@ -2907,7 +2512,6 @@ export function PosSalesModal({
                           <option value="rent">{expenseCategoryLabel('rent', lang)}</option>
                           <option value="transport">{expenseCategoryLabel('transport', lang)}</option>
                           <option value="RETOUR">RETOUR</option>
-                          <option value="AVOIR">AVOIR</option>
                           <option value="other">{expenseCategoryLabel('other', lang)}</option>
                         </select>
                       </div>
@@ -2955,7 +2559,6 @@ export function PosSalesModal({
                         >
                           <option value="all">{t.facturesTabAll}</option>
                           <option value="BL">BL</option>
-                          <option value="FAC">FAC</option>
                           <option value="B de crédit">B de crédit</option>
                           <option value="autres">autres</option>
                         </select>
@@ -3196,75 +2799,40 @@ export function PosSalesModal({
                     {t.posNoMatchingCustomer}
                   </p>
                 ) : (
-                  filteredCustomers.map((c) => {
-                    const cStats = computeCustomerCreditStats(c);
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setCustomerId(c.id);
-                          setCustomerName(c.name);
-                          setCustomerPhone(c.phone);
-                          setCustomerAddress(c.address || c.city || '');
-                          setCustomerModalOpen(false);
-                          if (cStats.status === 'approaching' || cStats.status === 'exceeded') {
-                            onNotify?.(
-                              formatCreditLimitAlertMessage(c, cStats, currency, lang),
-                              'warning'
-                            );
-                          }
-                        }}
-                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-xs hover:bg-[#ECF7F1] dark:hover:bg-[#132B20] ${
-                          customerId === c.id ? 'bg-[#ECF7F1] dark:bg-[#132B20]' : ''
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div>
-                            <span className="font-mono-code font-bold text-[#115E3B] dark:text-[#34D399]">
-                              {c.code}
-                            </span>{' '}
-                            <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
-                              {c.name}
-                            </span>
-                          </div>
-                          {cStats.creditLimitMad > 0 && (
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px]">
-                              <span
-                                className={`tabular-nums font-semibold ${
-                                  cStats.status === 'exceeded'
-                                    ? 'text-red-700 dark:text-red-300'
-                                    : cStats.status === 'approaching'
-                                    ? 'text-amber-800 dark:text-amber-300'
-                                    : 'text-[#335947] dark:text-[#9EC0AE]'
-                                }`}
-                              >
-                                {t.creditWalletTab}: {formatCurrency(cStats.usedCreditMad, currency, lang)} /{' '}
-                                {formatCurrency(cStats.creditLimitMad, currency, lang)} (
-                                {formatNumber(Math.min(999, cStats.utilizationPct), lang)}%)
-                              </span>
-                            </div>
-                          )}
+                  filteredCustomers.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setCustomerId(c.id);
+                        setCustomerName(c.name);
+                        setCustomerPhone(c.phone);
+                        setCustomerAddress(c.address || c.city || '');
+                        setCustomerModalOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-xs hover:bg-[#ECF7F1] dark:hover:bg-[#132B20] ${
+                        customerId === c.id ? 'bg-[#ECF7F1] dark:bg-[#132B20]' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div>
+                          <span className="font-mono-code font-bold text-[#115E3B] dark:text-[#34D399]">
+                            {c.code}
+                          </span>{' '}
+                          <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                            {c.name}
+                          </span>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {(cStats.status === 'approaching' || cStats.status === 'exceeded') && (
-                            <AlertTriangle
-                              className={`h-4 w-4 shrink-0 ${
-                                cStats.status === 'exceeded'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-amber-600 dark:text-amber-300'
-                              }`}
-                            />
-                          )}
-                          {c.phone && (
-                            <span className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                              {c.phone}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {c.phone && (
+                          <span className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                            {c.phone}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ))
                 )}
               </div>
             </div>
@@ -3293,7 +2861,7 @@ export function PosSalesModal({
                     {t.posPaymentModalTitle}
                   </h3>
                   <p className="text-[11px] text-[#335947] dark:text-[#9EC0AE]">
-                    {currentPosDocLabel} · {customerName.trim() || t.posWalkInShort} · {cartTotalUnits}{' '}
+                    {currentBlLabel} · {customerName.trim() || t.posWalkInShort} · {cartTotalUnits}{' '}
                     {t.articlesUnit}
                   </p>
                 </div>
@@ -3318,38 +2886,7 @@ export function PosSalesModal({
                     {formatNumber(cartGrandTotalDisplay, lang)} {currency}
                   </span>
                 </div>
-                {posDocumentType === 'facture' && (
-                  <div className="mt-2 space-y-0.5 border-t border-[#115E3B]/20 pt-2 text-[11px] tabular-nums text-[#335947] dark:text-[#9EC0AE]">
-                    <div className="flex justify-between">
-                      <span>TOTAL T.V.A. 20 % =</span>
-                      <strong>{formatNumber(Math.round(cartGrandTotalDisplay * 0.2 * 100) / 100, lang)} {currency}</strong>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>TOTAL H.T. =</span>
-                      <strong>{formatNumber(Math.round((cartGrandTotalDisplay - cartGrandTotalDisplay * 0.2) * 100) / 100, lang)} {currency}</strong>
-                    </div>
-                    <div className="flex justify-between font-bold text-[#115E3B] dark:text-[#34D399]">
-                      <span>TOTAL GÉNÉRAL =</span>
-                      <span>{formatNumber(cartGrandTotalDisplay, lang)} {currency}</span>
-                    </div>
-                  </div>
-                )}
               </div>
-
-              {posDocumentType === 'facture' && (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                    {t.posCustomerAddressLabel}
-                  </label>
-                  <input
-                    type="text"
-                    value={customerAddress}
-                    onChange={(e) => setCustomerAddress(e.target.value)}
-                    placeholder={t.posCustomerAddressLabel}
-                    className={inputClass}
-                  />
-                </div>
-              )}
 
               {/* Payment Mode Switcher: Simple vs Combined */}
               <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -3459,190 +2996,6 @@ export function PosSalesModal({
                   </div>
                 </div>
               )}
-
-              {/* Live Credit Limit Alert Banner during Transaction / Checkout */}
-              {selectedCustomer &&
-                projectedCreditStats &&
-                projectedCreditStats.creditLimitMad > 0 &&
-                (projectedCreditStats.status === 'approaching' ||
-                  projectedCreditStats.status === 'exceeded') && (
-                  <div
-                    className={`space-y-1 rounded-2xl border p-3.5 text-xs ${
-                      projectedCreditStats.status === 'exceeded'
-                        ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-200'
-                        : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 font-bold">
-                      <AlertTriangle className="h-4 w-4 shrink-0" />
-                      <span>
-                        {projectedCreditStats.status === 'exceeded'
-                          ? t.creditAlertBannerExceededTitle
-                          : t.creditAlertBannerApproachingTitle}
-                      </span>
-                    </div>
-                    <p className="tabular-nums leading-relaxed">
-                      {pendingCreditMad > 0
-                        ? `${t.creditAlertTransactionNotice} ${formatNumber(Math.min(999, projectedCreditStats.utilizationPct), lang)}% (${formatCurrency(projectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(projectedCreditStats.creditLimitMad, currency, lang)}).`
-                        : `${t.creditAlertAlreadyHighNotice} (${formatNumber(Math.min(999, projectedCreditStats.utilizationPct), lang)}% · ${formatCurrency(projectedCreditStats.projectedUsedMad, currency, lang)} / ${formatCurrency(projectedCreditStats.creditLimitMad, currency, lang)}).`}
-                    </p>
-                    {!projectedCreditStats.hasCollateralCheck && (
-                      <p className="text-[11px] font-semibold opacity-90">
-                        {t.creditConditionNoCollateralWarn}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-              {/* Required Check / Bill of Exchange / Card Portfolio Capture */}
-              {activeInstrumentTypes.map(({ type: instType, amountDisplay }) => {
-                const draft = instrumentDrafts[instType];
-                const isCard = instType === 'card';
-                const heading =
-                  instType === 'check'
-                    ? t.portfolioTypeCheck
-                    : instType === 'bill_of_exchange'
-                    ? t.portfolioTypeBillOfExchange
-                    : t.portfolioTypeCard;
-
-                const updateField = (field: keyof InstrumentDraft, val: string) => {
-                  setInstrumentDrafts((prev) => ({
-                    ...prev,
-                    [instType]: {
-                      ...prev[instType],
-                      [field]: val,
-                    },
-                  }));
-                };
-
-                return (
-                  <div
-                    key={instType}
-                    className="space-y-2.5 rounded-2xl border border-[#115E3B]/30 bg-[#ECF7F1]/70 p-3.5 dark:border-[#10B981]/30 dark:bg-[#132B20]/60"
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-[#DCE7E0] pb-2 dark:border-[#1E3A2D]">
-                      <div className="flex items-center gap-2">
-                        <Wallet className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
-                        <span className="text-xs font-extrabold text-[#0B1F16] dark:text-[#F2F9F5]">
-                          {heading} — {t.posInstrumentSectionTitle}
-                        </span>
-                      </div>
-                      <span className="tabular-nums text-xs font-extrabold text-[#115E3B] dark:text-[#34D399]">
-                        {formatNumber(amountDisplay, lang)} {currency}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {isCard ? t.portfolioBankCardLabel : `${t.portfolioBankLabel} *`}
-                        </label>
-                        <input
-                          type="text"
-                          required={!isCard}
-                          value={draft.bankName}
-                          onChange={(e) => updateField('bankName', e.target.value)}
-                          placeholder={isCard ? 'Visa / Mastercard / CMI / CIH...' : 'Attijariwafa, BP, BMCE...'}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {isCard ? `${t.portfolioCardNumberLabel} *` : `${t.portfolioNumberLabel} *`}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={draft.instrumentNumber}
-                          onChange={(e) => updateField('instrumentNumber', e.target.value)}
-                          placeholder={isCard ? 'Ex: **** 4821 / Auth #104' : 'Ex: CHQ-904812'}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {isCard ? `${t.portfolioCardHolderLabel} *` : `${t.portfolioHolderLabel} *`}
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={draft.holderName}
-                          onChange={(e) => updateField('holderName', e.target.value)}
-                          placeholder={customerName.trim() || t.customerNamePlaceholder}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {t.portfolioCustomerPhoneLabel}
-                        </label>
-                        <input
-                          type="tel"
-                          value={draft.customerPhone}
-                          onChange={(e) => updateField('customerPhone', e.target.value)}
-                          placeholder={customerPhone.trim() || t.customerPhonePlaceholder}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {t.portfolioBlNumberLabel}
-                        </label>
-                        <input
-                          type="text"
-                          value={draft.blNumber}
-                          onChange={(e) => updateField('blNumber', e.target.value)}
-                          placeholder={currentBlLabel}
-                          className={`${inputClass} font-mono-code font-bold`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {t.portfolioAmountLabel} ({currency})
-                        </label>
-                        <input
-                          type="text"
-                          readOnly
-                          value={formatNumber(amountDisplay, lang)}
-                          className={`${inputClass} tabular-nums font-bold opacity-85`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {t.portfolioReceiptDateLabel}
-                        </label>
-                        <input
-                          type="date"
-                          value={draft.receiptDate}
-                          onChange={(e) => updateField('receiptDate', e.target.value)}
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                          {isCard
-                            ? t.portfolioCardSettlementDateLabel
-                            : `${t.portfolioDueDateLabel} *`}
-                        </label>
-                        <input
-                          type="date"
-                          required={!isCard}
-                          value={draft.dueDate}
-                          onChange={(e) => updateField('dueDate', e.target.value)}
-                          className={inputClass}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
@@ -3860,11 +3213,6 @@ export function PosSalesModal({
                             <span className="font-mono-code rounded-md bg-[#ECF7F1] px-2 py-0.5 text-xs font-bold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
                               {blNumDisplay}
                             </span>
-                            {inv.documentType === 'facture' && inv.invoiceNumber !== blNumDisplay && (
-                              <span className="font-mono-code text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                                ({inv.invoiceNumber})
-                              </span>
-                            )}
                             <span className="tabular-nums text-xs font-medium text-[#335947] dark:text-[#9EC0AE]">
                               {inv.saleDate}
                             </span>
@@ -3988,7 +3336,6 @@ export function PosSalesModal({
         invoices={invoices}
         cashVouchers={cashVouchers}
         creditSlips={creditSlips}
-        salesQuotes={salesQuotes}
         returnSlips={returnSlips}
         onClose={() => setActiveCaisseOp('none')}
         onCreateCashVoucher={
@@ -3999,13 +3346,6 @@ export function PosSalesModal({
           onCreateCreditSlip || (() => Promise.reject(new Error('Not configured')))
         }
         onDeleteCreditSlip={onDeleteCreditSlip || (async () => {})}
-        onConvertCreditSlipsToInvoice={
-          onConvertCreditSlipsToInvoice || (() => Promise.reject(new Error('Not configured')))
-        }
-        onCreateSalesQuote={
-          onCreateSalesQuote || (() => Promise.reject(new Error('Not configured')))
-        }
-        onDeleteSalesQuote={onDeleteSalesQuote || (async () => {})}
         onCreateReturnSlip={
           onCreateReturnSlip || (() => Promise.reject(new Error('Not configured')))
         }
