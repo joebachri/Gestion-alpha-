@@ -47,6 +47,8 @@ import type {
   SalesQuotePayload,
   SecurityOverview,
   SecurityPolicy,
+  Shipment,
+  ShipmentPayload,
   ShopSettings,
   Supplier,
   SupplierGalleryPayload,
@@ -83,6 +85,7 @@ import {
   localCreatePurchaseOrder,
   localCreateReturnSlip,
   localCreateSalesQuote,
+  localCreateShipment,
   localCreateSupplier,
   localCreateUser,
   localCreateWarehouse,
@@ -102,6 +105,7 @@ import {
   localDeletePurchaseOrder,
   localDeleteReturnSlip,
   localDeleteSalesQuote,
+  localDeleteShipment,
   localDeleteSupplier,
   localDeleteSupplierGalleryImage,
   localDeleteSupplierPurchase,
@@ -110,6 +114,7 @@ import {
   localExportFullBackupZip,
   localClearSecurityEvents,
   localClearSecurityLockouts,
+  localCreateVendorChallenge,
   localGetAuthStatus,
   localGetProductDigitalFile,
   localGetProductDigitalFileByQr,
@@ -129,6 +134,7 @@ import {
   localListPurchaseOrders,
   localListReturnSlips,
   localListSalesQuotes,
+  localListShipments,
   localListSuppliers,
   localListUsers,
   localListWarehouses,
@@ -147,10 +153,13 @@ import {
   localUpdateProduct,
   localUpdatePurchase,
   localUpdateSecurityPolicy,
+  localUpdateShipment,
   localUpdateSupplier,
   localUpdateSupplierPurchase,
   localUpdateUser,
+  localUpdateVendorConfig,
   localUpdateWarehouse,
+  localVendorRecoverAdminPassword,
 } from './storage';
 import { getExchangeRates, setExchangeRates } from './currency';
 import { buildDigitalFileFromQrSnapshot } from './qr';
@@ -190,7 +199,8 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
     !input.startsWith('/api/auth/login') &&
     !input.startsWith('/api/auth/admin/unlock') &&
     !input.startsWith('/api/auth/admin/login') &&
-    !input.startsWith('/api/auth/admin/recover')
+    !input.startsWith('/api/auth/admin/recover') &&
+    !input.startsWith('/api/auth/admin/vendor-recover')
   ) {
     if (sentToken && inMemoryAuthToken === sentToken) {
       inMemoryAuthToken = '';
@@ -360,6 +370,70 @@ export async function updateAdminSecurityApi(payload: {
   });
   await throwIfHttpError(res, 'ADMIN_UPDATE_FAILED');
   return (await res.json()) as { ok: true; recoveryKey?: string; auth: AuthSessionInfo };
+}
+
+export async function createVendorRecoveryChallengeApi(): Promise<{
+  ok: true;
+  challengeCode: string;
+  edition: string;
+  installId: string;
+  expiresAt: string;
+}> {
+  if (isNative()) {
+    return localCreateVendorChallenge();
+  }
+  const res = await apiFetch('/api/auth/admin/vendor-challenge', {
+    method: 'POST',
+  });
+  await throwIfHttpError(res, 'VENDOR_RECOVERY_NOT_CONFIGURED');
+  return (await res.json()) as {
+    ok: true;
+    challengeCode: string;
+    edition: string;
+    installId: string;
+    expiresAt: string;
+  };
+}
+
+export async function vendorRecoverAdminPasswordApi(payload: {
+  unlockCode: string;
+  newPassword: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localVendorRecoverAdminPassword(payload);
+  }
+  const res = await apiFetch('/api/auth/admin/vendor-recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'INVALID_VENDOR_UNLOCK_CODE');
+  const data = (await res.json()) as {
+    ok: true;
+    token: string;
+    recoveryKey: string;
+    auth: AuthSessionInfo;
+  };
+  if (data.token) setAuthToken(data.token);
+  return data;
+}
+
+export async function updateVendorRecoveryConfigApi(payload: {
+  currentPassword?: string;
+  publicKey?: string;
+  edition?: string;
+  supportWhatsapp?: string;
+}): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localUpdateVendorConfig(payload);
+  }
+  const res = await apiFetch('/api/auth/admin/vendor-config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'VENDOR_CONFIG_FAILED');
+  return (await res.json()) as { ok: true; auth: AuthSessionInfo };
 }
 
 export async function loginUserApi(payload: {
@@ -1723,6 +1797,67 @@ export async function deleteReturnSlipApi(id: string): Promise<void> {
   }
   const res = await apiFetch(`/api/return-slips/${id}`, { method: 'DELETE' });
   await throwIfHttpError(res, 'Return slip delete failed');
+}
+
+// --- Shipments / Bons d'expédition (EXP) ---
+export async function fetchShipmentsApi(filters?: {
+  invoiceId?: string;
+  productId?: string;
+  status?: string;
+  carrier?: string;
+}): Promise<{ shipments: Shipment[] }> {
+  if (isNative()) return localListShipments(filters);
+  try {
+    const params = new URLSearchParams();
+    if (filters?.invoiceId) params.set('invoiceId', filters.invoiceId);
+    if (filters?.productId) params.set('productId', filters.productId);
+    if (filters?.status) params.set('status', filters.status);
+    if (filters?.carrier) params.set('carrier', filters.carrier);
+    const qs = params.toString();
+    const res = await apiFetch(qs ? `/api/shipments?${qs}` : '/api/shipments');
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
+    if (!res.ok) throw new Error('HTTP error');
+    return (await res.json()) as { shipments: Shipment[] };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
+    return localListShipments(filters);
+  }
+}
+
+export async function createShipmentApi(
+  payload: ShipmentPayload
+): Promise<{ shipment: Shipment }> {
+  if (isNative()) return localCreateShipment(payload);
+  const res = await apiFetch('/api/shipments', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'Shipment creation failed');
+  return (await res.json()) as { shipment: Shipment };
+}
+
+export async function updateShipmentApi(
+  id: string,
+  payload: Partial<ShipmentPayload>
+): Promise<{ shipment: Shipment }> {
+  if (isNative()) return localUpdateShipment(id, payload);
+  const res = await apiFetch(`/api/shipments/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'Shipment update failed');
+  return (await res.json()) as { shipment: Shipment };
+}
+
+export async function deleteShipmentApi(id: string): Promise<void> {
+  if (isNative()) {
+    await localDeleteShipment(id);
+    return;
+  }
+  const res = await apiFetch(`/api/shipments/${id}`, { method: 'DELETE' });
+  await throwIfHttpError(res, 'Shipment delete failed');
 }
 
 // --- Anti-Intrusion Security Shield ---

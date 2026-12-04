@@ -60,6 +60,12 @@ import type {
   SavedPrinterProfile,
   SecurityOverview,
   SecurityPolicy,
+  Shipment,
+  ShipmentItem,
+  ShipmentPayload,
+  ShippingCarrier,
+  ShippingLinkType,
+  ShippingStatus,
   ShopSettings,
   Supplier,
   SupplierCategory,
@@ -74,6 +80,14 @@ import type {
   Warehouse,
   WarehousePayload,
 } from '../types';
+import {
+  computeVendorPublicKeyFingerprintWeb,
+  getBuiltInVendorPublicKey,
+  getDefaultAppEdition,
+  normalizeVendorPublicKeyStorageString,
+  sanitizeEditionLabel,
+  verifyVendorUnlockCodeWeb,
+} from './vendorRecoveryCrypto';
 import {
   buildBackupFilename,
   createBackupManifest,
@@ -95,7 +109,7 @@ import ceramicImg from '../assets/images/antique_fez_ceramic_1794787509914.jpg';
 import teaServiceImg from '../assets/images/antique_silver_tea_service_1794787510384.jpg';
 
 const DB_NAME = 'gestion_antiquites_db';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 const STORE_PRODUCTS = 'products';
 const STORE_SETTINGS = 'settings';
 const STORE_CUSTOMERS = 'customers';
@@ -112,6 +126,7 @@ const STORE_CASH_VOUCHERS = 'cash_vouchers';
 const STORE_CREDIT_SLIPS = 'credit_slips';
 const STORE_SALES_QUOTES = 'sales_quotes';
 const STORE_RETURN_SLIPS = 'return_slips';
+const STORE_SHIPMENTS = 'shipments';
 const STORE_BRANCHES = 'branches';
 const STORE_USERS = 'users';
 
@@ -167,6 +182,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_RETURN_SLIPS)) {
         db.createObjectStore(STORE_RETURN_SLIPS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_SHIPMENTS)) {
+        db.createObjectStore(STORE_SHIPMENTS, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORE_BRANCHES)) {
         db.createObjectStore(STORE_BRANCHES, { keyPath: 'id' });
@@ -2879,7 +2897,8 @@ export async function localExportFullBackupZip(options?: {
     creditSlips,
     salesQuotes,
     returnSlips,
-    rawShopSettings,
+    shipments,
+    rawShopSettingsAll,
     settings,
   ] = await Promise.all([
     getAllFromStore<Product>(db, STORE_PRODUCTS),
@@ -2899,9 +2918,27 @@ export async function localExportFullBackupZip(options?: {
     getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS),
     getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES),
     getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS),
+    getAllFromStore<Shipment>(db, STORE_SHIPMENTS),
     getAllFromStore<{ key: string; value: string }>(db, STORE_SETTINGS),
     localGetSettings(),
   ]);
+
+  const LOCAL_SENSITIVE_SETTING_KEYS = new Set([
+    'admin_password_hash',
+    'admin_password_salt',
+    'admin_recovery_question',
+    'admin_recovery_answer_hash',
+    'admin_recovery_answer_salt',
+    'admin_recovery_key_hash',
+    'admin_recovery_key_salt',
+    'vendor_install_id',
+    'vendor_active_challenge_hash',
+    'vendor_active_challenge_exp',
+    'vendor_active_challenge_edition',
+  ]);
+  const rawShopSettings = rawShopSettingsAll.filter(
+    (entry) => !LOCAL_SENSITIVE_SETTING_KEYS.has(entry.key)
+  );
 
   const normalizedProducts = products.map(normalizeProductRecord);
   const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
@@ -2922,6 +2959,7 @@ export async function localExportFullBackupZip(options?: {
     creditSlips,
     salesQuotes,
     returnSlips,
+    shipments,
     settings,
     rawShopSettings,
     uiPreferences:
@@ -2972,8 +3010,35 @@ export async function localRestoreFullBackupZip(
     STORE_CREDIT_SLIPS,
     STORE_SALES_QUOTES,
     STORE_RETURN_SLIPS,
+    STORE_SHIPMENTS,
     STORE_SETTINGS,
   ];
+
+  const LOCAL_PRESERVED_SECURITY_KEYS = [
+    'admin_password_hash',
+    'admin_password_salt',
+    'admin_recovery_question',
+    'admin_recovery_answer_hash',
+    'admin_recovery_answer_salt',
+    'admin_recovery_key_hash',
+    'admin_recovery_key_salt',
+    'vendor_install_id',
+    'vendor_recovery_public_key',
+    'vendor_app_edition',
+    'vendor_support_whatsapp',
+    'vendor_active_challenge_hash',
+    'vendor_active_challenge_exp',
+    'vendor_active_challenge_edition',
+    'security_policy',
+  ] as const;
+  const LOCAL_PRESERVED_SET = new Set<string>(LOCAL_PRESERVED_SECURITY_KEYS);
+  const existingSettings = await getAllFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS
+  );
+  const preservedSecurityEntries = existingSettings.filter((entry) =>
+    LOCAL_PRESERVED_SET.has(entry.key)
+  );
 
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeNames, 'readwrite');
@@ -3059,10 +3124,16 @@ export async function localRestoreFullBackupZip(
     for (const ret of payload.returnSlips || []) {
       returnStore.put(ret);
     }
+    const shipmentsStore = tx.objectStore(STORE_SHIPMENTS);
+    for (const sh of payload.shipments || []) {
+      shipmentsStore.put(sh);
+    }
 
     const settingsStore = tx.objectStore(STORE_SETTINGS);
     for (const entry of payload.rawShopSettings || []) {
-      settingsStore.put({ key: entry.key, value: entry.value ?? '' });
+      if (!LOCAL_PRESERVED_SET.has(entry.key)) {
+        settingsStore.put({ key: entry.key, value: entry.value ?? '' });
+      }
     }
     const s = payload.settings;
     if (s) {
@@ -3099,6 +3170,9 @@ export async function localRestoreFullBackupZip(
         key: 'lastAutoBackupAt',
         value: s.lastAutoBackupAt ?? '',
       });
+    }
+    for (const preserved of preservedSecurityEntries) {
+      settingsStore.put({ key: preserved.key, value: preserved.value ?? '' });
     }
     settingsStore.put({ key: 'seeded', value: '1' });
 
@@ -3183,11 +3257,12 @@ export async function localCreatePurchaseOrder(
   };
   await putInStore(db, STORE_PURCHASE_ORDERS, purchaseOrder);
 
-  if (purchaseOrder.paymentMethod === 'check' || purchaseOrder.paymentMethod === 'bill_of_exchange') {
+  const legacyPay = String(purchaseOrder.paymentMethod);
+  if (legacyPay === 'check' || legacyPay === 'bill_of_exchange') {
     const inst = payload.paymentInstrument;
     const instrument: PaymentInstrument = {
       id: crypto.randomUUID ? crypto.randomUUID() : `pi-${Date.now()}`,
-      instrumentType: purchaseOrder.paymentMethod,
+      instrumentType: legacyPay as PaymentInstrumentType,
       invoiceId: purchaseOrder.id,
       invoiceNumber: purchaseOrder.bcNumber,
       blNumber: purchaseOrder.bcNumber,
@@ -3839,6 +3914,196 @@ export async function localDeleteReturnSlip(id: string): Promise<void> {
   await deleteFromStore(db, STORE_RETURN_SLIPS, id);
 }
 
+// --- Local CRUD for Shipments (EXP) ---
+const VALID_LOCAL_CARRIERS = new Set<ShippingCarrier>([
+  'ctm',
+  'cashplus',
+  'chaabicash',
+  'wafacash_amana',
+  'public_transport',
+  'transport_company',
+  'other',
+]);
+const VALID_LOCAL_SHIPPING_STATUSES = new Set<ShippingStatus>([
+  'preparing',
+  'shipped',
+  'delivered',
+]);
+
+export async function localListShipments(filters?: {
+  invoiceId?: string;
+  productId?: string;
+  status?: string;
+  carrier?: string;
+}): Promise<{ shipments: Shipment[] }> {
+  const db = await openDb();
+  let rows = await getAllFromStore<Shipment>(db, STORE_SHIPMENTS);
+  if (filters?.invoiceId) {
+    rows = rows.filter((r) => r.invoiceId === filters.invoiceId);
+  }
+  if (filters?.productId) {
+    rows = rows.filter((r) => r.items.some((it) => it.productId === filters.productId));
+  }
+  if (filters?.status) {
+    rows = rows.filter((r) => r.status === filters.status);
+  }
+  if (filters?.carrier) {
+    rows = rows.filter((r) => r.carrier === filters.carrier);
+  }
+  rows.sort(
+    (a, b) =>
+      (b.shippingDate || '').localeCompare(a.shippingDate || '') ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+  return { shipments: rows };
+}
+
+export async function localCreateShipment(
+  payload: ShipmentPayload
+): Promise<{ shipment: Shipment }> {
+  const db = await openDb();
+  const existing = await getAllFromStore<Shipment>(db, STORE_SHIPMENTS);
+  const now = new Date().toISOString();
+  const shippingDate = (payload.shippingDate || now.slice(0, 10)).trim();
+  const carrier: ShippingCarrier = VALID_LOCAL_CARRIERS.has(payload.carrier)
+    ? payload.carrier
+    : 'ctm';
+  const status: ShippingStatus =
+    payload.status && VALID_LOCAL_SHIPPING_STATUSES.has(payload.status)
+      ? payload.status
+      : 'preparing';
+  const linkType: ShippingLinkType = payload.linkType === 'product' ? 'product' : 'bl';
+
+  let invoiceId = (payload.invoiceId || '').trim();
+  let blNumber = (payload.blNumber || '').trim();
+  let customerId = (payload.customerId || '').trim();
+  let recipientName = (payload.recipientName || '').trim();
+  let recipientAddress = (payload.recipientAddress || '').trim();
+  let recipientPhone = (payload.recipientPhone || '').trim();
+  let items: ShipmentItem[] = Array.isArray(payload.items)
+    ? payload.items
+        .map((it) => ({
+          productId: (it.productId || '').trim(),
+          productCode: (it.productCode || '').trim(),
+          productName: (it.productName || '').trim(),
+          quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+        }))
+        .filter((it) => Boolean(it.productId || it.productName))
+    : [];
+
+  if (linkType === 'bl' && invoiceId) {
+    const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, invoiceId);
+    if (inv) {
+      blNumber = blNumber || inv.blNumber || inv.invoiceNumber;
+      customerId = customerId || inv.customerId || '';
+      if (!recipientName) recipientName = inv.customerName || '';
+      if (!recipientPhone) recipientPhone = inv.customerPhone || '';
+      if (!recipientAddress) recipientAddress = inv.customerAddress || '';
+      if (items.length === 0) {
+        items =
+          inv.items && inv.items.length > 0
+            ? inv.items.map((it) => ({
+                productId: it.productId,
+                productCode: it.productCode,
+                productName: it.productName,
+                quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+              }))
+            : inv.productId || inv.productName
+            ? [
+                {
+                  productId: inv.productId,
+                  productCode: inv.productCode,
+                  productName: inv.productName,
+                  quantity: Math.max(1, Math.floor(Number(inv.quantity) || 1)),
+                },
+              ]
+            : [];
+      }
+    }
+  }
+
+  const shipmentNumber = generateMonthlyDocNumber(
+    'EXP',
+    existing.map((s) => s.shipmentNumber),
+    shippingDate
+  );
+
+  const shipment: Shipment = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `exp-${Date.now()}`,
+    shipmentNumber,
+    shippingDate,
+    carrier,
+    carrierName: (payload.carrierName || '').trim(),
+    trackingNumber: (payload.trackingNumber || '').trim(),
+    status,
+    linkType,
+    invoiceId,
+    blNumber,
+    customerId,
+    recipientName,
+    recipientAddress,
+    recipientPhone,
+    items,
+    notes: (payload.notes || '').trim(),
+    createdAt: now,
+    updatedAt: now,
+    ...getLocalAuditStamp(),
+  };
+
+  await putInStore(db, STORE_SHIPMENTS, shipment);
+  return { shipment };
+}
+
+export async function localUpdateShipment(
+  id: string,
+  payload: Partial<ShipmentPayload>
+): Promise<{ shipment: Shipment }> {
+  const db = await openDb();
+  const existing = await getFromStore<Shipment>(db, STORE_SHIPMENTS, id);
+  if (!existing) throw new Error('Shipment not found');
+  const now = new Date().toISOString();
+  const updated: Shipment = {
+    ...existing,
+    shippingDate: payload.shippingDate?.trim() || existing.shippingDate,
+    carrier:
+      payload.carrier && VALID_LOCAL_CARRIERS.has(payload.carrier)
+        ? payload.carrier
+        : existing.carrier,
+    carrierName:
+      typeof payload.carrierName === 'string' ? payload.carrierName.trim() : existing.carrierName,
+    trackingNumber:
+      typeof payload.trackingNumber === 'string'
+        ? payload.trackingNumber.trim()
+        : existing.trackingNumber,
+    status:
+      payload.status && VALID_LOCAL_SHIPPING_STATUSES.has(payload.status)
+        ? payload.status
+        : existing.status,
+    recipientName:
+      typeof payload.recipientName === 'string' && payload.recipientName.trim()
+        ? payload.recipientName.trim()
+        : existing.recipientName,
+    recipientAddress:
+      typeof payload.recipientAddress === 'string'
+        ? payload.recipientAddress.trim()
+        : existing.recipientAddress,
+    recipientPhone:
+      typeof payload.recipientPhone === 'string'
+        ? payload.recipientPhone.trim()
+        : existing.recipientPhone,
+    notes: typeof payload.notes === 'string' ? payload.notes.trim() : existing.notes,
+    items: Array.isArray(payload.items) ? payload.items : existing.items,
+    updatedAt: now,
+  };
+  await putInStore(db, STORE_SHIPMENTS, updated);
+  return { shipment: updated };
+}
+
+export async function localDeleteShipment(id: string): Promise<void> {
+  const db = await openDb();
+  await deleteFromStore(db, STORE_SHIPMENTS, id);
+}
+
 // --- Local Multi-Branch, Multi-User & Admin Protection (Capacitor / Offline fallback) ---
 
 async function hashLocalSecret(
@@ -3918,6 +4183,91 @@ async function ensureDefaultLocalBranch(db: IDBDatabase): Promise<Branch> {
   return created;
 }
 
+async function getOrCreateLocalVendorInstallId(db: IDBDatabase): Promise<string> {
+  const existing = (
+    await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'vendor_install_id')
+  )?.value
+    ?.trim()
+    .toUpperCase();
+  if (existing && /^[A-Z0-9-]{8,32}$/.test(existing)) {
+    return existing;
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+  const installId = `GA-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_install_id', value: installId });
+  return installId;
+}
+
+async function getLocalEffectiveVendorInfo(db: IDBDatabase): Promise<{
+  publicKeyRaw: string;
+  normalizedPublicKey: string;
+  pinnedByEnv: boolean;
+  fingerprint: string;
+  edition: string;
+  installId: string;
+  supportWhatsapp: string;
+}> {
+  const builtIn = getBuiltInVendorPublicKey();
+  const storedPub =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'vendor_recovery_public_key'
+      )
+    )?.value || '';
+  const rawCandidate = builtIn || storedPub;
+  const normalizedPublicKey = normalizeVendorPublicKeyStorageString(rawCandidate) || '';
+  const fingerprint = normalizedPublicKey
+    ? await computeVendorPublicKeyFingerprintWeb(normalizedPublicKey)
+    : '';
+  const storedEdition =
+    (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'vendor_app_edition'))
+      ?.value || '';
+  const edition = storedEdition.trim()
+    ? sanitizeEditionLabel(storedEdition)
+    : getDefaultAppEdition();
+  const supportWhatsapp = (
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'vendor_support_whatsapp'
+      )
+    )?.value || ''
+  ).trim();
+  const installId = await getOrCreateLocalVendorInstallId(db);
+  return {
+    publicKeyRaw: rawCandidate,
+    normalizedPublicKey,
+    pinnedByEnv: Boolean(builtIn),
+    fingerprint,
+    edition,
+    installId,
+    supportWhatsapp,
+  };
+}
+
+async function sha256HexLocal(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function safeEqualHexLocal(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
   const db = await openDb();
   const defBranch = await ensureDefaultLocalBranch(db);
@@ -3930,6 +4280,7 @@ export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
   const adminHash = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_password_hash'))?.value || '';
   const recoveryQuestion = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_question'))?.value || '';
   const adminConfigured = Boolean(adminHash);
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
 
   let activeUser: AppUser | null = null;
   if (localAuthState.authenticated && localAuthState.userId) {
@@ -3968,6 +4319,12 @@ export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
   return {
     adminConfigured,
     adminRecoveryQuestion: recoveryQuestion,
+    vendorRecoveryConfigured: Boolean(vendorInfo.normalizedPublicKey),
+    vendorPublicKeyPinnedByEnv: vendorInfo.pinnedByEnv,
+    vendorPublicKeyFingerprint: vendorInfo.fingerprint,
+    vendorAppEdition: vendorInfo.edition,
+    vendorInstallId: vendorInfo.installId,
+    vendorSupportWhatsapp: vendorInfo.supportWhatsapp,
     multiUserActive: usersRaw.length > 0,
     authenticated: localAuthState.authenticated,
     adminUnlocked: localAuthState.adminUnlocked || !adminConfigured,
@@ -4497,7 +4854,216 @@ export async function localClearSecurityEvents(): Promise<{ ok: true }> {
   return { ok: true };
 }
 
+export async function localCreateVendorChallenge(): Promise<{
+  ok: true;
+  challengeCode: string;
+  edition: string;
+  installId: string;
+  expiresAt: string;
+}> {
+  const db = await openDb();
+  const adminHash =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'admin_password_hash'
+      )
+    )?.value || '';
+  if (!adminHash) throw new Error('ADMIN_NOT_CONFIGURED');
 
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  if (!vendorInfo.normalizedPublicKey) {
+    throw new Error('VENDOR_RECOVERY_NOT_CONFIGURED');
+  }
 
+  const nonceBytes = crypto.getRandomValues(new Uint8Array(8));
+  const nonce = Array.from(nonceBytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+  const exp = Math.floor(Date.now() / 1000) + 1800;
+  const nonceHash = await sha256HexLocal(nonce);
 
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_active_challenge_hash', value: nonceHash });
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_active_challenge_exp', value: String(exp) });
+  await putInStore(db, STORE_SETTINGS, {
+    key: 'vendor_active_challenge_edition',
+    value: vendorInfo.edition,
+  });
 
+  const challengeCode = `CH1.${vendorInfo.edition}.${vendorInfo.installId}.${nonce}.${exp}`;
+  return {
+    ok: true,
+    challengeCode,
+    edition: vendorInfo.edition,
+    installId: vendorInfo.installId,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  };
+}
+
+export async function localVendorRecoverAdminPassword(payload: {
+  unlockCode: string;
+  newPassword: string;
+}): Promise<{ ok: true; token: string; recoveryKey: string; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const adminHash =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'admin_password_hash'
+      )
+    )?.value || '';
+  if (!adminHash) throw new Error('ADMIN_NOT_CONFIGURED');
+
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  if (!vendorInfo.normalizedPublicKey) {
+    throw new Error('VENDOR_RECOVERY_NOT_CONFIGURED');
+  }
+
+  const newPassword = typeof payload.newPassword === 'string' ? payload.newPassword : '';
+  const policy = await readLocalSecurityPolicy(db);
+  if (newPassword.length < 4) throw new Error('PASSWORD_TOO_SHORT');
+  if (newPassword.length > 256) throw new Error('PASSWORD_TOO_LONG');
+  if (
+    policy.requireStrongPasswords &&
+    !(newPassword.length >= 8 && /[A-Za-z]/.test(newPassword) && /\d/.test(newPassword))
+  ) {
+    throw new Error('WEAK_PASSWORD');
+  }
+
+  const storedHash =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'vendor_active_challenge_hash'
+      )
+    )?.value || '';
+  const storedExp = Number(
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'vendor_active_challenge_exp'
+      )
+    )?.value || '0'
+  );
+  const storedEdition = sanitizeEditionLabel(
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'vendor_active_challenge_edition'
+      )
+    )?.value || vendorInfo.edition
+  );
+
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const verification = await verifyVendorUnlockCodeWeb({
+    publicKeyInput: vendorInfo.normalizedPublicKey,
+    edition: storedEdition,
+    installId: vendorInfo.installId,
+    unlockCode: payload.unlockCode || '',
+  });
+
+  if (
+    !verification.ok ||
+    !storedHash ||
+    !storedExp ||
+    verification.exp !== storedExp ||
+    nowUnix > storedExp
+  ) {
+    throw new Error('INVALID_VENDOR_UNLOCK_CODE');
+  }
+
+  const candidateNonceHash = await sha256HexLocal(verification.nonce);
+  if (!safeEqualHexLocal(candidateNonceHash, storedHash)) {
+    throw new Error('INVALID_VENDOR_UNLOCK_CODE');
+  }
+
+  const pwd = await hashLocalSecret(newPassword);
+  const newRecoveryKey = generateLocalRecoveryKey();
+  const keyHash = await hashLocalSecret(newRecoveryKey.toUpperCase());
+
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_hash', value: pwd.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_password_salt', value: pwd.salt });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_hash', value: keyHash.hash });
+  await putInStore(db, STORE_SETTINGS, { key: 'admin_recovery_key_salt', value: keyHash.salt });
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_active_challenge_hash', value: '' });
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_active_challenge_exp', value: '' });
+  await putInStore(db, STORE_SETTINGS, { key: 'vendor_active_challenge_edition', value: '' });
+
+  const defBranch = await ensureDefaultLocalBranch(db);
+  localAuthState = {
+    authenticated: true,
+    userId: localAuthState.userId || 'admin',
+    userName: localAuthState.userName || 'Administrateur',
+    isAdmin: localAuthState.userId ? localAuthState.isAdmin : true,
+    adminUnlocked: true,
+    branchId: localAuthState.branchId || defBranch.id,
+    branchName: localAuthState.branchName || defBranch.name,
+  };
+
+  return {
+    ok: true,
+    token: 'local-session',
+    recoveryKey: newRecoveryKey,
+    auth: await localGetAuthStatus(),
+  };
+}
+
+export async function localUpdateVendorConfig(payload: {
+  currentPassword?: string;
+  publicKey?: string;
+  edition?: string;
+  supportWhatsapp?: string;
+}): Promise<{ ok: true; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const hash =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'admin_password_hash'
+      )
+    )?.value || '';
+  const salt =
+    (
+      await getFromStore<{ key: string; value: string }>(
+        db,
+        STORE_SETTINGS,
+        'admin_password_salt'
+      )
+    )?.value || '';
+  if (hash && !(await verifyLocalSecret(payload.currentPassword || '', hash, salt))) {
+    throw new Error('INVALID_ADMIN_PASSWORD');
+  }
+
+  const builtIn = getBuiltInVendorPublicKey();
+  if (!builtIn && typeof payload.publicKey === 'string' && payload.publicKey.trim()) {
+    const normalized = normalizeVendorPublicKeyStorageString(payload.publicKey);
+    if (!normalized) {
+      throw new Error('INVALID_VENDOR_PUBLIC_KEY');
+    }
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'vendor_recovery_public_key',
+      value: normalized,
+    });
+  }
+
+  if (typeof payload.edition === 'string' && payload.edition.trim()) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'vendor_app_edition',
+      value: sanitizeEditionLabel(payload.edition),
+    });
+  }
+  if (typeof payload.supportWhatsapp === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'vendor_support_whatsapp',
+      value: payload.supportWhatsapp.trim().slice(0, 40),
+    });
+  }
+
+  return { ok: true, auth: await localGetAuthStatus() };
+}

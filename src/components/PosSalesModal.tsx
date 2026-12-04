@@ -9,7 +9,6 @@ import {
   CreditCard,
   Download,
   Edit3,
-  FileCheck2,
   FileSpreadsheet,
   FileText,
   Filter,
@@ -23,6 +22,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Truck,
   UserCheck,
   UserPlus,
   Users,
@@ -47,6 +47,7 @@ import type {
   PurchasePaymentMethod,
   ReturnSlip,
   ReturnSlipPayload,
+  Shipment,
   ShopSettings,
   UserPermissions,
   Warehouse,
@@ -62,6 +63,7 @@ import { openCashDrawer } from '../utils/printer';
 import { buildReportSpec, executeReportOutput } from '../utils/printReports';
 import {
   expenseCategoryLabel,
+  getShippingStatusLabel,
   printDailyCashBalanceDocument,
   type DailyCashBalanceReportData,
 } from '../utils/businessDocsPrint';
@@ -115,6 +117,9 @@ interface PosSalesModalProps {
   onDeleteCreditSlip?: (id: string) => Promise<void>;
   onCreateReturnSlip?: (payload: ReturnSlipPayload) => Promise<ReturnSlip>;
   onDeleteReturnSlip?: (id: string) => Promise<void>;
+  shipments?: Shipment[];
+  onOpenShipments?: () => void;
+  onShipInvoice?: (invoice: PosInvoice) => void;
 }
 
 interface CartLineItem {
@@ -128,7 +133,40 @@ interface CartLineItem {
 }
 
 type DailyPreset = 'today' | 'morning' | 'afternoon' | 'week' | 'month' | 'custom';
-type SplitMethod = 'cash' | 'check' | 'bill_of_exchange' | 'card' | 'credit';
+type SplitMethod =
+  | 'cash'
+  | 'wafacash'
+  | 'cashplus'
+  | 'chaabicash'
+  | 'baridcash'
+  | 'damancash'
+  | 'transfer'
+  | 'card'
+  | 'credit';
+
+const SPLIT_METHOD_LIST: SplitMethod[] = [
+  'cash',
+  'wafacash',
+  'cashplus',
+  'chaabicash',
+  'baridcash',
+  'damancash',
+  'transfer',
+  'card',
+  'credit',
+];
+
+const EMPTY_SPLIT_AMOUNTS: Record<SplitMethod, string> = {
+  cash: '',
+  wafacash: '',
+  cashplus: '',
+  chaabicash: '',
+  baridcash: '',
+  damancash: '',
+  transfer: '',
+  card: '',
+  credit: '',
+};
 
 function formatBlCode(seq: number, dateStr?: string): string {
   const safe = Math.max(1, Math.floor(Number(seq) || 1));
@@ -200,6 +238,9 @@ export function PosSalesModal({
   onDeleteCreditSlip,
   onCreateReturnSlip,
   onDeleteReturnSlip,
+  shipments = [],
+  onOpenShipments,
+  onShipInvoice,
 }: PosSalesModalProps) {
   const t = translations[lang];
   const isCaisseMode = initialView === 'caisse';
@@ -263,15 +304,23 @@ export function PosSalesModal({
   const [singlePaymentMethod, setSinglePaymentMethod] =
     useState<Exclude<PurchasePaymentMethod, 'mixed'>>('cash');
   const [splitAmounts, setSplitAmounts] = useState<Record<SplitMethod, string>>({
-    cash: '',
-    check: '',
-    bill_of_exchange: '',
-    card: '',
-    credit: '',
+    ...EMPTY_SPLIT_AMOUNTS,
   });
   const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
+  const [createShipmentAfterBl, setCreateShipmentAfterBl] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const shipmentsByInvoiceId = useMemo(() => {
+    const map = new Map<string, Shipment[]>();
+    for (const sh of shipments) {
+      if (!sh.invoiceId) continue;
+      const list = map.get(sh.invoiceId) || [];
+      list.push(sh);
+      map.set(sh.invoiceId, list);
+    }
+    return map;
+  }, [shipments]);
 
   // Daily Cash Register Summary Modal (item 0)
   const [dailySummaryOpen, setDailySummaryOpen] = useState(false);
@@ -329,7 +378,7 @@ export function PosSalesModal({
     setPaymentModalOpen(false);
     setPaymentMode('single');
     setSinglePaymentMethod('cash');
-    setSplitAmounts({ cash: '', check: '', bill_of_exchange: '', card: '', credit: '' });
+    setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
     setSaleDate(todayStr);
     setNotes('');
     setDailySummaryOpen(false);
@@ -510,13 +559,17 @@ export function PosSalesModal({
         : allSalesRows.filter((r) => r.key === salesCatFilter);
     const salesTotal = salesRows.reduce((s, r) => s + r.total, 0);
 
-    // Mode de paiement (chèque, carte de crédit, lettre de change, espèces, virement, autre)
+    // Mode de paiement (espèces, transferts agence, carte, virement, crédit, autre)
     const payBuckets: Record<string, { qnt: number; total: number }> = {
-      check: { qnt: 0, total: 0 },
-      card: { qnt: 0, total: 0 },
-      bill_of_exchange: { qnt: 0, total: 0 },
       cash: { qnt: 0, total: 0 },
+      wafacash: { qnt: 0, total: 0 },
+      cashplus: { qnt: 0, total: 0 },
+      chaabicash: { qnt: 0, total: 0 },
+      baridcash: { qnt: 0, total: 0 },
+      damancash: { qnt: 0, total: 0 },
+      card: { qnt: 0, total: 0 },
       transfer: { qnt: 0, total: 0 },
+      credit: { qnt: 0, total: 0 },
       other: { qnt: 0, total: 0 },
     };
     for (const inv of dayInvoices) {
@@ -535,12 +588,16 @@ export function PosSalesModal({
       }
     }
     const payDefs: Array<{ key: string; designation: string }> = [
-      { key: 'check', designation: 'chèque' },
-      { key: 'card', designation: 'carte de crédit' },
-      { key: 'bill_of_exchange', designation: 'lettre de change' },
-      { key: 'cash', designation: 'espèces' },
-      { key: 'transfer', designation: 'virement' },
-      { key: 'other', designation: 'autre' },
+      { key: 'cash', designation: t.paymentCash },
+      { key: 'wafacash', designation: t.paymentWafacash },
+      { key: 'cashplus', designation: t.paymentCashplus },
+      { key: 'chaabicash', designation: t.paymentChaabicash },
+      { key: 'baridcash', designation: t.paymentBaridcash },
+      { key: 'damancash', designation: t.paymentDamancash },
+      { key: 'card', designation: t.paymentCard },
+      { key: 'transfer', designation: t.paymentTransfer },
+      { key: 'credit', designation: t.paymentCredit },
+      { key: 'other', designation: t.paymentOther },
     ];
     const allPaymentRows = payDefs.map((d) => ({
       key: d.key,
@@ -843,6 +900,11 @@ export function PosSalesModal({
 
   const paymentLabel = (method: string) => {
     if (method === 'transfer') return t.paymentTransfer;
+    if (method === 'wafacash') return t.paymentWafacash;
+    if (method === 'cashplus') return t.paymentCashplus;
+    if (method === 'chaabicash') return t.paymentChaabicash;
+    if (method === 'baridcash') return t.paymentBaridcash;
+    if (method === 'damancash') return t.paymentDamancash;
     if (method === 'check') return t.paymentCheck;
     if (method === 'bill_of_exchange') return t.paymentBillOfExchange;
     if (method === 'card') return t.paymentCard;
@@ -972,7 +1034,7 @@ export function PosSalesModal({
 
   const splitSumDisplay =
     Math.round(
-      (['cash', 'check', 'bill_of_exchange', 'card', 'credit'] as SplitMethod[]).reduce(
+      SPLIT_METHOD_LIST.reduce(
         (s, m) => s + Math.max(0, Number(splitAmounts[m]) || 0),
         0
       ) * 100
@@ -998,9 +1060,7 @@ export function PosSalesModal({
     let breakdown: PosPaymentSplit[] | undefined;
 
     if (paymentMode === 'mixed') {
-      const entries: PosPaymentSplit[] = (
-        ['cash', 'check', 'bill_of_exchange', 'card', 'credit'] as SplitMethod[]
-      )
+      const entries: PosPaymentSplit[] = SPLIT_METHOD_LIST
         .map((m) => ({
           method: m,
           amountDisplay: Math.max(0, Number(splitAmounts[m]) || 0),
@@ -1051,6 +1111,7 @@ export function PosSalesModal({
         source: 'pos_manual',
       });
 
+      const shouldCreateShipment = createShipmentAfterBl;
       if (created) {
         setLastCreatedInvoice(created);
         setCartItems([]);
@@ -1059,7 +1120,8 @@ export function PosSalesModal({
         setCustomerPhone('');
         setCustomerAddress('');
         setNotes('');
-        setSplitAmounts({ cash: '', check: '', bill_of_exchange: '', card: '', credit: '' });
+        setCreateShipmentAfterBl(false);
+        setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
         setPaymentModalOpen(false);
         setPriceEditMode(false);
 
@@ -1069,6 +1131,10 @@ export function PosSalesModal({
           await onPrintPosTicket(created);
         } else if (onPrintInvoice) {
           await onPrintInvoice(created, false);
+        }
+
+        if (shouldCreateShipment && perms.canManageShipments && onShipInvoice) {
+          onShipInvoice(created);
         }
       }
     } catch (err) {
@@ -1241,16 +1307,35 @@ export function PosSalesModal({
                   const freshLast =
                     invoices.find((i) => i.id === lastCreatedInvoice.id) || lastCreatedInvoice;
                   const lastIsCopy = Boolean((freshLast.printCount || 0) > 0);
+                  const lastLinkedShipments = shipmentsByInvoiceId.get(freshLast.id) || [];
                   return (
                     <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#10B981]/35 bg-[#ECF7F1] px-4 py-2.5 text-xs dark:border-[#10B981]/30 dark:bg-[#132B20]">
-                      <div className="flex items-center gap-2 font-semibold text-[#115E3B] dark:text-[#34D399]">
+                      <div className="flex flex-wrap items-center gap-2 font-semibold text-[#115E3B] dark:text-[#34D399]">
                         <CheckCircle2 className="h-4 w-4 shrink-0" />
                         <span>
                           {t.posSoldReceiptBadge} · {freshLast.invoiceNumber} (
                           {formatCurrency(freshLast.totalPrice, currency, lang)})
                         </span>
+                        {lastLinkedShipments.map((sh) => (
+                          <span
+                            key={sh.id}
+                            className="font-mono-code rounded-md border border-sky-500/35 bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                          >
+                            {sh.shipmentNumber} · {getShippingStatusLabel(sh.status, lang)}
+                          </span>
+                        ))}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {perms.canManageShipments && onShipInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => onShipInvoice(freshLast)}
+                            className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-50 px-2.5 font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                          >
+                            <Truck className="h-3.5 w-3.5" />
+                            <span>{t.shipmentsShipActionBtn}</span>
+                          </button>
+                        )}
                         {onPrintInvoice && (
                           <button
                             type="button"
@@ -1395,11 +1480,12 @@ export function PosSalesModal({
                   </div>
                 </div>
 
-                {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Retour */}
+                {/* Caisse Commercial Operations Strip: Bon de caisse (BCSS), Bon de crédit (BCRT), Retour, Expédition (EXP) */}
                 {(perms.canManageCashVouchers ||
                   perms.canManageCreditSlips ||
-                  perms.canManageReturns) && (
-                  <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  perms.canManageReturns ||
+                  (perms.canManageShipments && Boolean(onOpenShipments))) && (
+                  <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
                     {perms.canManageCashVouchers && (
                       <button
                         type="button"
@@ -1428,6 +1514,16 @@ export function PosSalesModal({
                       >
                         <RotateCcw className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
                         <span>{t.returnsButton}</span>
+                      </button>
+                    )}
+                    {perms.canManageShipments && onOpenShipments && (
+                      <button
+                        type="button"
+                        onClick={onOpenShipments}
+                        className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-50/75 px-3 text-xs font-bold text-sky-900 hover:border-sky-600 hover:bg-sky-100 dark:border-sky-400/35 dark:bg-sky-950/35 dark:text-sky-200"
+                      >
+                        <Truck className="h-3.5 w-3.5 text-sky-700 dark:text-sky-300" />
+                        <span>{t.shipmentsCaisseButton}</span>
                       </button>
                     )}
                   </div>
@@ -1776,13 +1872,7 @@ export function PosSalesModal({
                       disabled={cartItems.length === 0 || submitting}
                       onClick={() => {
                         setErrorMsg('');
-                        setSplitAmounts({
-                          cash: '',
-                          check: '',
-                          bill_of_exchange: '',
-                          card: '',
-                          credit: '',
-                        });
+                        setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
                         setPaymentModalOpen(true);
                       }}
                       className="col-span-2 flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 py-2 text-center text-xs font-extrabold text-white hover:bg-[#0D4A2E] disabled:opacity-50 sm:col-span-1 dark:bg-[#10B981] dark:text-[#052E1C]"
@@ -2234,6 +2324,14 @@ export function PosSalesModal({
                                 </span>
                               </>
                             )}
+                            {(shipmentsByInvoiceId.get(inv.id) || []).map((sh) => (
+                              <span
+                                key={sh.id}
+                                className="font-mono-code rounded-md border border-sky-500/35 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                              >
+                                {sh.shipmentNumber} · {getShippingStatusLabel(sh.status, lang)}
+                              </span>
+                            ))}
                           </div>
 
                           {/* Line items */}
@@ -2305,6 +2403,17 @@ export function PosSalesModal({
                           </span>
 
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {perms.canManageShipments && onShipInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => onShipInvoice(inv)}
+                                title={t.shipmentsShipActionBtn}
+                                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-50 px-2.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                              >
+                                <Truck className="h-3.5 w-3.5" />
+                                <span>{t.shipmentsShipActionBtn}</span>
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -2603,12 +2712,16 @@ export function PosSalesModal({
                           className="min-h-[34px] rounded-lg border border-[#DCE7E0] bg-white px-2 text-xs text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
                         >
                           <option value="all">{t.facturesTabAll}</option>
-                          <option value="check">chèque</option>
-                          <option value="card">carte de crédit</option>
-                          <option value="bill_of_exchange">lettre de change</option>
-                          <option value="cash">espèces</option>
-                          <option value="transfer">virement</option>
-                          <option value="other">autre</option>
+                          <option value="cash">{t.paymentCash}</option>
+                          <option value="wafacash">{t.paymentWafacash}</option>
+                          <option value="cashplus">{t.paymentCashplus}</option>
+                          <option value="chaabicash">{t.paymentChaabicash}</option>
+                          <option value="baridcash">{t.paymentBaridcash}</option>
+                          <option value="damancash">{t.paymentDamancash}</option>
+                          <option value="card">{t.paymentCard}</option>
+                          <option value="transfer">{t.paymentTransfer}</option>
+                          <option value="credit">{t.paymentCredit}</option>
+                          <option value="other">{t.paymentOther}</option>
                         </select>
                       </div>
                       <div className="overflow-hidden rounded-xl border border-[#DCE7E0] bg-white dark:border-[#1E3A2D] dark:bg-[#0F2119]">
@@ -2919,11 +3032,14 @@ export function PosSalesModal({
                   {(
                     [
                       ['cash', t.paymentCash, Banknote],
+                      ['wafacash', t.paymentWafacash, Banknote],
+                      ['cashplus', t.paymentCashplus, Banknote],
+                      ['chaabicash', t.paymentChaabicash, Banknote],
+                      ['baridcash', t.paymentBaridcash, Banknote],
+                      ['damancash', t.paymentDamancash, Banknote],
                       ['card', t.paymentCard, CreditCard],
-                      ['check', t.paymentCheck, Receipt],
-                      ['bill_of_exchange', t.paymentBillOfExchange, FileCheck2],
-                      ['credit', t.paymentCredit, FileText],
                       ['transfer', t.paymentTransfer, Landmark],
+                      ['credit', t.paymentCredit, FileText],
                       ['other', t.paymentOther, FileText],
                     ] as const
                   ).map(([pm, label, Icon]) => {
@@ -2950,9 +3066,13 @@ export function PosSalesModal({
                   {(
                     [
                       ['cash', t.paymentCash],
+                      ['wafacash', t.paymentWafacash],
+                      ['cashplus', t.paymentCashplus],
+                      ['chaabicash', t.paymentChaabicash],
+                      ['baridcash', t.paymentBaridcash],
+                      ['damancash', t.paymentDamancash],
+                      ['transfer', t.paymentTransfer],
                       ['card', t.paymentCard],
-                      ['check', t.paymentCheck],
-                      ['bill_of_exchange', t.paymentBillOfExchange],
                       ['credit', t.paymentCredit],
                     ] as const
                   ).map(([method, label]) => (
@@ -3022,6 +3142,19 @@ export function PosSalesModal({
                   />
                 </div>
               </div>
+
+              {perms.canManageShipments && onShipInvoice && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-sky-500/30 bg-sky-50/75 px-3.5 py-2.5 text-xs font-semibold text-sky-900 dark:border-sky-400/30 dark:bg-sky-950/30 dark:text-sky-200">
+                  <input
+                    type="checkbox"
+                    checked={createShipmentAfterBl}
+                    onChange={(e) => setCreateShipmentAfterBl(e.target.checked)}
+                    className="h-4 w-4 rounded border-sky-400 text-[#115E3B] focus:ring-[#115E3B]"
+                  />
+                  <Truck className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-300" />
+                  <span>{t.shipmentsCreateAfterBlCheckbox}</span>
+                </label>
+              )}
 
               {errorMsg && (
                 <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -3224,6 +3357,14 @@ export function PosSalesModal({
                                 · {t.posBlHistoryPrintedCount} ({inv.printCount})
                               </span>
                             )}
+                            {(shipmentsByInvoiceId.get(inv.id) || []).map((sh) => (
+                              <span
+                                key={sh.id}
+                                className="font-mono-code rounded-md border border-sky-500/35 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                              >
+                                {sh.shipmentNumber}
+                              </span>
+                            ))}
                           </div>
 
                           <div className="space-y-0.5">
@@ -3272,7 +3413,17 @@ export function PosSalesModal({
                             {formatCurrency(inv.totalPrice, currency, lang)}
                           </span>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {perms.canManageShipments && onShipInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => onShipInvoice(inv)}
+                                className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-50 px-2.5 text-xs font-bold text-sky-800 hover:bg-sky-100 whitespace-nowrap dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                              >
+                                <Truck className="h-3.5 w-3.5 shrink-0" />
+                                <span>{t.shipmentsShipActionBtn}</span>
+                              </button>
+                            )}
                             {onPrintInvoice && (
                               <button
                                 type="button"

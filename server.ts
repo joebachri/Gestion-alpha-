@@ -19,6 +19,11 @@ import type {
   SecurityOverview,
   SecurityPolicy,
   SecuritySeverity,
+  Shipment,
+  ShipmentItem,
+  ShippingCarrier,
+  ShippingLinkType,
+  ShippingStatus,
   UserGender,
   UserPermissions,
 } from './src/types.ts';
@@ -342,6 +347,31 @@ interface ReturnSlipRow {
   total_amount: number;
   notes: string;
   created_at: string;
+  created_by_user_id?: string;
+  created_by_user_name?: string;
+  branch_id?: string;
+  branch_name?: string;
+}
+
+interface ShipmentRow {
+  id: string;
+  shipment_number: string;
+  shipping_date: string;
+  carrier: string;
+  carrier_name: string;
+  tracking_number: string;
+  status: string;
+  link_type: string;
+  invoice_id: string;
+  bl_number: string;
+  customer_id: string;
+  recipient_name: string;
+  recipient_address: string;
+  recipient_phone: string;
+  items_json: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
   created_by_user_id?: string;
   created_by_user_name?: string;
   branch_id?: string;
@@ -929,6 +959,27 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS shipments (
+    id TEXT PRIMARY KEY,
+    shipment_number TEXT UNIQUE NOT NULL,
+    shipping_date TEXT NOT NULL,
+    carrier TEXT NOT NULL DEFAULT 'ctm',
+    carrier_name TEXT NOT NULL DEFAULT '',
+    tracking_number TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'preparing',
+    link_type TEXT NOT NULL DEFAULT 'bl',
+    invoice_id TEXT NOT NULL DEFAULT '',
+    bl_number TEXT NOT NULL DEFAULT '',
+    customer_id TEXT NOT NULL DEFAULT '',
+    recipient_name TEXT NOT NULL DEFAULT '',
+    recipient_address TEXT NOT NULL DEFAULT '',
+    recipient_phone TEXT NOT NULL DEFAULT '',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS branches (
     id TEXT PRIMARY KEY,
     code TEXT UNIQUE NOT NULL,
@@ -1155,6 +1206,7 @@ const AUDIT_TABLES = [
   'credit_slips',
   'sales_quotes',
   'return_slips',
+  'shipments',
   'customer_purchases',
   'customer_credit_transactions',
   'supplier_purchases',
@@ -1278,6 +1330,136 @@ function isAdminConfigured(): boolean {
   const salt = getShopSetting('admin_password_salt');
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   return Boolean((hash && salt) || envPass);
+}
+
+declare const __VENDOR_RECOVERY_PUBLIC_KEY__: string;
+declare const __DEFAULT_APP_EDITION__: string;
+
+function sanitizeEditionLabelNode(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 24);
+  return cleaned || 'ALPHA';
+}
+
+function getBuiltInVendorPublicKeyNode(): string {
+  const fromEnv = (process.env.VENDOR_RECOVERY_PUBLIC_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+  if (typeof __VENDOR_RECOVERY_PUBLIC_KEY__ !== 'undefined') {
+    return String(__VENDOR_RECOVERY_PUBLIC_KEY__ || '').trim();
+  }
+  return '';
+}
+
+function getDefaultAppEditionNode(): string {
+  const fromEnv = (process.env.APP_EDITION_LABEL || '').trim();
+  if (fromEnv) return sanitizeEditionLabelNode(fromEnv);
+  if (typeof __DEFAULT_APP_EDITION__ !== 'undefined' && String(__DEFAULT_APP_EDITION__ || '').trim()) {
+    return sanitizeEditionLabelNode(__DEFAULT_APP_EDITION__);
+  }
+  return 'ALPHA';
+}
+
+function parseVendorPublicKeyNode(rawInput: string): {
+  keyObj: crypto.KeyObject;
+  normalizedGapub: string;
+  fingerprint: string;
+} | null {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+  try {
+    let spkiBuf: Buffer;
+    if (trimmed.includes('BEGIN PUBLIC KEY')) {
+      const b64 = trimmed
+        .replace(/-----BEGIN PUBLIC KEY-----/g, '')
+        .replace(/-----END PUBLIC KEY-----/g, '')
+        .replace(/\s+/g, '');
+      spkiBuf = Buffer.from(b64, 'base64');
+    } else {
+      const clean = trimmed.startsWith('GAPUB1.')
+        ? trimmed.slice('GAPUB1.'.length).trim()
+        : trimmed;
+      if (!/^[A-Za-z0-9_-]{60,220}$/.test(clean)) return null;
+      spkiBuf = Buffer.from(clean, 'base64url');
+    }
+    if (spkiBuf.length < 40 || spkiBuf.length > 160) return null;
+    const keyObj = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+    if (
+      keyObj.type !== 'public' ||
+      keyObj.asymmetricKeyType !== 'ec' ||
+      keyObj.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    ) {
+      return null;
+    }
+    const canonicalSpki = keyObj.export({ format: 'der', type: 'spki' }) as Buffer;
+    const normalizedGapub = `GAPUB1.${canonicalSpki.toString('base64url')}`;
+    const fingerprint = `SHA256:${crypto
+      .createHash('sha256')
+      .update(canonicalSpki)
+      .digest('hex')
+      .slice(0, 12)
+      .toUpperCase()}`;
+    return { keyObj, normalizedGapub, fingerprint };
+  } catch {
+    return null;
+  }
+}
+
+function getEffectiveVendorPublicKeyInfo(): {
+  parsed: ReturnType<typeof parseVendorPublicKeyNode>;
+  pinnedByEnv: boolean;
+} {
+  const builtIn = getBuiltInVendorPublicKeyNode();
+  if (builtIn) {
+    const parsedBuiltIn = parseVendorPublicKeyNode(builtIn);
+    if (parsedBuiltIn) {
+      return { parsed: parsedBuiltIn, pinnedByEnv: true };
+    }
+  }
+  const stored = getShopSetting('vendor_recovery_public_key');
+  return {
+    parsed: stored ? parseVendorPublicKeyNode(stored) : null,
+    pinnedByEnv: false,
+  };
+}
+
+function getEffectiveAppEditionNode(): string {
+  const stored = getShopSetting('vendor_app_edition');
+  if (stored.trim()) return sanitizeEditionLabelNode(stored);
+  return getDefaultAppEditionNode();
+}
+
+function getOrCreateVendorInstallIdNode(): string {
+  const existing = getShopSetting('vendor_install_id').trim().toUpperCase();
+  if (/^[A-F0-9]{8,16}$/.test(existing)) return existing;
+  const generated = crypto.randomBytes(4).toString('hex').toUpperCase();
+  setShopSetting('vendor_install_id', generated);
+  return generated;
+}
+
+function parseVendorUnlockCodeNode(rawCode: string): {
+  nonce: string;
+  exp: number;
+  sigBuf: Buffer;
+} | null {
+  const compact = String(rawCode || '').replace(/\s+/g, '').trim();
+  const parts = compact.split('.');
+  if (parts.length !== 4 || parts[0].toUpperCase() !== 'OK1') return null;
+  const nonce = parts[1].toUpperCase();
+  const exp = Number(parts[2]);
+  const sigB64 = parts[3];
+  if (!/^[A-F0-9]{12,32}$/.test(nonce)) return null;
+  if (!Number.isInteger(exp) || exp <= 0) return null;
+  if (!/^[A-Za-z0-9_-]{80,120}$/.test(sigB64)) return null;
+  try {
+    const sigBuf = Buffer.from(sigB64, 'base64url');
+    if (sigBuf.length !== 64) return null;
+    return { nonce, exp, sigBuf };
+  } catch {
+    return null;
+  }
 }
 
 function verifyAdminPassword(candidate: string): boolean {
@@ -2152,6 +2334,13 @@ function generateNextReturnNumber(
   return generateMonthlyDocNumber(prefix, rows.map((r) => r.return_number), dateStr);
 }
 
+function generateNextShipmentNumber(dateStr?: string): string {
+  const rows = db
+    .prepare('SELECT shipment_number FROM shipments')
+    .all() as Array<{ shipment_number: string }>;
+  return generateMonthlyDocNumber('EXP', rows.map((r) => r.shipment_number), dateStr);
+}
+
 function generateNextWarehouseCode(): string {
   const rows = db.prepare("SELECT code FROM warehouses WHERE code LIKE 'WH%'").all() as Array<{ code: string }>;
   let maxNum = 0;
@@ -2580,6 +2769,59 @@ function mapReturnSlipRow(row: ReturnSlipRow) {
     totalAmount: Number(row.total_amount) || 0,
     notes: row.notes || '',
     createdAt: row.created_at,
+    createdByUserId: row.created_by_user_id || '',
+    createdByUserName: row.created_by_user_name || '',
+    branchId: row.branch_id || '',
+    branchName: row.branch_name || '',
+  };
+}
+
+const VALID_SHIPPING_CARRIERS = new Set<ShippingCarrier>([
+  'ctm',
+  'cashplus',
+  'chaabicash',
+  'wafacash_amana',
+  'public_transport',
+  'transport_company',
+  'other',
+]);
+
+const VALID_SHIPPING_STATUSES = new Set<ShippingStatus>(['preparing', 'shipped', 'delivered']);
+
+function mapShipmentRow(row: ShipmentRow): Shipment {
+  const carrier: ShippingCarrier = VALID_SHIPPING_CARRIERS.has(row.carrier as ShippingCarrier)
+    ? (row.carrier as ShippingCarrier)
+    : 'other';
+  const status: ShippingStatus = VALID_SHIPPING_STATUSES.has(row.status as ShippingStatus)
+    ? (row.status as ShippingStatus)
+    : 'preparing';
+  const linkType: ShippingLinkType = row.link_type === 'product' ? 'product' : 'bl';
+  const rawItems = safeParseJsonArray<Record<string, unknown>>(row.items_json);
+  const items: ShipmentItem[] = rawItems.map((it) => ({
+    productId: typeof it?.productId === 'string' ? it.productId : '',
+    productCode: typeof it?.productCode === 'string' ? it.productCode : '',
+    productName: typeof it?.productName === 'string' ? it.productName : '',
+    quantity: Math.max(1, Math.floor(Number(it?.quantity) || 1)),
+  }));
+  return {
+    id: row.id,
+    shipmentNumber: row.shipment_number,
+    shippingDate: row.shipping_date,
+    carrier,
+    carrierName: row.carrier_name || '',
+    trackingNumber: row.tracking_number || '',
+    status,
+    linkType,
+    invoiceId: row.invoice_id || '',
+    blNumber: row.bl_number || '',
+    customerId: row.customer_id || '',
+    recipientName: row.recipient_name || '',
+    recipientAddress: row.recipient_address || '',
+    recipientPhone: row.recipient_phone || '',
+    items,
+    notes: row.notes || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
     createdByUserId: row.created_by_user_id || '',
     createdByUserName: row.created_by_user_name || '',
     branchId: row.branch_id || '',
@@ -3940,6 +4182,11 @@ async function startServer() {
             }
           : null;
 
+    const vendorKeyInfo = getEffectiveVendorPublicKeyInfo();
+    const vendorInstallId = getOrCreateVendorInstallIdNode();
+    const vendorAppEdition = getEffectiveAppEditionNode();
+    const vendorSupportWhatsapp = getShopSetting('vendor_support_whatsapp');
+
     return {
       adminConfigured: isAdminConfigured(),
       adminRecoveryQuestion: getShopSetting('admin_recovery_question'),
@@ -3951,6 +4198,12 @@ async function startServer() {
       activeBranchName: ctx.branchName || defBranch.name,
       branches,
       usersSummary: activeUsers,
+      vendorRecoveryConfigured: Boolean(vendorKeyInfo.parsed),
+      vendorPublicKeyPinnedByEnv: vendorKeyInfo.pinnedByEnv,
+      vendorPublicKeyFingerprint: vendorKeyInfo.parsed?.fingerprint || '',
+      vendorAppEdition,
+      vendorInstallId,
+      vendorSupportWhatsapp,
     };
   };
 
@@ -4013,6 +4266,8 @@ async function startServer() {
         '/auth/admin/unlock',
         '/auth/admin/lock',
         '/auth/admin/recover',
+        '/auth/admin/vendor-challenge',
+        '/auth/admin/vendor-recover',
         '/auth/admin/login',
       ].includes(routePath)
     ) {
@@ -4076,6 +4331,12 @@ async function startServer() {
     }
     if (method === 'POST' && routePath === '/cash-vouchers') {
       return Boolean(perms.canManageCashVouchers);
+    }
+    if (
+      (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
+      (routePath === '/shipments' || routePath.startsWith('/shipments/'))
+    ) {
+      return Boolean(perms.canManageShipments);
     }
     if (method === 'POST' && routePath === '/auth/switch-branch') {
       return Boolean(perms.canSwitchBranch);
@@ -4244,6 +4505,7 @@ async function startServer() {
       const isAdminOnlyRoute =
         (method === 'PUT' && routePath === '/settings') ||
         (routePath === '/auth/admin/update' && method === 'PUT') ||
+        (routePath === '/auth/admin/vendor-config' && method === 'PUT') ||
         ((method === 'POST' || method === 'PUT' || method === 'DELETE') &&
           (routePath === '/branches' || routePath.startsWith('/branches/'))) ||
         (routePath === '/users' || routePath.startsWith('/users/')) ||
@@ -4815,6 +5077,255 @@ async function startServer() {
     res.json({
       ok: true,
       recoveryKey,
+      auth: buildAuthStatusPayload(cur),
+    });
+  });
+
+  app.post('/api/auth/admin/vendor-challenge', (_req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const vendorKeyInfo = getEffectiveVendorPublicKeyInfo();
+    if (!vendorKeyInfo.parsed) {
+      res.status(400).json({ error: 'VENDOR_RECOVERY_NOT_CONFIGURED' });
+      return;
+    }
+    const installId = getOrCreateVendorInstallIdNode();
+    const edition = getEffectiveAppEditionNode();
+    const nonce = crypto.randomBytes(8).toString('hex').toUpperCase();
+    const exp = Math.floor(Date.now() / 1000) + 1800; // 30 minutes validity
+    const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex');
+
+    const tx = db.transaction(() => {
+      setShopSetting('vendor_active_challenge_hash', nonceHash);
+      setShopSetting('vendor_active_challenge_exp', String(exp));
+      setShopSetting('vendor_active_challenge_edition', edition);
+    });
+    tx();
+
+    const challengeCode = `CH1.${edition}.${installId}.${nonce}.${exp}`;
+    res.json({
+      ok: true,
+      challengeCode,
+      edition,
+      installId,
+      expiresAt: new Date(exp * 1000).toISOString(),
+    });
+  });
+
+  app.post('/api/auth/admin/vendor-recover', (req: Request, res: Response) => {
+    if (!isAdminConfigured()) {
+      res.status(400).json({ error: 'ADMIN_NOT_CONFIGURED' });
+      return;
+    }
+    const vendorKeyInfo = getEffectiveVendorPublicKeyInfo();
+    if (!vendorKeyInfo.parsed) {
+      res.status(400).json({ error: 'VENDOR_RECOVERY_NOT_CONFIGURED' });
+      return;
+    }
+    const lockKeys = getLockoutKeysForAuth(req, 'admin');
+    const retryAfterSeconds = getActiveLockoutRemainingSec(lockKeys);
+    if (retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      res.status(429).json({ error: 'RATE_LIMITED_LOCKOUT', retryAfterSeconds });
+      return;
+    }
+
+    const body = req.body as { unlockCode?: string; newPassword?: string };
+    const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+    const policy = getSecurityPolicy();
+    if (newPassword.length < 4) {
+      res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+      return;
+    }
+    if (newPassword.length > MAX_SECRET_LENGTH) {
+      res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
+      return;
+    }
+    if (!isPasswordStrongEnough(newPassword, policy.requireStrongPasswords)) {
+      res.status(400).json({ error: 'WEAK_PASSWORD' });
+      return;
+    }
+
+    const parsedUnlock = parseVendorUnlockCodeNode(body?.unlockCode || '');
+    const storedChallengeHash = getShopSetting('vendor_active_challenge_hash');
+    const storedChallengeExp = Number(getShopSetting('vendor_active_challenge_exp') || '0');
+    const storedEdition = sanitizeEditionLabelNode(
+      getShopSetting('vendor_active_challenge_edition') || getEffectiveAppEditionNode()
+    );
+    const installId = getOrCreateVendorInstallIdNode();
+    const nowUnix = Math.floor(Date.now() / 1000);
+
+    let verified = false;
+    if (
+      parsedUnlock &&
+      storedChallengeHash &&
+      storedChallengeExp > 0 &&
+      parsedUnlock.exp === storedChallengeExp &&
+      nowUnix <= storedChallengeExp
+    ) {
+      const candidateNonceHash = crypto
+        .createHash('sha256')
+        .update(parsedUnlock.nonce)
+        .digest('hex');
+      if (safeEqualStrings(candidateNonceHash, storedChallengeHash)) {
+        const canonicalMsg = `GA-VENDOR-RECOVER-V1|${storedEdition}|${installId}|${parsedUnlock.nonce}|${parsedUnlock.exp}`;
+        try {
+          verified = crypto.verify(
+            'sha256',
+            Buffer.from(canonicalMsg, 'utf8'),
+            { key: vendorKeyInfo.parsed.keyObj, dsaEncoding: 'ieee-p1363' },
+            parsedUnlock.sigBuf
+          );
+        } catch {
+          verified = false;
+        }
+      }
+    }
+
+    if (!verified) {
+      recordFailedAuthAttempt(req, lockKeys, 'admin:vendor_recover');
+      logSecurityEvent({
+        eventType: 'VENDOR_RECOVER_DENIED',
+        severity: 'high',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: req.path,
+        username: 'Administrateur',
+        message: 'Tentative de récupération Éditeur rejetée (code invalide ou expiré).',
+        blocked: true,
+      });
+      res.status(401).json({ error: 'INVALID_VENDOR_UNLOCK_CODE' });
+      return;
+    }
+
+    clearFailedAuthAttempts(lockKeys);
+    const pwdHashed = hashSecret(newPassword);
+    const newRecoveryKey = generateRecoveryKeyCode();
+    const keyHashed = hashSecret(newRecoveryKey.toUpperCase());
+
+    const tx = db.transaction(() => {
+      setShopSetting('admin_password_hash', pwdHashed.hash);
+      setShopSetting('admin_password_salt', pwdHashed.salt);
+      setShopSetting('admin_recovery_key_hash', keyHashed.hash);
+      setShopSetting('admin_recovery_key_salt', keyHashed.salt);
+      // Invalidate single-use challenge immediately
+      setShopSetting('vendor_active_challenge_hash', '');
+      setShopSetting('vendor_active_challenge_exp', '');
+      setShopSetting('vendor_active_challenge_edition', '');
+    });
+    tx();
+
+    const cur = getCurrentAudit();
+    let tokenHash = cur.token;
+    let rawToken = cur.rawToken;
+    if (tokenHash && cur.authenticated) {
+      db.prepare('DELETE FROM auth_sessions WHERE token != ?').run(tokenHash);
+      db.prepare('UPDATE auth_sessions SET admin_unlocked = 1 WHERE token = ?').run(tokenHash);
+    } else {
+      db.prepare('DELETE FROM auth_sessions').run();
+      const defBranch = ensureDefaultBranch();
+      const createdSession = createSessionRow({
+        sessionType: 'admin',
+        userId: 'admin',
+        userName: 'Administrateur',
+        gender: 'male',
+        isAdmin: true,
+        adminUnlocked: true,
+        branchId: cur.branchId || defBranch.id,
+        branchName: cur.branchName || defBranch.name,
+        req,
+      });
+      tokenHash = createdSession.tokenHash;
+      rawToken = createdSession.rawToken;
+    }
+
+    logSecurityEvent({
+      eventType: 'VENDOR_ADMIN_RECOVERED',
+      severity: 'medium',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: 'Administrateur',
+      message: `Mot de passe Administrateur réinitialisé via Assistance Éditeur (${storedEdition} · ${installId}).`,
+      blocked: false,
+    });
+
+    res.json({
+      ok: true,
+      token: rawToken,
+      recoveryKey: newRecoveryKey,
+      auth: buildAuthStatusPayload({
+        ...cur,
+        authenticated: true,
+        token: tokenHash,
+        rawToken,
+        userId: cur.authenticated && cur.userId ? cur.userId : 'admin',
+        userName: cur.authenticated && cur.userName ? cur.userName : 'Administrateur',
+        isAdmin: cur.authenticated ? cur.isAdmin : true,
+        adminUnlocked: true,
+      }),
+    });
+  });
+
+  app.put('/api/auth/admin/vendor-config', (req: Request, res: Response) => {
+    const body = req.body as {
+      currentPassword?: string;
+      publicKey?: string;
+      edition?: string;
+      supportWhatsapp?: string;
+    };
+    const curPwd = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+    if (isAdminConfigured() && !verifyAdminPassword(curPwd)) {
+      logSecurityEvent({
+        eventType: 'VENDOR_CONFIG_DENIED',
+        severity: 'high',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        routePath: req.path,
+        username: getCurrentAudit().userName || 'Administrateur',
+        message: 'Modification configuration Éditeur refusée (mot de passe Administrateur invalide).',
+        blocked: true,
+      });
+      res.status(401).json({ error: 'INVALID_ADMIN_PASSWORD' });
+      return;
+    }
+
+    const builtIn = getBuiltInVendorPublicKeyNode();
+    if (!builtIn && typeof body?.publicKey === 'string') {
+      const trimmedPub = body.publicKey.trim();
+      if (trimmedPub) {
+        const parsedPub = parseVendorPublicKeyNode(trimmedPub);
+        if (!parsedPub) {
+          res.status(400).json({ error: 'INVALID_VENDOR_PUBLIC_KEY' });
+          return;
+        }
+        setShopSetting('vendor_recovery_public_key', parsedPub.normalizedGapub);
+      }
+    }
+
+    if (typeof body?.edition === 'string' && body.edition.trim()) {
+      setShopSetting('vendor_app_edition', sanitizeEditionLabelNode(body.edition));
+    }
+    if (typeof body?.supportWhatsapp === 'string') {
+      setShopSetting('vendor_support_whatsapp', body.supportWhatsapp.trim().slice(0, 40));
+    }
+
+    const cur = getCurrentAudit();
+    logSecurityEvent({
+      eventType: 'VENDOR_CONFIG_UPDATED',
+      severity: 'low',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || ''),
+      routePath: req.path,
+      username: cur.userName || 'Administrateur',
+      message: 'Configuration Assistance Éditeur mise à jour.',
+      blocked: false,
+    });
+
+    res.json({
+      ok: true,
       auth: buildAuthStatusPayload(cur),
     });
   });
@@ -6438,7 +6949,19 @@ async function startServer() {
     const now = new Date().toISOString();
     const saleDate =
       typeof body.saleDate === 'string' && body.saleDate.trim() ? body.saleDate.trim() : now.slice(0, 10);
-    const validPayments = new Set(['cash', 'transfer', 'check', 'bill_of_exchange', 'card', 'credit', 'mixed', 'other']);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
+      'card',
+      'credit',
+      'mixed',
+      'other',
+    ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
@@ -7042,6 +7565,9 @@ async function startServer() {
     const returnSlips = (
       db.prepare('SELECT * FROM return_slips ORDER BY created_at ASC').all() as ReturnSlipRow[]
     ).map(mapReturnSlipRow) as NonNullable<AppFullBackupPayload['returnSlips']>;
+    const shipments = (
+      db.prepare('SELECT * FROM shipments ORDER BY created_at ASC').all() as ShipmentRow[]
+    ).map(mapShipmentRow) as NonNullable<AppFullBackupPayload['shipments']>;
     const SENSITIVE_SHOP_SETTING_KEYS = new Set([
       'admin_password_hash',
       'admin_password_salt',
@@ -7050,6 +7576,10 @@ async function startServer() {
       'admin_recovery_answer_salt',
       'admin_recovery_key_hash',
       'admin_recovery_key_salt',
+      'vendor_install_id',
+      'vendor_active_challenge_hash',
+      'vendor_active_challenge_exp',
+      'vendor_active_challenge_edition',
     ]);
     const settingsPayload = buildSettingsPayload() as AppFullBackupPayload['settings'];
     const rawShopSettings = (
@@ -7113,6 +7643,7 @@ async function startServer() {
       creditSlips,
       salesQuotes,
       returnSlips,
+      shipments,
       settings: settingsPayload,
       rawShopSettings,
       metaConnections,
@@ -7190,6 +7721,13 @@ async function startServer() {
       'admin_recovery_key_hash',
       'admin_recovery_key_salt',
       'security_policy_json',
+      'vendor_install_id',
+      'vendor_recovery_public_key',
+      'vendor_app_edition',
+      'vendor_support_whatsapp',
+      'vendor_active_challenge_hash',
+      'vendor_active_challenge_exp',
+      'vendor_active_challenge_edition',
     ];
     const preservedSecuritySet = new Set(PRESERVED_SECURITY_KEYS);
     const preservedSecurityEntries = (
@@ -7200,6 +7738,7 @@ async function startServer() {
       db.prepare('DELETE FROM auth_sessions').run();
       db.prepare('DELETE FROM app_users').run();
       db.prepare('DELETE FROM branches').run();
+      db.prepare('DELETE FROM shipments').run();
       db.prepare('DELETE FROM return_slips').run();
       db.prepare('DELETE FROM sales_quotes').run();
       db.prepare('DELETE FROM credit_slips').run();
@@ -7838,6 +8377,45 @@ async function startServer() {
         );
       }
 
+      const usedShipIds = new Set<string>();
+      const usedShipNums = new Set<string>();
+      const insertShipment = db.prepare(
+        `INSERT INTO shipments (
+          id, shipment_number, shipping_date, carrier, carrier_name, tracking_number, status,
+          link_type, invoice_id, bl_number, customer_id, recipient_name, recipient_address,
+          recipient_phone, items_json, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const sh of payload.shipments || []) {
+        if (!sh || typeof sh !== 'object') continue;
+        const carrierVal = VALID_SHIPPING_CARRIERS.has(sh.carrier as ShippingCarrier)
+          ? sh.carrier
+          : 'other';
+        const statusVal = VALID_SHIPPING_STATUSES.has(sh.status as ShippingStatus)
+          ? sh.status
+          : 'preparing';
+        insertShipment.run(
+          ensureUnique(usedShipIds, sh.id, 'exp'),
+          ensureUnique(usedShipNums, sh.shipmentNumber, 'EXP'),
+          safeStr(sh.shippingDate, now.slice(0, 10)) || now.slice(0, 10),
+          carrierVal,
+          safeStr(sh.carrierName),
+          safeStr(sh.trackingNumber),
+          statusVal,
+          sh.linkType === 'product' ? 'product' : 'bl',
+          safeStr(sh.invoiceId),
+          safeStr(sh.blNumber),
+          safeStr(sh.customerId),
+          safeStr(sh.recipientName),
+          safeStr(sh.recipientAddress),
+          safeStr(sh.recipientPhone),
+          JSON.stringify(Array.isArray(sh.items) ? sh.items : []),
+          safeStr(sh.notes),
+          safeStr(sh.createdAt, now) || now,
+          safeStr(sh.updatedAt, now) || now
+        );
+      }
+
       const insertSetting = db.prepare(
         'INSERT OR REPLACE INTO shop_settings (key, value) VALUES (?, ?)'
       );
@@ -8000,6 +8578,9 @@ async function startServer() {
       }
       for (const rs of payload.returnSlips || []) {
         if (rs?.id) restoreAudit('return_slips', safeStr(rs.id).trim(), rs);
+      }
+      for (const sh of payload.shipments || []) {
+        if (sh?.id) restoreAudit('shipments', safeStr(sh.id).trim(), sh);
       }
     });
     tx();
@@ -9319,8 +9900,11 @@ async function startServer() {
     const validPayments = new Set([
       'cash',
       'transfer',
-      'check',
-      'bill_of_exchange',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
       'card',
       'credit',
       'mixed',
@@ -9404,8 +9988,11 @@ async function startServer() {
     const validPayments = new Set([
       'cash',
       'transfer',
-      'check',
-      'bill_of_exchange',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
       'card',
       'credit',
       'mixed',
@@ -9503,8 +10090,11 @@ async function startServer() {
     const validPayments = new Set([
       'cash',
       'transfer',
-      'check',
-      'bill_of_exchange',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
       'card',
       'credit',
       'other',
@@ -9767,14 +10357,30 @@ async function startServer() {
       if (lang === 'ar') {
         if (method === 'cash') return 'نقداً';
         if (method === 'transfer') return 'تحويل بنكي';
+        if (method === 'wafacash') return 'وفاكاش (Wafacash)';
+        if (method === 'cashplus') return 'كاش بلوس (Cashplus)';
+        if (method === 'chaabicash') return 'شعبي كاش (Chaabicash)';
+        if (method === 'baridcash') return 'بريد كاش (Baridcash)';
+        if (method === 'damancash') return 'ضمان كاش (Damancash)';
         if (method === 'check') return 'شيك';
+        if (method === 'bill_of_exchange') return 'كمبيالة';
         if (method === 'card') return 'بطاقة بنكية';
+        if (method === 'credit') return 'سلف / دين';
+        if (method === 'mixed') return 'مختلط';
         return 'أخرى';
       }
       if (method === 'cash') return 'Espèces';
       if (method === 'transfer') return 'Virement';
+      if (method === 'wafacash') return 'Wafacash';
+      if (method === 'cashplus') return 'Cashplus';
+      if (method === 'chaabicash') return 'Chaabicash';
+      if (method === 'baridcash') return 'Baridcash';
+      if (method === 'damancash') return 'Damancash';
       if (method === 'check') return 'Chèque';
+      if (method === 'bill_of_exchange') return 'Lettre de change';
       if (method === 'card') return 'Carte bancaire';
+      if (method === 'credit') return 'Crédit';
+      if (method === 'mixed') return 'Mixte';
       return 'Autre';
     };
 
@@ -10354,7 +10960,17 @@ async function startServer() {
       typeof body.purchaseDate === 'string' && body.purchaseDate.trim()
         ? body.purchaseDate.trim()
         : now.slice(0, 10);
-    const validPayments = new Set(['cash', 'transfer', 'check', 'bill_of_exchange', 'card', 'other']);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
+      'card',
+      'other',
+    ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
@@ -10428,7 +11044,17 @@ async function startServer() {
       typeof body.purchaseDate === 'string' && body.purchaseDate.trim()
         ? body.purchaseDate.trim()
         : existing.purchase_date;
-    const validPayments = new Set(['cash', 'transfer', 'check', 'bill_of_exchange', 'card', 'other']);
+    const validPayments = new Set([
+      'cash',
+      'transfer',
+      'wafacash',
+      'cashplus',
+      'chaabicash',
+      'baridcash',
+      'damancash',
+      'card',
+      'other',
+    ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
@@ -11344,6 +11970,257 @@ async function startServer() {
       return;
     }
     db.prepare('DELETE FROM return_slips WHERE id = ?').run(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // --- Shipments / Bons d'expédition (EXP) ---
+  app.get('/api/shipments', (req: Request, res: Response) => {
+    const invoiceId = typeof req.query.invoiceId === 'string' ? req.query.invoiceId.trim() : '';
+    const productId = typeof req.query.productId === 'string' ? req.query.productId.trim() : '';
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const carrier = typeof req.query.carrier === 'string' ? req.query.carrier.trim() : '';
+
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (invoiceId) {
+      conditions.push('invoice_id = ?');
+      params.push(invoiceId);
+    }
+    if (status && VALID_SHIPPING_STATUSES.has(status as ShippingStatus)) {
+      conditions.push('status = ?');
+      params.push(status);
+    }
+    if (carrier && VALID_SHIPPING_CARRIERS.has(carrier as ShippingCarrier)) {
+      conditions.push('carrier = ?');
+      params.push(carrier);
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const rows = db
+      .prepare(`SELECT * FROM shipments ${whereSql} ORDER BY shipping_date DESC, created_at DESC`)
+      .all(...params) as ShipmentRow[];
+    let mapped = rows.map(mapShipmentRow);
+    if (productId) {
+      mapped = mapped.filter((sh) => sh.items.some((item) => item.productId === productId));
+    }
+    res.json({ shipments: mapped });
+  });
+
+  app.post('/api/shipments', (req: Request, res: Response) => {
+    const body = req.body as Record<string, unknown>;
+    const now = new Date().toISOString();
+    const shippingDate =
+      typeof body?.shippingDate === 'string' && body.shippingDate.trim()
+        ? body.shippingDate.trim().slice(0, 30)
+        : now.slice(0, 10);
+    const carrier: ShippingCarrier =
+      typeof body?.carrier === 'string' && VALID_SHIPPING_CARRIERS.has(body.carrier as ShippingCarrier)
+        ? (body.carrier as ShippingCarrier)
+        : 'ctm';
+    const carrierName =
+      typeof body?.carrierName === 'string' ? body.carrierName.trim().slice(0, 140) : '';
+    const trackingNumber =
+      typeof body?.trackingNumber === 'string' ? body.trackingNumber.trim().slice(0, 140) : '';
+    const status: ShippingStatus =
+      typeof body?.status === 'string' && VALID_SHIPPING_STATUSES.has(body.status as ShippingStatus)
+        ? (body.status as ShippingStatus)
+        : 'preparing';
+    const linkType: ShippingLinkType = body?.linkType === 'product' ? 'product' : 'bl';
+
+    let invoiceId = typeof body?.invoiceId === 'string' ? body.invoiceId.trim().slice(0, 120) : '';
+    let blNumber = typeof body?.blNumber === 'string' ? body.blNumber.trim().slice(0, 120) : '';
+    let customerId = typeof body?.customerId === 'string' ? body.customerId.trim().slice(0, 120) : '';
+    let recipientName =
+      typeof body?.recipientName === 'string' ? body.recipientName.trim().slice(0, 180) : '';
+    let recipientAddress =
+      typeof body?.recipientAddress === 'string' ? body.recipientAddress.trim().slice(0, 300) : '';
+    let recipientPhone =
+      typeof body?.recipientPhone === 'string' ? body.recipientPhone.trim().slice(0, 80) : '';
+
+    let cleanItems: ShipmentItem[] = Array.isArray(body?.items)
+      ? body.items
+          .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+          .map((it) => ({
+            productId: typeof it.productId === 'string' ? it.productId.trim().slice(0, 120) : '',
+            productCode: typeof it.productCode === 'string' ? it.productCode.trim().slice(0, 80) : '',
+            productName: typeof it.productName === 'string' ? it.productName.trim().slice(0, 200) : '',
+            quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          }))
+          .filter((it) => Boolean(it.productId || it.productName))
+      : [];
+
+    if (linkType === 'bl' && invoiceId) {
+      const inv = db.prepare('SELECT * FROM sales_invoices WHERE id = ?').get(invoiceId) as
+        | SalesInvoiceRow
+        | undefined;
+      if (!inv) {
+        res.status(404).json({ error: 'BL not found' });
+        return;
+      }
+      blNumber = blNumber || inv.bl_number || inv.invoice_number;
+      customerId = customerId || inv.customer_id || '';
+      if (!recipientName) recipientName = inv.customer_name || '';
+      if (!recipientPhone) recipientPhone = inv.customer_phone || '';
+      if (!recipientAddress) recipientAddress = inv.customer_address || '';
+      if (cleanItems.length === 0) {
+        const invItems = safeParseJsonArray<Record<string, unknown>>(inv.items_json);
+        if (invItems.length > 0) {
+          cleanItems = invItems.map((it) => ({
+            productId: typeof it.productId === 'string' ? it.productId : '',
+            productCode: typeof it.productCode === 'string' ? it.productCode : '',
+            productName: typeof it.productName === 'string' ? it.productName : '',
+            quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+          }));
+        } else if (inv.product_id || inv.product_name) {
+          cleanItems = [
+            {
+              productId: inv.product_id || '',
+              productCode: inv.product_code || '',
+              productName: inv.product_name || '',
+              quantity: Math.max(1, Math.floor(Number(inv.quantity) || 1)),
+            },
+          ];
+        }
+      }
+    }
+
+    if (!recipientName) {
+      res.status(400).json({ error: 'Recipient name is required' });
+      return;
+    }
+    if ((linkType === 'bl' && !invoiceId) || (linkType === 'product' && cleanItems.length === 0)) {
+      res.status(400).json({ error: 'A linked BL or at least one product is required' });
+      return;
+    }
+
+    const shipmentNumber = generateNextShipmentNumber(shippingDate);
+    const id = crypto.randomUUID();
+    const notes = typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
+
+    db.prepare(
+      `INSERT INTO shipments (
+        id, shipment_number, shipping_date, carrier, carrier_name, tracking_number, status,
+        link_type, invoice_id, bl_number, customer_id, recipient_name, recipient_address,
+        recipient_phone, items_json, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      shipmentNumber,
+      shippingDate,
+      carrier,
+      carrierName,
+      trackingNumber,
+      status,
+      linkType,
+      invoiceId,
+      blNumber,
+      customerId,
+      recipientName,
+      recipientAddress,
+      recipientPhone,
+      JSON.stringify(cleanItems),
+      notes,
+      now,
+      now
+    );
+    stampAudit('shipments', id);
+
+    const created = db.prepare('SELECT * FROM shipments WHERE id = ?').get(id) as ShipmentRow;
+    res.status(201).json({ shipment: mapShipmentRow(created) });
+  });
+
+  const handleUpdateShipment = (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as
+      | ShipmentRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Shipment not found' });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    const now = new Date().toISOString();
+    const shippingDate =
+      typeof body?.shippingDate === 'string' && body.shippingDate.trim()
+        ? body.shippingDate.trim().slice(0, 30)
+        : existing.shipping_date;
+    const carrier: ShippingCarrier =
+      typeof body?.carrier === 'string' && VALID_SHIPPING_CARRIERS.has(body.carrier as ShippingCarrier)
+        ? (body.carrier as ShippingCarrier)
+        : (existing.carrier as ShippingCarrier);
+    const carrierName =
+      typeof body?.carrierName === 'string'
+        ? body.carrierName.trim().slice(0, 140)
+        : existing.carrier_name;
+    const trackingNumber =
+      typeof body?.trackingNumber === 'string'
+        ? body.trackingNumber.trim().slice(0, 140)
+        : existing.tracking_number;
+    const status: ShippingStatus =
+      typeof body?.status === 'string' && VALID_SHIPPING_STATUSES.has(body.status as ShippingStatus)
+        ? (body.status as ShippingStatus)
+        : (existing.status as ShippingStatus);
+    const recipientName =
+      typeof body?.recipientName === 'string' && body.recipientName.trim()
+        ? body.recipientName.trim().slice(0, 180)
+        : existing.recipient_name;
+    const recipientAddress =
+      typeof body?.recipientAddress === 'string'
+        ? body.recipientAddress.trim().slice(0, 300)
+        : existing.recipient_address;
+    const recipientPhone =
+      typeof body?.recipientPhone === 'string'
+        ? body.recipientPhone.trim().slice(0, 80)
+        : existing.recipient_phone;
+    const notes =
+      typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : existing.notes;
+    const itemsJson = Array.isArray(body?.items)
+      ? JSON.stringify(
+          body.items
+            .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+            .map((it) => ({
+              productId: typeof it.productId === 'string' ? it.productId.trim().slice(0, 120) : '',
+              productCode: typeof it.productCode === 'string' ? it.productCode.trim().slice(0, 80) : '',
+              productName: typeof it.productName === 'string' ? it.productName.trim().slice(0, 200) : '',
+              quantity: Math.max(1, Math.floor(Number(it.quantity) || 1)),
+            }))
+        )
+      : existing.items_json;
+
+    db.prepare(
+      `UPDATE shipments SET
+        shipping_date = ?, carrier = ?, carrier_name = ?, tracking_number = ?, status = ?,
+        recipient_name = ?, recipient_address = ?, recipient_phone = ?, items_json = ?, notes = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      shippingDate,
+      carrier,
+      carrierName,
+      trackingNumber,
+      status,
+      recipientName,
+      recipientAddress,
+      recipientPhone,
+      itemsJson,
+      notes,
+      now,
+      existing.id
+    );
+    const updated = db.prepare('SELECT * FROM shipments WHERE id = ?').get(existing.id) as ShipmentRow;
+    res.json({ shipment: mapShipmentRow(updated) });
+  };
+
+  app.put('/api/shipments/:id', handleUpdateShipment);
+  app.patch('/api/shipments/:id', handleUpdateShipment);
+
+  app.delete('/api/shipments/:id', (req: Request, res: Response) => {
+    const existing = db.prepare('SELECT * FROM shipments WHERE id = ?').get(req.params.id) as
+      | ShipmentRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Shipment not found' });
+      return;
+    }
+    db.prepare('DELETE FROM shipments WHERE id = ?').run(req.params.id);
     res.json({ ok: true });
   });
 

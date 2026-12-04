@@ -2,11 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
+  LifeBuoy,
   Lock,
   LogOut,
+  MessageCircle,
   Settings,
   Shield,
   User,
@@ -17,13 +21,16 @@ import type { AuthSessionInfo, Language } from '../types';
 import { translations } from '../i18n';
 import {
   ApiError,
+  createVendorRecoveryChallengeApi,
   lockAdminApi,
   loginAdminApi,
   loginUserApi,
   logoutUserApi,
   recoverAdminPasswordApi,
   switchBranchApi,
+  vendorRecoverAdminPasswordApi,
 } from '../utils/api';
+import { buildSafeWhatsappUrl } from '../utils/vendorRecoveryCrypto';
 import { AppAntiqueLogo } from './AppLogo';
 
 interface AuthGateModalProps {
@@ -66,9 +73,9 @@ export function AuthGateModal({
 
   // Forgot admin password recovery flow
   const [recoverOpen, setRecoverOpen] = useState(false);
-  const [recoverMethod, setRecoverMethod] = useState<'security_question' | 'recovery_key'>(
-    authInfo.adminRecoveryQuestion ? 'security_question' : 'recovery_key'
-  );
+  const [recoverMethod, setRecoverMethod] = useState<
+    'security_question' | 'recovery_key' | 'vendor_support'
+  >(authInfo.adminRecoveryQuestion ? 'security_question' : 'recovery_key');
   const [recoverAnswer, setRecoverAnswer] = useState('');
   const [recoverKey, setRecoverKey] = useState('');
   const [recoverNewPassword, setRecoverNewPassword] = useState('');
@@ -76,6 +83,12 @@ export function AuthGateModal({
   const [issuedRecoveryKey, setIssuedRecoveryKey] = useState('');
   const [pendingAuthAfterRecovery, setPendingAuthAfterRecovery] =
     useState<AuthSessionInfo | null>(null);
+  const [vendorChallengeCode, setVendorChallengeCode] = useState('');
+  const [vendorChallengeEdition, setVendorChallengeEdition] = useState('');
+  const [vendorChallengeInstallId, setVendorChallengeInstallId] = useState('');
+  const [vendorChallengeLoading, setVendorChallengeLoading] = useState(false);
+  const [vendorChallengeCopied, setVendorChallengeCopied] = useState(false);
+  const [vendorUnlockCode, setVendorUnlockCode] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,6 +97,9 @@ export function AuthGateModal({
     setRecoverOpen(false);
     setIssuedRecoveryKey('');
     setPendingAuthAfterRecovery(null);
+    setVendorChallengeCode('');
+    setVendorUnlockCode('');
+    setVendorChallengeCopied(false);
     if (authInfo.usersSummary.length === 0) {
       setLoginKind('admin');
     } else if (!selectedUserId) {
@@ -129,6 +145,8 @@ export function AuthGateModal({
     if (code === 'RATE_LIMITED') return t.securityRateLimitError;
     if (code === 'WEAK_PASSWORD') return t.securityWeakPasswordError;
     if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
+    if (code === 'INVALID_VENDOR_UNLOCK_CODE') return t.vendorRecoverInvalidCodeError;
+    if (code === 'VENDOR_RECOVERY_NOT_CONFIGURED') return t.vendorAdminStatusMissing;
     return fallbackMessage;
   };
 
@@ -165,6 +183,33 @@ export function AuthGateModal({
     }
   };
 
+  const handleGenerateVendorChallenge = async () => {
+    setErrorMsg('');
+    setVendorChallengeLoading(true);
+    setVendorChallengeCopied(false);
+    try {
+      const res = await createVendorRecoveryChallengeApi();
+      setVendorChallengeCode(res.challengeCode);
+      setVendorChallengeEdition(res.edition);
+      setVendorChallengeInstallId(res.installId);
+    } catch (err) {
+      setErrorMsg(formatAuthError(err, t.vendorAdminStatusMissing));
+    } finally {
+      setVendorChallengeLoading(false);
+    }
+  };
+
+  const handleCopyVendorChallenge = async () => {
+    if (!vendorChallengeCode) return;
+    try {
+      await navigator.clipboard?.writeText(vendorChallengeCode);
+      setVendorChallengeCopied(true);
+      setTimeout(() => setVendorChallengeCopied(false), 2500);
+    } catch {
+      // Clipboard fallback: user can select text directly
+    }
+  };
+
   const handleRecoverSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
@@ -178,16 +223,27 @@ export function AuthGateModal({
     }
     setSubmitting(true);
     try {
-      const res = await recoverAdminPasswordApi({
-        method: recoverMethod,
-        answer: recoverMethod === 'security_question' ? recoverAnswer : undefined,
-        recoveryKey: recoverMethod === 'recovery_key' ? recoverKey : undefined,
-        newPassword: recoverNewPassword,
-      });
-      setIssuedRecoveryKey(res.recoveryKey || '');
-      setPendingAuthAfterRecovery(res.auth);
-      setRecoverAnswer('');
-      setRecoverKey('');
+      if (recoverMethod === 'vendor_support') {
+        const res = await vendorRecoverAdminPasswordApi({
+          unlockCode: vendorUnlockCode,
+          newPassword: recoverNewPassword,
+        });
+        setIssuedRecoveryKey(res.recoveryKey || '');
+        setPendingAuthAfterRecovery(res.auth);
+        setVendorUnlockCode('');
+        setVendorChallengeCode('');
+      } else {
+        const res = await recoverAdminPasswordApi({
+          method: recoverMethod,
+          answer: recoverMethod === 'security_question' ? recoverAnswer : undefined,
+          recoveryKey: recoverMethod === 'recovery_key' ? recoverKey : undefined,
+          newPassword: recoverNewPassword,
+        });
+        setIssuedRecoveryKey(res.recoveryKey || '');
+        setPendingAuthAfterRecovery(res.auth);
+        setRecoverAnswer('');
+        setRecoverKey('');
+      }
       setRecoverNewPassword('');
       setRecoverConfirmPassword('');
     } catch (err) {
@@ -430,11 +486,22 @@ export function AuthGateModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              className={`grid gap-2 ${
+                authInfo.adminRecoveryQuestion && authInfo.vendorRecoveryConfigured
+                  ? 'grid-cols-3'
+                  : authInfo.adminRecoveryQuestion || authInfo.vendorRecoveryConfigured
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1'
+              }`}
+            >
               {authInfo.adminRecoveryQuestion && (
                 <button
                   type="button"
-                  onClick={() => setRecoverMethod('security_question')}
+                  onClick={() => {
+                    setRecoverMethod('security_question');
+                    setErrorMsg('');
+                  }}
                   className={`min-h-[40px] rounded-xl border px-2 text-xs font-semibold ${
                     recoverMethod === 'security_question'
                       ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
@@ -446,7 +513,10 @@ export function AuthGateModal({
               )}
               <button
                 type="button"
-                onClick={() => setRecoverMethod('recovery_key')}
+                onClick={() => {
+                  setRecoverMethod('recovery_key');
+                  setErrorMsg('');
+                }}
                 className={`min-h-[40px] rounded-xl border px-2 text-xs font-semibold ${
                   recoverMethod === 'recovery_key'
                     ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
@@ -455,6 +525,23 @@ export function AuthGateModal({
               >
                 {t.adminRecoverMethodKey}
               </button>
+              {authInfo.vendorRecoveryConfigured && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecoverMethod('vendor_support');
+                    setErrorMsg('');
+                  }}
+                  className={`flex min-h-[40px] items-center justify-center gap-1 rounded-xl border px-2 text-xs font-semibold ${
+                    recoverMethod === 'vendor_support'
+                      ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                      : 'border-[#DCE7E0] bg-[#F7FAF8] text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]'
+                  }`}
+                >
+                  <LifeBuoy className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{t.adminRecoverMethodVendor}</span>
+                </button>
+              )}
             </div>
 
             {recoverMethod === 'security_question' ? (
@@ -471,7 +558,7 @@ export function AuthGateModal({
                   className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
                 />
               </div>
-            ) : (
+            ) : recoverMethod === 'recovery_key' ? (
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
                   {t.adminRecoveryKeyInputLabel}
@@ -485,6 +572,105 @@ export function AuthGateModal({
                   placeholder="GA-XXXX-XXXX-XXXX"
                   className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm uppercase text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
                 />
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-2 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/70 p-3 dark:border-[#34D399]/30 dark:bg-[#091611]">
+                  <p className="text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                    {t.vendorRecoverStep1Title}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
+                    {t.vendorRecoverStep1Hint}
+                  </p>
+                  <div className="flex flex-wrap gap-2 text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    <span>
+                      {t.vendorRecoverEditionLabel}:{' '}
+                      <strong className="font-mono-code">
+                        {vendorChallengeEdition || authInfo.vendorAppEdition || 'ALPHA'}
+                      </strong>
+                    </span>
+                    {(vendorChallengeInstallId || authInfo.vendorInstallId) && (
+                      <span>
+                        {t.vendorRecoverInstallIdLabel}:{' '}
+                        <strong className="font-mono-code">
+                          {vendorChallengeInstallId || authInfo.vendorInstallId}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={vendorChallengeLoading}
+                    onClick={() => void handleGenerateVendorChallenge()}
+                    className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#115E3B]/40 bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#34D399]/40 dark:bg-[#0F2119] dark:text-[#34D399]"
+                  >
+                    <LifeBuoy className="h-3.5 w-3.5" />
+                    <span>{t.vendorRecoverGenerateChallengeBtn}</span>
+                  </button>
+
+                  {vendorChallengeCode && (
+                    <div className="space-y-2">
+                      <p
+                        dir="ltr"
+                        className="font-mono-code select-all break-all rounded-xl border border-[#DCE7E0] bg-white px-3 py-2 text-xs font-bold text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+                      >
+                        {vendorChallengeCode}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyVendorChallenge()}
+                          className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                        >
+                          {vendorChallengeCopied ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {vendorChallengeCopied
+                              ? t.vendorRecoverCopiedToast
+                              : t.vendorRecoverCopyChallengeBtn}
+                          </span>
+                        </button>
+                        {(() => {
+                          const waUrl = buildSafeWhatsappUrl(
+                            authInfo.vendorSupportWhatsapp || '',
+                            `${storeName ? `[${storeName}] ` : ''}${vendorChallengeCode}`
+                          );
+                          if (!waUrl) return null;
+                          return (
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#115E3B]/35 bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#34D399]/35 dark:bg-[#0F2119] dark:text-[#34D399]"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                              <span>{t.vendorRecoverSendWhatsappBtn}</span>
+                            </a>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                    {t.vendorRecoverStep2Label}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={vendorUnlockCode}
+                    onChange={(e) => setVendorUnlockCode(e.target.value)}
+                    placeholder={t.vendorRecoverUnlockCodePlaceholder}
+                    className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                  />
+                </div>
               </div>
             )}
 

@@ -67,8 +67,12 @@ interface BarcodeDetectorLike {
 
 const PAYMENT_METHODS: PurchasePaymentMethod[] = [
   'cash',
+  'wafacash',
+  'cashplus',
+  'chaabicash',
+  'baridcash',
+  'damancash',
   'transfer',
-  'check',
   'card',
   'credit',
   'other',
@@ -489,12 +493,18 @@ export function QrScannerModal({
   if (!isOpen) return null;
 
   const paymentLabel = (pm: PurchasePaymentMethod) => {
-    if (pm === 'transfer') return t.paymentTransfer;
-    if (pm === 'check') return t.paymentCheck;
-    if (pm === 'bill_of_exchange') return t.paymentBillOfExchange;
-    if (pm === 'card') return t.paymentCard;
-    if (pm === 'credit') return t.paymentCredit;
-    if (pm === 'other') return t.paymentOther;
+    const raw = String(pm);
+    if (raw === 'transfer') return t.paymentTransfer;
+    if (raw === 'wafacash') return t.paymentWafacash;
+    if (raw === 'cashplus') return t.paymentCashplus;
+    if (raw === 'chaabicash') return t.paymentChaabicash;
+    if (raw === 'baridcash') return t.paymentBaridcash;
+    if (raw === 'damancash') return t.paymentDamancash;
+    if (raw === 'check') return t.paymentCheck;
+    if (raw === 'bill_of_exchange') return t.paymentBillOfExchange;
+    if (raw === 'card') return t.paymentCard;
+    if (raw === 'credit') return t.paymentCredit;
+    if (raw === 'other') return t.paymentOther;
     return t.paymentCash;
   };
 

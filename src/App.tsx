@@ -53,6 +53,8 @@ import type {
   ReportFilters,
   ReturnSlip,
   ReturnSlipPayload,
+  Shipment,
+  ShipmentPayload,
   ShopSettings,
   Supplier,
   SupplierCategory,
@@ -77,6 +79,7 @@ import {
   createExitSlipApi,
   createPosSaleApi,
   createReturnSlipApi,
+  createShipmentApi,
   deleteCashVoucherApi,
   deleteCreditSlipApi,
   deleteCustomerApi,
@@ -86,6 +89,7 @@ import {
   deletePosSaleApi,
   deleteProductApi,
   deleteReturnSlipApi,
+  deleteShipmentApi,
   deleteSupplierApi,
   deleteSupplierGalleryImageApi,
   deleteSupplierPurchaseApi,
@@ -103,6 +107,7 @@ import {
   fetchProductsApi,
   fetchReturnSlipsApi,
   fetchSettingsApi,
+  fetchShipmentsApi,
   fetchSuppliersApi,
   fetchWarehousesApi,
   importProductsExcelApi,
@@ -120,6 +125,7 @@ import {
   saveWarehouseApi,
   setNextBlSequenceApi,
   setUnauthorizedListener,
+  updateShipmentApi,
 } from './utils/api';
 import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
 import { normalizeBackupTime } from './utils/backup';
@@ -153,6 +159,7 @@ import { QrCodeDisplayModal } from './components/QrCodeDisplayModal';
 import { PosSalesModal } from './components/PosSalesModal';
 import { ImportProductsExcelModal } from './components/ImportProductsExcelModal';
 import { ExitSlipModal } from './components/ExitSlipModal';
+import { ShipmentModal, type ShipmentInitialLinkContext } from './components/ShipmentModal';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -314,6 +321,10 @@ export default function App() {
   const [cashVouchers, setCashVouchers] = useState<CashVoucher[]>([]);
   const [creditSlips, setCreditSlips] = useState<CreditSlip[]>([]);
   const [returnSlips, setReturnSlips] = useState<ReturnSlip[]>([]);
+  const [shipments, setShipments] = useState<Shipment[]>([]);
+  const [shipmentModalOpen, setShipmentModalOpen] = useState(false);
+  const [shipmentInitialContext, setShipmentInitialContext] =
+    useState<ShipmentInitialLinkContext | null>(null);
 
   const showToast = useCallback((message: string, tone: 'success' | 'warning' = 'success') => {
     if (!message) return;
@@ -440,6 +451,15 @@ export default function App() {
     }
   }, []);
 
+  const fetchShipments = useCallback(async () => {
+    try {
+      const data = await fetchShipmentsApi();
+      setShipments(data.shipments);
+    } catch {
+      // keep existing
+    }
+  }, []);
+
   const qrHandledOnMountRef = useRef(false);
 
   const effectivePermissions = useMemo<UserPermissions>(() => {
@@ -482,6 +502,7 @@ export default function App() {
     void fetchCashVouchers();
     void fetchCreditSlips();
     void fetchReturnSlips();
+    void fetchShipments();
     void fetchExchangeRatesApi().then(() => setRatesVersion((v) => v + 1));
   }, [
     fetchSettings,
@@ -492,6 +513,7 @@ export default function App() {
     fetchCashVouchers,
     fetchCreditSlips,
     fetchReturnSlips,
+    fetchShipments,
   ]);
 
   useEffect(() => {
@@ -586,6 +608,7 @@ export default function App() {
       fetchCashVouchers(),
       fetchCreditSlips(),
       fetchReturnSlips(),
+      fetchShipments(),
     ]);
   }, [
     customerCategory,
@@ -598,6 +621,7 @@ export default function App() {
     fetchProducts,
     fetchReturnSlips,
     fetchSettings,
+    fetchShipments,
     fetchSuppliers,
     fetchWarehouses,
     searchQuery,
@@ -969,6 +993,40 @@ export default function App() {
       ]);
     },
     [fetchReturnSlips, fetchProducts, fetchCreditSlips, fetchCustomers, searchQuery, customerSearch, customerCategory]
+  );
+
+  const openShipmentModal = useCallback((ctx?: ShipmentInitialLinkContext | null) => {
+    setShipmentInitialContext(ctx || null);
+    setShipmentModalOpen(true);
+  }, []);
+
+  const handleCreateShipment = useCallback(
+    async (payload: ShipmentPayload): Promise<Shipment | null> => {
+      const res = await createShipmentApi(payload);
+      await fetchShipments();
+      showToast(`${t.shipmentsSavedToast} ${res.shipment.shipmentNumber}`);
+      return res.shipment;
+    },
+    [fetchShipments, showToast, t.shipmentsSavedToast]
+  );
+
+  const handleUpdateShipment = useCallback(
+    async (id: string, payload: Partial<ShipmentPayload>): Promise<Shipment | null> => {
+      const res = await updateShipmentApi(id, payload);
+      await fetchShipments();
+      showToast(t.shipmentsUpdatedToast);
+      return res.shipment;
+    },
+    [fetchShipments, showToast, t.shipmentsUpdatedToast]
+  );
+
+  const handleDeleteShipment = useCallback(
+    async (id: string) => {
+      await deleteShipmentApi(id);
+      await fetchShipments();
+      showToast(t.shipmentsDeletedToast);
+    },
+    [fetchShipments, showToast, t.shipmentsDeletedToast]
   );
 
   const handlePrintPosTicket = useCallback(
@@ -1349,6 +1407,7 @@ export default function App() {
           fetchCashVouchers(),
           fetchCreditSlips(),
           fetchReturnSlips(),
+          fetchShipments(),
         ]);
 
         showToast(t.backupRestoredToast);
@@ -1367,6 +1426,7 @@ export default function App() {
       fetchProducts,
       fetchReturnSlips,
       fetchSettings,
+      fetchShipments,
       fetchSuppliers,
       fetchWarehouses,
       searchQuery,
@@ -1638,6 +1698,7 @@ export default function App() {
             totalCustomers={customerSummary.totalCustomers}
             totalSuppliers={supplierSummary.totalSuppliers}
             totalInvoices={posSummary.totalInvoices}
+            totalShipments={shipments.length}
             visibleSections={effectivePermissions.visibleSections}
             onOpenInventory={() => setActiveTab('inventory')}
             onOpenAddProduct={() => {
@@ -1652,6 +1713,7 @@ export default function App() {
               setPosModalInitialView('invoices');
               setPosModalOpen(true);
             }}
+            onOpenShipments={() => openShipmentModal(null)}
             onOpenQrScanner={() => {
               setQrScannerLockedCustomer(null);
               setQrScannerInitialMode('view');
@@ -2786,6 +2848,7 @@ export default function App() {
         customers={customers}
         suppliers={suppliers}
         invoices={posInvoices}
+        shipments={shipments}
         onClose={() => setReportsModalOpen(false)}
         onMarkInvoicePrinted={handleMarkInvoicePrinted}
         onNotify={showToast}
@@ -2902,6 +2965,13 @@ export default function App() {
           setQrScannerOpen(true);
         }}
         onNotify={showToast}
+        shipments={shipments}
+        canManageShipments={effectivePermissions.canManageShipments}
+        onShipProduct={(prod) => {
+          setDigitalFileData(null);
+          setDigitalFileLockedClient(false);
+          openShipmentModal({ linkType: 'product', product: prod });
+        }}
       />
 
       <PosSalesModal
@@ -2965,6 +3035,30 @@ export default function App() {
         onDeleteCreditSlip={handleDeleteCreditSlip}
         onCreateReturnSlip={handleCreateReturnSlip}
         onDeleteReturnSlip={handleDeleteReturnSlip}
+        shipments={shipments}
+        onOpenShipments={() => openShipmentModal(null)}
+        onShipInvoice={(inv) => openShipmentModal({ linkType: 'bl', invoice: inv })}
+      />
+
+      <ShipmentModal
+        isOpen={shipmentModalOpen}
+        lang={lang}
+        shopSettings={settings}
+        products={localizedProducts}
+        invoices={posInvoices}
+        customers={customers}
+        shipments={shipments}
+        canManageShipments={effectivePermissions.canManageShipments}
+        canDeleteRecords={effectivePermissions.canDeleteRecords}
+        initialLinkContext={shipmentInitialContext}
+        onClose={() => {
+          setShipmentModalOpen(false);
+          setShipmentInitialContext(null);
+        }}
+        onCreateShipment={handleCreateShipment}
+        onUpdateShipment={handleUpdateShipment}
+        onDeleteShipment={handleDeleteShipment}
+        onNotify={showToast}
       />
 
       <ExitSlipModal

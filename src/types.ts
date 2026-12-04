@@ -319,8 +319,11 @@ export type CustomerCategory = 'seller' | 'hobbyist' | 'regular' | 'other';
 export type PurchasePaymentMethod =
   | 'cash'
   | 'transfer'
-  | 'check'
-  | 'bill_of_exchange'
+  | 'wafacash'
+  | 'cashplus'
+  | 'chaabicash'
+  | 'baridcash'
+  | 'damancash'
   | 'card'
   | 'credit'
   | 'mixed'
@@ -713,7 +716,8 @@ export type ReportType =
   | 'products'
   | 'product_single'
   | 'warehouses'
-  | 'cash_register_summary';
+  | 'cash_register_summary'
+  | 'shipments';
 
 export interface ReportFilters {
   reportType: ReportType;
@@ -726,6 +730,8 @@ export interface ReportFilters {
   customerId?: string;
   supplierId?: string;
   invoiceId?: string;
+  carrier?: string;
+  shipmentStatus?: string;
   isCopy?: boolean;
 }
 
@@ -1040,6 +1046,69 @@ export interface ReturnSlipPayload {
   notes?: string;
 }
 
+export type ShippingCarrier =
+  | 'ctm'
+  | 'cashplus'
+  | 'chaabicash'
+  | 'wafacash_amana'
+  | 'public_transport'
+  | 'transport_company'
+  | 'other';
+
+export type ShippingStatus = 'preparing' | 'shipped' | 'delivered';
+
+export type ShippingLinkType = 'bl' | 'product';
+
+export interface ShipmentItem {
+  productId: string;
+  productCode: string;
+  productName: string;
+  quantity: number;
+}
+
+export interface Shipment {
+  id: string;
+  shipmentNumber: string;
+  shippingDate: string;
+  carrier: ShippingCarrier;
+  carrierName: string;
+  trackingNumber: string;
+  status: ShippingStatus;
+  linkType: ShippingLinkType;
+  invoiceId: string;
+  blNumber: string;
+  customerId: string;
+  recipientName: string;
+  recipientAddress: string;
+  recipientPhone: string;
+  items: ShipmentItem[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  createdByUserId?: string;
+  createdByUserName?: string;
+  branchId?: string;
+  branchName?: string;
+}
+
+export interface ShipmentPayload {
+  shipmentNumber?: string;
+  shippingDate: string;
+  carrier: ShippingCarrier;
+  carrierName?: string;
+  trackingNumber: string;
+  status?: ShippingStatus;
+  linkType: ShippingLinkType;
+  invoiceId?: string;
+  blNumber?: string;
+  customerId?: string;
+  recipientName: string;
+  recipientAddress: string;
+  recipientPhone: string;
+  items: ShipmentItem[];
+  notes?: string;
+}
+
 export interface AppFullBackupManifest {
   format: 'gestion-antiquites-full-backup';
   version: number;
@@ -1064,6 +1133,7 @@ export interface AppFullBackupManifest {
     creditSlips?: number;
     salesQuotes?: number;
     returnSlips?: number;
+    shipments?: number;
     branches?: number;
     users?: number;
   };
@@ -1088,6 +1158,7 @@ export type AppSectionKey =
   | 'addProduct'
   | 'caisse'
   | 'invoices'
+  | 'shipments'
   | 'qrScanner'
   | 'customers'
   | 'suppliers'
@@ -1103,6 +1174,7 @@ export interface UserPermissions {
   canManageCreditSlips: boolean;
   canManageCashVouchers: boolean;
   canManageExitSlips: boolean;
+  canManageShipments: boolean;
   canManageProducts: boolean;
   canDeleteRecords: boolean;
   canViewPurchasePrices: boolean;
@@ -1186,6 +1258,12 @@ export interface AuthSessionInfo {
   activeBranchName: string;
   branches: Branch[];
   usersSummary: PublicUserSummary[];
+  vendorRecoveryConfigured?: boolean;
+  vendorPublicKeyPinnedByEnv?: boolean;
+  vendorPublicKeyFingerprint?: string;
+  vendorAppEdition?: string;
+  vendorInstallId?: string;
+  vendorSupportWhatsapp?: string;
 }
 
 export interface AppFullBackupPayload {
@@ -1205,6 +1283,7 @@ export interface AppFullBackupPayload {
   creditSlips?: CreditSlip[];
   salesQuotes?: SalesQuote[];
   returnSlips?: ReturnSlip[];
+  shipments?: Shipment[];
   branches?: Branch[];
   users?: AppUserBackupRecord[];
   settings: ShopSettings;

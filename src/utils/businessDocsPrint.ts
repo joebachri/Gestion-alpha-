@@ -1,10 +1,13 @@
-import { formatCurrency, formatNumber } from '../i18n';
+import { formatCurrency, formatNumber, translations } from '../i18n';
 import type {
   CashVoucher,
   CreditSlip,
   ExitSlip,
   Language,
   ReturnSlip,
+  Shipment,
+  ShippingCarrier,
+  ShippingStatus,
   ShopSettings,
 } from '../types';
 import {
@@ -34,12 +37,22 @@ function paymentMethodLabel(method: string, lang: Language): string {
   switch (method) {
     case 'cash':
       return isAr ? 'نقداً' : 'Espèces';
+    case 'wafacash':
+      return isAr ? 'وفاكاش (Wafacash)' : 'Wafacash';
+    case 'cashplus':
+      return isAr ? 'كاش بلوس (Cashplus)' : 'Cashplus';
+    case 'chaabicash':
+      return isAr ? 'شعبي كاش (Chaabicash)' : 'Chaabicash';
+    case 'baridcash':
+      return isAr ? 'بريد كاش (Baridcash)' : 'Baridcash';
+    case 'damancash':
+      return isAr ? 'ضمان كاش (Damancash)' : 'Damancash';
     case 'check':
       return isAr ? 'شيك' : 'Chèque';
     case 'bill_of_exchange':
       return isAr ? 'كمبيالة' : 'Lettre de change';
     case 'card':
-      return isAr ? 'بطاقة بنكية' : 'Carte de crédit';
+      return isAr ? 'بطاقة بنكية' : 'Carte bancaire';
     case 'transfer':
       return isAr ? 'تحويل بنكي' : 'Virement';
     case 'credit':
@@ -623,6 +636,125 @@ export async function printReturnSlipDocument(
     mode: 'print',
     spec,
     filename: `${ret.returnNumber}.pdf`,
+    lang,
+  });
+}
+
+export function getShippingCarrierLabel(
+  carrier: ShippingCarrier | string,
+  lang: Language
+): string {
+  const t = translations[lang];
+  switch (carrier) {
+    case 'ctm':
+      return t.shipmentsCarrierCtm;
+    case 'cashplus':
+      return t.shipmentsCarrierCashplus;
+    case 'chaabicash':
+      return t.shipmentsCarrierChaabicash;
+    case 'wafacash_amana':
+      return t.shipmentsCarrierWafacashAmana;
+    case 'public_transport':
+      return t.shipmentsCarrierPublicTransport;
+    case 'transport_company':
+      return t.shipmentsCarrierTransportCompany;
+    default:
+      return t.shipmentsCarrierOther;
+  }
+}
+
+export function getShippingStatusLabel(
+  status: ShippingStatus | string,
+  lang: Language
+): string {
+  const t = translations[lang];
+  if (status === 'shipped') return t.shipmentsStatusShipped;
+  if (status === 'delivered') return t.shipmentsStatusDelivered;
+  return t.shipmentsStatusPreparing;
+}
+
+export async function printShipmentDocument(
+  shipment: Shipment,
+  settings: Partial<ShopSettings> | undefined,
+  lang: Language,
+  mode: 'print' | 'pdf' = 'print'
+): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const t = translations[lang];
+  const isAr = lang === 'ar';
+  const sName = storeTitle(settings, lang);
+  const carrierText = shipment.carrierName
+    ? `${getShippingCarrierLabel(shipment.carrier, lang)} — ${shipment.carrierName}`
+    : getShippingCarrierLabel(shipment.carrier, lang);
+  const statusText = getShippingStatusLabel(shipment.status, lang);
+  const totalQty = (shipment.items || []).reduce(
+    (sum, it) => sum + Math.max(1, Number(it.quantity) || 1),
+    0
+  );
+
+  const spec: PrintableReportSpec = {
+    title: `${t.shipmentsDocTitle} — ${shipment.shipmentNumber}`,
+    subtitle: `${carrierText}${shipment.trackingNumber ? ` · ${t.shipmentsTrackingLabel}: ${shipment.trackingNumber}` : ''}`,
+    storeName: sName,
+    generatedDate: shipment.shippingDate,
+    metaPairs: [
+      { label: t.shipmentsDateLabel, value: shipment.shippingDate },
+      { label: isAr ? 'رقم الإرسالية' : 'N° Expédition', value: shipment.shipmentNumber },
+      { label: t.shipmentsCarrierLabel, value: carrierText },
+      { label: t.shipmentsTrackingLabel, value: shipment.trackingNumber || '—' },
+      { label: t.shipmentsStatusLabel, value: statusText },
+      {
+        label: t.shipmentsLinkTypeLabel,
+        value:
+          shipment.linkType === 'bl' && shipment.blNumber
+            ? `BL ${shipment.blNumber}`
+            : t.shipmentsLinkProducts,
+      },
+      { label: t.shipmentsRecipientNameLabel, value: shipment.recipientName || '—' },
+      { label: t.shipmentsRecipientPhoneLabel, value: shipment.recipientPhone || '—' },
+      { label: t.shipmentsRecipientAddressLabel, value: shipment.recipientAddress || '—' },
+      ...(shipment.notes ? [{ label: t.shipmentsNotesLabel, value: shipment.notes }] : []),
+      ...buildAuditMetaPairs(shipment, lang),
+    ],
+    kpis: [
+      { label: t.shipmentsStatusLabel, value: statusText },
+      { label: t.shipmentsTrackingLabel, value: shipment.trackingNumber || '—' },
+      {
+        label: t.shipmentsLinkedItemsTitle,
+        value: `${formatNumber((shipment.items || []).length, lang)} (${formatNumber(totalQty, lang)} ${t.articlesUnit})`,
+      },
+    ],
+    tables: [
+      {
+        heading: t.shipmentsLinkedItemsTitle,
+        columns: [
+          { label: isAr ? 'الرمز' : 'Code', widthWeight: 1.1 },
+          { label: isAr ? 'المنتج / البضاعة' : 'Désignation / Article', widthWeight: 3.0 },
+          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.9 },
+        ],
+        rows: (shipment.items || []).map((item) => [
+          item.productCode || '—',
+          item.productName || '—',
+          formatNumber(item.quantity, lang),
+        ]),
+        totalsRow: [
+          'TOTAL',
+          `${formatNumber((shipment.items || []).length, lang)} ${t.articlesUnit}`,
+          formatNumber(totalQty, lang),
+        ],
+      },
+    ],
+    signatureLine: isAr
+      ? 'توقيع وختم المرسل / الناقل والمستلم'
+      : 'Signature / Cachet expéditeur, transporteur & destinataire',
+    signatureOffsetMm: 22,
+    companyFooterLines: buildCompanyFooterLines(settings, sName, lang),
+    footerNote: `${t.shipmentsDocTitle} ${shipment.shipmentNumber}`,
+  };
+
+  return executeReportOutput({
+    mode,
+    spec,
+    filename: `${shipment.shipmentNumber}.pdf`,
     lang,
   });
 }

@@ -8,6 +8,7 @@ import type {
   Product,
   ProductDigitalFile,
   ReportFilters,
+  Shipment,
   ShopSettings,
   Supplier,
   Warehouse,
@@ -51,6 +52,7 @@ export interface ReportContextData {
   customers: Customer[];
   suppliers: Supplier[];
   invoices: PosInvoice[];
+  shipments?: Shipment[];
   storeName: string;
   currency: string;
   lang: Language;
@@ -100,6 +102,11 @@ function paymentLabel(method: string, lang: Language): string {
   const t = translations[lang];
   if (method === 'cash') return t.paymentCash;
   if (method === 'transfer') return t.paymentTransfer;
+  if (method === 'wafacash') return t.paymentWafacash;
+  if (method === 'cashplus') return t.paymentCashplus;
+  if (method === 'chaabicash') return t.paymentChaabicash;
+  if (method === 'baridcash') return t.paymentBaridcash;
+  if (method === 'damancash') return t.paymentDamancash;
   if (method === 'check') return t.paymentCheck;
   if (method === 'bill_of_exchange') return t.paymentBillOfExchange;
   if (method === 'card') return t.paymentCard;
@@ -239,6 +246,12 @@ function buildFilterSummaryPairs(
       value: sup ? `${sup.code} · ${sup.name}` : filters.supplierId,
     });
   }
+  if (filters.carrier) {
+    pairs.push({ label: t.shipmentsCarrierLabel, value: filters.carrier });
+  }
+  if (filters.shipmentStatus) {
+    pairs.push({ label: t.shipmentsStatusLabel, value: filters.shipmentStatus });
+  }
   return pairs;
 }
 
@@ -349,12 +362,24 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
     const grandTotal = filtered.reduce((s, inv) => s + (Number(inv.totalPrice) || 0), 0);
 
     const paymentTotals: Record<
-      'cash' | 'check' | 'bill_of_exchange' | 'card' | 'credit' | 'transfer' | 'other',
+      | 'cash'
+      | 'wafacash'
+      | 'cashplus'
+      | 'chaabicash'
+      | 'baridcash'
+      | 'damancash'
+      | 'card'
+      | 'credit'
+      | 'transfer'
+      | 'other',
       number
     > = {
       cash: 0,
-      check: 0,
-      bill_of_exchange: 0,
+      wafacash: 0,
+      cashplus: 0,
+      chaabicash: 0,
+      baridcash: 0,
+      damancash: 0,
       card: 0,
       credit: 0,
       transfer: 0,
@@ -386,8 +411,11 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
 
     const paymentRows: Array<string[]> = [
       [t.paymentCash, formatCurrency(paymentTotals.cash, currency, lang)],
-      [t.paymentCheck, formatCurrency(paymentTotals.check, currency, lang)],
-      [t.paymentBillOfExchange, formatCurrency(paymentTotals.bill_of_exchange, currency, lang)],
+      [t.paymentWafacash, formatCurrency(paymentTotals.wafacash, currency, lang)],
+      [t.paymentCashplus, formatCurrency(paymentTotals.cashplus, currency, lang)],
+      [t.paymentChaabicash, formatCurrency(paymentTotals.chaabicash, currency, lang)],
+      [t.paymentBaridcash, formatCurrency(paymentTotals.baridcash, currency, lang)],
+      [t.paymentDamancash, formatCurrency(paymentTotals.damancash, currency, lang)],
       [t.paymentCard, formatCurrency(paymentTotals.card, currency, lang)],
       [t.paymentCredit, formatCurrency(paymentTotals.credit, currency, lang)],
       [t.paymentTransfer, formatCurrency(paymentTotals.transfer, currency, lang)],
@@ -909,6 +937,85 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         { label: t.marginLabel, value: formatCurrency(margin, currency, lang) },
       ],
       tables,
+    };
+  }
+
+  // 11. SHIPMENTS REPORT
+  if (filters.reportType === 'shipments') {
+    const carrierNameLabel = (c: string): string => {
+      if (c === 'ctm') return t.shipmentsCarrierCtm;
+      if (c === 'cashplus') return t.shipmentsCarrierCashplus;
+      if (c === 'chaabicash') return t.shipmentsCarrierChaabicash;
+      if (c === 'wafacash_amana') return t.shipmentsCarrierWafacashAmana;
+      if (c === 'public_transport') return t.shipmentsCarrierPublicTransport;
+      if (c === 'transport_company') return t.shipmentsCarrierTransportCompany;
+      return t.shipmentsCarrierOther;
+    };
+    const statusLabel = (s: string): string => {
+      if (s === 'shipped') return t.shipmentsStatusShipped;
+      if (s === 'delivered') return t.shipmentsStatusDelivered;
+      return t.shipmentsStatusPreparing;
+    };
+
+    const filteredShipments = (ctx.shipments || []).filter((sh) => {
+      if (!withinDateRange(sh.shippingDate, filters.startDate, filters.endDate)) return false;
+      if (filters.carrier && sh.carrier !== filters.carrier) return false;
+      if (filters.shipmentStatus && sh.status !== filters.shipmentStatus) return false;
+      if (filters.customerId && sh.customerId !== filters.customerId) return false;
+      if (filters.productId && !sh.items.some((it) => it.productId === filters.productId)) {
+        return false;
+      }
+      return true;
+    });
+
+    const deliveredCount = filteredShipments.filter((s) => s.status === 'delivered').length;
+    const shippedCount = filteredShipments.filter((s) => s.status === 'shipped').length;
+    const preparingCount = filteredShipments.filter((s) => s.status === 'preparing').length;
+
+    return {
+      title: t.reportTypeShipmentsTitle,
+      storeName: cleanStore,
+      generatedDate: today,
+      metaPairs,
+      kpis: [
+        { label: t.shipmentsTileTitle, value: formatNumber(filteredShipments.length, lang) },
+        { label: t.shipmentsStatusPreparing, value: formatNumber(preparingCount, lang) },
+        { label: t.shipmentsStatusShipped, value: formatNumber(shippedCount, lang) },
+        { label: t.shipmentsStatusDelivered, value: formatNumber(deliveredCount, lang) },
+      ],
+      tables: [
+        {
+          columns: [
+            { label: isAr ? 'رقم' : 'N° EXP', widthWeight: 1.0 },
+            { label: isAr ? 'التاريخ' : 'Date', widthWeight: 0.9 },
+            { label: isAr ? 'الوسيلة' : 'Transporteur', widthWeight: 1.2 },
+            { label: isAr ? 'رقم التتبع' : 'N° Suivi', widthWeight: 1.1 },
+            { label: isAr ? 'المرسل إليه' : 'Destinataire', widthWeight: 1.5 },
+            { label: isAr ? 'الهاتف' : 'Téléphone', widthWeight: 1.0 },
+            { label: isAr ? 'الربط' : 'Lien / Articles', widthWeight: 1.6 },
+            { label: isAr ? 'الحالة' : 'Statut', widthWeight: 0.9 },
+          ],
+          rows: filteredShipments.map((sh) => {
+            const carrierText = sh.carrierName
+              ? `${carrierNameLabel(sh.carrier)} (${sh.carrierName})`
+              : carrierNameLabel(sh.carrier);
+            const linkSummary =
+              sh.linkType === 'bl' && sh.blNumber
+                ? `BL ${sh.blNumber}`
+                : sh.items.map((it) => `${it.productName} ×${it.quantity}`).join(', ') || '—';
+            return [
+              sh.shipmentNumber,
+              sh.shippingDate,
+              carrierText,
+              sh.trackingNumber || '—',
+              sh.recipientName || '—',
+              sh.recipientPhone || '—',
+              linkSummary,
+              statusLabel(sh.status),
+            ];
+          }),
+        },
+      ],
     };
   }
 

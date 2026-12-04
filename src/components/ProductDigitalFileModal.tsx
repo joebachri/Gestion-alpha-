@@ -33,6 +33,7 @@ import type {
   ProductDigitalFile,
   ProductHistoryEventType,
   PurchasePaymentMethod,
+  Shipment,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
@@ -45,6 +46,7 @@ import {
 } from '../utils/qr';
 import { copyTextWithFallback, saveOrShareBlob } from '../utils/download';
 import { localizeProduct, localizeProductHistoryEvent } from '../utils/productTranslation';
+import { getShippingCarrierLabel, getShippingStatusLabel } from '../utils/businessDocsPrint';
 
 interface ProductDigitalFileModalProps {
   digitalFile: ProductDigitalFile | null;
@@ -64,6 +66,9 @@ interface ProductDigitalFileModalProps {
   onPrintProductReport?: (product: Product) => void;
   onOpenClientQrScanner?: () => void;
   onNotify?: (msg: string) => void;
+  shipments?: Shipment[];
+  canManageShipments?: boolean;
+  onShipProduct?: (product: Product) => void;
 }
 
 export function ProductDigitalFileModal({
@@ -84,6 +89,9 @@ export function ProductDigitalFileModal({
   onPrintProductReport,
   onOpenClientQrScanner,
   onNotify,
+  shipments = [],
+  canManageShipments = false,
+  onShipProduct,
 }: ProductDigitalFileModalProps) {
   const t = translations[lang];
   const [activeView, setActiveView] = useState<'client' | 'management'>(
@@ -205,9 +213,16 @@ export function ProductDigitalFileModal({
 
   const paymentLabel = (method: string) => {
     if (method === 'transfer') return t.paymentTransfer;
+    if (method === 'wafacash') return t.paymentWafacash;
+    if (method === 'cashplus') return t.paymentCashplus;
+    if (method === 'chaabicash') return t.paymentChaabicash;
+    if (method === 'baridcash') return t.paymentBaridcash;
+    if (method === 'damancash') return t.paymentDamancash;
     if (method === 'check') return t.paymentCheck;
     if (method === 'bill_of_exchange') return t.paymentBillOfExchange;
     if (method === 'card') return t.paymentCard;
+    if (method === 'credit') return t.paymentCredit;
+    if (method === 'mixed') return t.posPaymentMixed;
     if (method === 'other') return t.paymentOther;
     return t.paymentCash;
   };
@@ -816,10 +831,13 @@ export function ProductDigitalFileModal({
                             className={inputClass}
                           >
                             <option value="cash">{t.paymentCash}</option>
+                            <option value="wafacash">{t.paymentWafacash}</option>
+                            <option value="cashplus">{t.paymentCashplus}</option>
+                            <option value="chaabicash">{t.paymentChaabicash}</option>
+                            <option value="baridcash">{t.paymentBaridcash}</option>
+                            <option value="damancash">{t.paymentDamancash}</option>
                             <option value="transfer">{t.paymentTransfer}</option>
                             <option value="card">{t.paymentCard}</option>
-                            <option value="check">{t.paymentCheck}</option>
-                            <option value="bill_of_exchange">{t.paymentBillOfExchange}</option>
                             <option value="other">{t.paymentOther}</option>
                           </select>
                         </div>
@@ -1005,6 +1023,90 @@ export function ProductDigitalFileModal({
                   </div>
                 )}
               </section>
+
+              {/* Linked Shipments Section */}
+              {(shipments.length > 0 || (canManageShipments && Boolean(onShipProduct))) && (
+                <section className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
+                      <Truck className="h-4 w-4" />
+                      <span>
+                        {t.shipmentsTileTitle} (
+                        {formatNumber(
+                          shipments.filter((sh) =>
+                            sh.items?.some((it) => it.productId === rawProduct.id)
+                          ).length,
+                          lang
+                        )}
+                        )
+                      </span>
+                    </h4>
+                    {canManageShipments && onShipProduct && (
+                      <button
+                        type="button"
+                        onClick={() => onShipProduct(rawProduct)}
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-50 px-3 text-xs font-bold text-sky-800 hover:bg-sky-100 dark:border-sky-400/35 dark:bg-sky-950/40 dark:text-sky-200"
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        <span>{t.shipmentsShipActionBtn}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const matchedShipments = shipments.filter((sh) =>
+                      sh.items?.some((it) => it.productId === rawProduct.id)
+                    );
+                    if (matchedShipments.length === 0) {
+                      return (
+                        <p className="rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-4 py-3 text-xs text-[#335947] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]">
+                          {t.shipmentsEmptyHistory}
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="space-y-2">
+                        {matchedShipments.map((sh) => (
+                          <div
+                            key={sh.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCE7E0] bg-white px-3.5 py-2.5 text-xs dark:border-[#1E3A2D] dark:bg-[#091611]"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono-code font-bold text-sky-700 dark:text-sky-300">
+                                  {sh.shipmentNumber}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                                  {sh.carrierName
+                                    ? `${getShippingCarrierLabel(sh.carrier, lang)} — ${sh.carrierName}`
+                                    : getShippingCarrierLabel(sh.carrier, lang)}
+                                </span>
+                                {sh.trackingNumber && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono-code text-[#335947] dark:text-[#9EC0AE]">
+                                      {sh.trackingNumber}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-[#335947] dark:text-[#9EC0AE]">
+                                {sh.recipientName}
+                                {sh.recipientPhone ? ` · ${sh.recipientPhone}` : ''}
+                                {sh.shippingDate ? ` · ${sh.shippingDate}` : ''}
+                              </p>
+                            </div>
+                            <span className="rounded-lg border border-sky-500/30 bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-800 dark:border-sky-400/30 dark:bg-sky-950/40 dark:text-sky-200">
+                              {getShippingStatusLabel(sh.status, lang)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </section>
+              )}
 
               {/* Product History Timeline */}
               <section className="space-y-2.5">

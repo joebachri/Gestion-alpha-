@@ -13,6 +13,12 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     define: {
       __DEFAULT_PUBLIC_APP_URL__: JSON.stringify(defaultPublicAppUrl),
+      __VENDOR_RECOVERY_PUBLIC_KEY__: JSON.stringify(
+        (process.env.VENDOR_RECOVERY_PUBLIC_KEY || '').trim()
+      ),
+      __DEFAULT_APP_EDITION__: JSON.stringify(
+        (process.env.APP_EDITION_LABEL || 'ALPHA').trim()
+      ),
     },
     resolve: {
       alias: {

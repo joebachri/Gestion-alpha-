@@ -30,6 +30,9 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web assets
+        env:
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
         run: npm run build
 
       - name: Install PC desktop dependencies
@@ -38,6 +41,9 @@ jobs:
 
       - name: Package Windows EXE (Setup & Portable)
         working-directory: gestion-antiquite-pc
+        env:
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
         run: npm run pack:win:ci
 
       - name: Upload Windows EXE workflow artifacts
@@ -64,6 +70,9 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web assets
+        env:
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
         run: npm run build
 
       - name: Install PC desktop dependencies
@@ -76,6 +85,8 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MACOS_CERTIFICATE != '' && 'true' || 'false' }}
           CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
           CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
         run: npm run pack:mac:ci
 
       - name: Upload macOS workflow artifacts

@@ -17,6 +17,7 @@ import type {
   PurchaseOrder,
   ReturnSlip,
   SalesQuote,
+  Shipment,
   ShopSettings,
   Supplier,
   Warehouse,
@@ -87,6 +88,7 @@ export function createBackupManifest(
       creditSlips: (data.creditSlips || []).length,
       salesQuotes: (data.salesQuotes || []).length,
       returnSlips: (data.returnSlips || []).length,
+      shipments: (data.shipments || []).length,
       branches: (data.branches || []).length,
       users: (data.users || []).length,
     },
@@ -137,6 +139,7 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
         creditSlips: payload.creditSlips || [],
         salesQuotes: payload.salesQuotes || [],
         returnSlips: payload.returnSlips || [],
+        shipments: payload.shipments || [],
       },
       null,
       2
@@ -248,6 +251,7 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
     `- Bons de crédit (BCRT) : ${payload.manifest.counts.creditSlips ?? 0}`,
     `- Devis (D) : ${payload.manifest.counts.salesQuotes ?? 0}`,
     `- Retours / Avoirs : ${payload.manifest.counts.returnSlips ?? 0}`,
+    `- Expéditions (EXP) : ${payload.manifest.counts.shipments ?? 0}`,
     `- Portefeuille effets : ${payload.manifest.counts.paymentInstruments}`,
     '',
     'Restauration :',
@@ -388,6 +392,7 @@ export async function parseBackupZip(
           creditSlips: ventes.creditSlips || [],
           salesQuotes: ventes.salesQuotes || [],
           returnSlips: ventes.returnSlips || [],
+          shipments: ventes.shipments || [],
           purchaseOrders: achats.purchaseOrders || [],
           cashVouchers: caisse.cashVouchers || [],
           customers: clients.customers || [],
@@ -455,6 +460,9 @@ export async function parseBackupZip(
   const returnSlips = (
     Array.isArray(rawData.returnSlips) ? rawData.returnSlips : []
   ) as ReturnSlip[];
+  const shipments = (
+    Array.isArray(rawData.shipments) ? rawData.shipments : []
+  ) as Shipment[];
   const branches = (Array.isArray(rawData.branches) ? rawData.branches : []) as Branch[];
   const users = (Array.isArray(rawData.users) ? rawData.users : []) as AppUserBackupRecord[];
   const rawSettingsObj = isObjectRecord(rawData.settings) ? rawData.settings : {};
@@ -549,6 +557,7 @@ export async function parseBackupZip(
     creditSlips,
     salesQuotes,
     returnSlips,
+    shipments,
     branches,
     users,
     settings,

@@ -6,6 +6,7 @@ import {
   Printer,
   QrCode,
   Receipt,
+  Send,
   Settings,
   Truck,
   Users,
@@ -20,11 +21,13 @@ interface LauncherHomeProps {
   totalCustomers: number;
   totalSuppliers: number;
   totalInvoices: number;
+  totalShipments?: number;
   visibleSections?: Record<AppSectionKey, boolean>;
   onOpenInventory: () => void;
   onOpenAddProduct: () => void;
   onOpenCaisse: () => void;
   onOpenInvoices: () => void;
+  onOpenShipments?: () => void;
   onOpenQrScanner: () => void;
   onOpenCustomers: () => void;
   onOpenSuppliers: () => void;
@@ -50,11 +53,13 @@ export function LauncherHome({
   totalCustomers,
   totalSuppliers,
   totalInvoices,
+  totalShipments = 0,
   visibleSections,
   onOpenInventory,
   onOpenAddProduct,
   onOpenCaisse,
   onOpenInvoices,
+  onOpenShipments,
   onOpenQrScanner,
   onOpenCustomers,
   onOpenSuppliers,
@@ -104,6 +109,23 @@ export function LauncherHome({
         'border-[#B45309]/25 bg-[#FEF3C7] text-[#92400E] dark:border-[#F59E0B]/30 dark:bg-[#2B1F0B] dark:text-[#FBBF24]',
       onClick: onOpenInvoices,
     },
+    ...(onOpenShipments
+      ? [
+          {
+            id: 'shipments',
+            sectionKey: 'shipments' as AppSectionKey,
+            label: t.shipmentsTileTitle,
+            subtitle:
+              totalShipments > 0
+                ? `${formatNumber(totalShipments, lang)} · ${t.shipmentsTileSubtitle}`
+                : t.shipmentsTileSubtitle,
+            icon: Send,
+            toneClass:
+              'border-[#0284C7]/25 bg-[#E0F2FE] text-[#0369A1] dark:border-[#38BDF8]/30 dark:bg-[#0B2233] dark:text-[#38BDF8]',
+            onClick: onOpenShipments,
+          },
+        ]
+      : []),
     {
       id: 'qr-scanner',
       sectionKey: 'qrScanner',

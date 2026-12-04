@@ -5,8 +5,10 @@ import {
   Ban,
   Building2,
   Check,
+  Copy,
   Edit3,
   KeyRound,
+  LifeBuoy,
   Lock,
   Plus,
   RefreshCw,
@@ -51,6 +53,7 @@ import {
   saveUserApi,
   updateAdminSecurityApi,
   updateSecurityPolicyApi,
+  updateVendorRecoveryConfigApi,
 } from '../utils/api';
 
 interface AdminManagementPanelProps {
@@ -68,6 +71,7 @@ const SECTION_LABEL_KEYS: Record<AppSectionKey, keyof (typeof translations)['fr'
   addProduct: 'permSecAddProduct',
   caisse: 'permSecCaisse',
   invoices: 'permSecInvoices',
+  shipments: 'permSecShipments',
   qrScanner: 'permSecQrScanner',
   customers: 'permSecCustomers',
   suppliers: 'permSecSuppliers',
@@ -85,6 +89,7 @@ const ACTION_RIGHT_ITEMS: Array<{ key: ActionRightKey; labelKey: keyof (typeof t
   { key: 'canManageCreditSlips', labelKey: 'permActCreditSlips' },
   { key: 'canManageCashVouchers', labelKey: 'permActCashVouchers' },
   { key: 'canManageExitSlips', labelKey: 'permActExitSlips' },
+  { key: 'canManageShipments', labelKey: 'permActShipments' },
   { key: 'canManageProducts', labelKey: 'permActProducts' },
   { key: 'canDeleteRecords', labelKey: 'permActDelete' },
   { key: 'canViewPurchasePrices', labelKey: 'permActViewCosts' },
@@ -148,6 +153,19 @@ export function AdminManagementPanel({
   const [secError, setSecError] = useState('');
   const [secIssuedKey, setSecIssuedKey] = useState('');
 
+  // --- Vendor Recovery (Assistance Éditeur) state ---
+  const [vendorCurrentPassword, setVendorCurrentPassword] = useState('');
+  const [vendorPublicKeyInput, setVendorPublicKeyInput] = useState('');
+  const [vendorEditionInput, setVendorEditionInput] = useState(
+    authInfo.vendorAppEdition || 'ALPHA'
+  );
+  const [vendorWhatsappInput, setVendorWhatsappInput] = useState(
+    authInfo.vendorSupportWhatsapp || ''
+  );
+  const [vendorSaving, setVendorSaving] = useState(false);
+  const [vendorError, setVendorError] = useState('');
+  const [vendorInstallCopied, setVendorInstallCopied] = useState(false);
+
   // --- Anti-Intrusion Shield state ---
   const [secOverview, setSecOverview] = useState<SecurityOverview | null>(null);
   const [secOverviewLoading, setSecOverviewLoading] = useState(false);
@@ -164,6 +182,14 @@ export function AdminManagementPanel({
   useEffect(() => {
     setSecQuestion(authInfo.adminRecoveryQuestion || '');
   }, [authInfo.adminRecoveryQuestion]);
+
+  useEffect(() => {
+    setVendorEditionInput(authInfo.vendorAppEdition || 'ALPHA');
+  }, [authInfo.vendorAppEdition]);
+
+  useEffect(() => {
+    setVendorWhatsappInput(authInfo.vendorSupportWhatsapp || '');
+  }, [authInfo.vendorSupportWhatsapp]);
 
   const loadUsers = useCallback(async () => {
     if (!authInfo.adminUnlocked) return;
@@ -419,7 +445,47 @@ export function AdminManagementPanel({
     if (code === 'WEAK_PASSWORD') return t.securityWeakPasswordError;
     if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
     if (code === 'INVALID_ADMIN_PASSWORD') return t.adminWrongPasswordError;
+    if (code === 'INVALID_VENDOR_PUBLIC_KEY') return t.vendorAdminInvalidPublicKeyError;
     return code || 'Erreur';
+  };
+
+  const handleSaveVendorConfig = async () => {
+    setVendorError('');
+    if (authInfo.adminConfigured && !vendorCurrentPassword.trim()) {
+      setVendorError(t.adminWrongPasswordError);
+      return;
+    }
+    setVendorSaving(true);
+    try {
+      await updateVendorRecoveryConfigApi({
+        currentPassword: vendorCurrentPassword || undefined,
+        publicKey:
+          !authInfo.vendorPublicKeyPinnedByEnv && vendorPublicKeyInput.trim()
+            ? vendorPublicKeyInput.trim()
+            : undefined,
+        edition: vendorEditionInput.trim() || undefined,
+        supportWhatsapp: vendorWhatsappInput.trim(),
+      });
+      setVendorCurrentPassword('');
+      setVendorPublicKeyInput('');
+      await onRefreshAuth();
+      onNotify?.(t.vendorAdminSavedToast);
+    } catch (err) {
+      setVendorError(formatSecError(err));
+    } finally {
+      setVendorSaving(false);
+    }
+  };
+
+  const handleCopyInstallId = async () => {
+    if (!authInfo.vendorInstallId) return;
+    try {
+      await navigator.clipboard?.writeText(authInfo.vendorInstallId);
+      setVendorInstallCopied(true);
+      setTimeout(() => setVendorInstallCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const handleUpdateSecurity = async (regenerateKey = false) => {
@@ -1313,6 +1379,151 @@ export function AdminManagementPanel({
             <span>{t.adminRegenerateKeyButton}</span>
           </button>
         </div>
+      </div>
+
+      {/* Assistance Éditeur (Récupération Vendeur par signature ECDSA P-256) */}
+      <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+              <LifeBuoy className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+              <span>{t.vendorAdminCardTitle}</span>
+            </h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorAdminCardSubtitle}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-xl border px-2.5 py-1 text-[11px] font-bold ${
+              authInfo.vendorRecoveryConfigured
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300'
+            }`}
+          >
+            {authInfo.vendorRecoveryConfigured
+              ? t.vendorAdminStatusActive
+              : t.vendorAdminStatusMissing}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#DCE7E0] bg-white p-3 text-xs sm:grid-cols-2 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorRecoverInstallIdLabel} :
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span dir="ltr" className="font-mono-code font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                {authInfo.vendorInstallId || '—'}
+              </span>
+              {authInfo.vendorInstallId && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInstallId()}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#DCE7E0] text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:text-[#34D399]"
+                >
+                  {vendorInstallCopied ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorAdminFingerprintLabel} :
+            </span>
+            <span dir="ltr" className="font-mono-code font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+              {authInfo.vendorPublicKeyFingerprint || '—'}
+            </span>
+          </div>
+        </div>
+
+        {authInfo.vendorPublicKeyPinnedByEnv && (
+          <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#115E3B]/25 bg-[#ECF7F1] px-2.5 py-1 text-[11px] font-semibold text-[#115E3B] dark:border-[#34D399]/30 dark:bg-[#132B20] dark:text-[#34D399]">
+            <Lock className="h-3.5 w-3.5" />
+            <span>{t.vendorAdminPinnedEnvBadge}</span>
+          </div>
+        )}
+
+        {vendorError && (
+          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{vendorError}</span>
+          </div>
+        )}
+
+        {authInfo.adminConfigured && (
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.adminCurrentPasswordLabel}
+            </label>
+            <input
+              type="password"
+              value={vendorCurrentPassword}
+              onChange={(e) => setVendorCurrentPassword(e.target.value)}
+              placeholder={t.adminPasswordPlaceholder}
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+        )}
+
+        {!authInfo.vendorPublicKeyPinnedByEnv && (
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorAdminPublicKeyLabel}
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={vendorPublicKeyInput}
+              onChange={(e) => setVendorPublicKeyInput(e.target.value)}
+              placeholder={t.vendorAdminPublicKeyPlaceholder}
+              className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorAdminEditionLabel}
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={vendorEditionInput}
+              onChange={(e) => setVendorEditionInput(e.target.value)}
+              placeholder="ALPHA"
+              className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm uppercase text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.vendorAdminWhatsappLabel}
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={vendorWhatsappInput}
+              onChange={(e) => setVendorWhatsappInput(e.target.value)}
+              placeholder={t.vendorAdminWhatsappPlaceholder}
+              className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={vendorSaving}
+          onClick={() => void handleSaveVendorConfig()}
+          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
+        >
+          <LifeBuoy className="h-4 w-4" />
+          <span>{t.vendorAdminSaveBtn}</span>
+        </button>
       </div>
 
       {/* Anti-Intrusion Shield Dashboard */}

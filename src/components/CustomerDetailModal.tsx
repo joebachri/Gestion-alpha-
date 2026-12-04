@@ -75,8 +75,12 @@ interface CustomerDetailModalProps {
 
 const PAYMENT_METHODS: PurchasePaymentMethod[] = [
   'cash',
+  'wafacash',
+  'cashplus',
+  'chaabicash',
+  'baridcash',
+  'damancash',
   'transfer',
-  'check',
   'card',
   'credit',
   'other',
@@ -84,12 +88,18 @@ const PAYMENT_METHODS: PurchasePaymentMethod[] = [
 
 export function getPaymentMethodLabel(method: PurchasePaymentMethod, lang: Language): string {
   const t = translations[lang];
-  if (method === 'cash') return t.paymentCash;
-  if (method === 'transfer') return t.paymentTransfer;
-  if (method === 'check') return t.paymentCheck;
-  if (method === 'bill_of_exchange') return t.paymentBillOfExchange;
-  if (method === 'card') return t.paymentCard;
-  if (method === 'credit') return t.paymentCredit;
+  const raw = String(method);
+  if (raw === 'cash') return t.paymentCash;
+  if (raw === 'transfer') return t.paymentTransfer;
+  if (raw === 'wafacash') return t.paymentWafacash;
+  if (raw === 'cashplus') return t.paymentCashplus;
+  if (raw === 'chaabicash') return t.paymentChaabicash;
+  if (raw === 'baridcash') return t.paymentBaridcash;
+  if (raw === 'damancash') return t.paymentDamancash;
+  if (raw === 'check') return t.paymentCheck;
+  if (raw === 'bill_of_exchange') return t.paymentBillOfExchange;
+  if (raw === 'card') return t.paymentCard;
+  if (raw === 'credit') return t.paymentCredit;
   return t.paymentOther;
 }
 

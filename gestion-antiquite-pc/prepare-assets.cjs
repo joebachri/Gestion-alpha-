@@ -51,6 +51,14 @@ async function main() {
     format: 'esm',
     target: 'node20',
     sourcemap: false,
+    define: {
+      __VENDOR_RECOVERY_PUBLIC_KEY__: JSON.stringify(
+        (process.env.VENDOR_RECOVERY_PUBLIC_KEY || '').trim()
+      ),
+      __DEFAULT_APP_EDITION__: JSON.stringify(
+        (process.env.APP_EDITION_LABEL || 'ALPHA').trim()
+      ),
+    },
     external: [
       'better-sqlite3',
       'express',

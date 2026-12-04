@@ -13,6 +13,7 @@ import type {
   Product,
   ReportFilters,
   ReportType,
+  Shipment,
   ShopSettings,
   Supplier,
   Warehouse,
@@ -32,6 +33,7 @@ interface ReportsPrintModalProps {
   customers: Customer[];
   suppliers: Supplier[];
   invoices: PosInvoice[];
+  shipments?: Shipment[];
   onClose: () => void;
   onMarkInvoicePrinted?: (invoiceId: string) => Promise<void>;
   onNotify?: (message: string) => void;
@@ -49,6 +51,7 @@ export function ReportsPrintModal({
   customers,
   suppliers,
   invoices,
+  shipments = [],
   onClose,
   onMarkInvoicePrinted,
   onNotify,
@@ -66,6 +69,7 @@ export function ReportsPrintModal({
     { type: 'product_single', title: t.reportType9Title },
     { type: 'warehouses', title: t.reportType10Title },
     { type: 'cash_register_summary', title: t.reportTypeCashSummaryTitle },
+    { type: 'shipments', title: t.reportTypeShipmentsTitle },
   ];
 
   const categories = useMemo(
@@ -85,6 +89,8 @@ export function ReportsPrintModal({
   const [customerId, setCustomerId] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [invoiceId, setInvoiceId] = useState('');
+  const [carrier, setCarrier] = useState('');
+  const [shipmentStatus, setShipmentStatus] = useState('');
   const [isCopy, setIsCopy] = useState(false);
   const [running, setRunning] = useState(false);
 
@@ -99,6 +105,8 @@ export function ReportsPrintModal({
     setCustomerId(initialFilters?.customerId || '');
     setSupplierId(initialFilters?.supplierId || '');
     setInvoiceId(initialFilters?.invoiceId || '');
+    setCarrier(initialFilters?.carrier || '');
+    setShipmentStatus(initialFilters?.shipmentStatus || '');
     setIsCopy(Boolean(initialFilters?.isCopy));
   }, [isOpen, initialFilters]);
 
@@ -129,6 +137,8 @@ export function ReportsPrintModal({
     customerId: customerId || undefined,
     supplierId: supplierId || undefined,
     invoiceId: invoiceId || undefined,
+    carrier: carrier || undefined,
+    shipmentStatus: shipmentStatus || undefined,
     isCopy,
   };
 
@@ -140,6 +150,7 @@ export function ReportsPrintModal({
         customers,
         suppliers,
         invoices,
+        shipments,
         storeName,
         currency,
         lang,
@@ -152,6 +163,7 @@ export function ReportsPrintModal({
       customers,
       suppliers,
       invoices,
+      shipments,
       storeName,
       currency,
       lang,
@@ -169,6 +181,7 @@ export function ReportsPrintModal({
     'products',
     'warehouses',
     'cash_register_summary',
+    'shipments',
   ].includes(reportType);
   const showWarehouseFilter = ['inventory', 'warehouses'].includes(reportType);
   const showCategoryFilter = [
@@ -185,14 +198,17 @@ export function ReportsPrintModal({
     'products',
     'product_single',
     'warehouses',
+    'shipments',
   ].includes(reportType);
   const showCustomerFilter = [
     'invoices_aggregate',
     'customers',
     'sales',
+    'shipments',
   ].includes(reportType);
   const showSupplierFilter = reportType === 'suppliers';
   const showInvoicePicker = reportType === 'invoice_single';
+  const showShipmentFilters = reportType === 'shipments';
 
   const handleRunReport = async (mode: 'print' | 'pdf') => {
     if (running) return;
@@ -209,6 +225,7 @@ export function ReportsPrintModal({
           customers,
           suppliers,
           invoices,
+          shipments,
           storeName,
           currency,
           lang,
@@ -249,6 +266,8 @@ export function ReportsPrintModal({
     setProductId('');
     setCustomerId('');
     setSupplierId('');
+    setCarrier('');
+    setShipmentStatus('');
     setIsCopy(false);
   };
 
@@ -497,6 +516,45 @@ export function ReportsPrintModal({
                         ))}
                       </select>
                     </div>
+                  )}
+
+                  {showShipmentFilters && (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {t.shipmentsCarrierLabel}
+                        </label>
+                        <select
+                          value={carrier}
+                          onChange={(e) => setCarrier(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">{t.shipmentsFilterCarrierAll}</option>
+                          <option value="ctm">{t.shipmentsCarrierCtm}</option>
+                          <option value="cashplus">{t.shipmentsCarrierCashplus}</option>
+                          <option value="chaabicash">{t.shipmentsCarrierChaabicash}</option>
+                          <option value="wafacash_amana">{t.shipmentsCarrierWafacashAmana}</option>
+                          <option value="public_transport">{t.shipmentsCarrierPublicTransport}</option>
+                          <option value="transport_company">{t.shipmentsCarrierTransportCompany}</option>
+                          <option value="other">{t.shipmentsCarrierOther}</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                          {t.shipmentsStatusLabel}
+                        </label>
+                        <select
+                          value={shipmentStatus}
+                          onChange={(e) => setShipmentStatus(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">{t.shipmentsFilterStatusAll}</option>
+                          <option value="preparing">{t.shipmentsStatusPreparing}</option>
+                          <option value="shipped">{t.shipmentsStatusShipped}</option>
+                          <option value="delivered">{t.shipmentsStatusDelivered}</option>
+                        </select>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
