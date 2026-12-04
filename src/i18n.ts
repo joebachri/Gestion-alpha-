@@ -1306,6 +1306,7 @@ export const translations = {
     installDevPreviewWarningTitle: 'Aperçu privé détecté (ais-dev)',
     installDevPreviewWarningBody:
       'Ce lien privé provoque une erreur 403 sur iPhone ou un autre appareil. Cliquez d’abord sur « Partager / Déployer » en haut d’AI Studio pour activer votre lien public, puis ouvrez ce lien public sur votre iPhone.',
+    installWindowsExeReleasesBtn: 'Télécharger Windows (.exe Setup / Portable)',
   },
   ar: {
     brandName: 'إدارة التحف',
@@ -2601,6 +2602,7 @@ export const translations = {
     installDevPreviewWarningTitle: 'رابط معاينة خاص (ais-dev)',
     installDevPreviewWarningBody:
       'يظهر هذا الرابط خطأ 403 على iPhone أو أي جهاز آخر. اضغط أولاً على « مشاركة / نشر » في أعلى AI Studio لتفعيل الرابط العام، ثم افتح الرابط العام على هاتف iPhone.',
+    installWindowsExeReleasesBtn: 'تحميل نسخة ويندوز (.exe للتثبيت أو محمولة)',
   },
 } as const;
 

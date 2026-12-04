@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  ExternalLink,
   Monitor,
   Share,
   Smartphone,
@@ -14,6 +15,7 @@ import { translations } from '../i18n';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { generateQrDataUrl } from '../utils/qr';
 import { saveOrShareBlob } from '../utils/download';
+import { isLocalOfflineMode } from '../utils/api';
 
 interface InstallAppModalProps {
   isOpen: boolean;
@@ -126,11 +128,77 @@ export function InstallAppModal({
     setDownloadingIos(true);
     setDownloadError('');
     try {
-      const res = await fetch(iphoneProfileUrl, { credentials: 'same-origin' });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      if (!isLocalOfflineMode()) {
+        const res = await fetch(iphoneProfileUrl, { credentials: 'same-origin' });
+        if (res.ok) {
+          const blob = await res.blob();
+          await saveOrShareBlob(
+            blob,
+            'Gestion-Antiquites-iPhone.mobileconfig',
+            'Gestion Antiquités — iPhone'
+          );
+          return;
+        }
       }
-      const blob = await res.blob();
+      const label = (storeName || '').trim() || 'Gestion Antiquités';
+      const targetUrl = appUrlWithSlash || 'https://joebachri.github.io/Gestion-alpha-/';
+      const escapeXml = (v: string) =>
+        v
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&apos;');
+      const uid1 = crypto.randomUUID().toUpperCase();
+      const uid2 = crypto.randomUUID().toUpperCase();
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>${escapeXml(label.slice(0, 28))}</string>
+      <key>PayloadDisplayName</key>
+      <string>${escapeXml(label)}</string>
+      <key>PayloadIdentifier</key>
+      <string>com.gestionantiquites.app.webclip.${uid2}</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>${uid2}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>${escapeXml(targetUrl)}</string>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>${escapeXml(label)} (iPhone)</string>
+  <key>PayloadIdentifier</key>
+  <string>com.gestionantiquites.app.profile.${uid1}</string>
+  <key>PayloadOrganization</key>
+  <string>${escapeXml(label)}</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>${uid1}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>\n`;
+      const blob = new Blob([xml], { type: 'application/x-apple-aspen-config' });
       await saveOrShareBlob(
         blob,
         'Gestion-Antiquites-iPhone.mobileconfig',
@@ -250,6 +318,16 @@ export function InstallAppModal({
                   <span>{t.installWindowsOneClickBtn}</span>
                 </button>
               )}
+
+              <a
+                href="https://github.com/joebachri/Gestion-alpha-/releases/tag/pc-latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#115E3B] px-3.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0" />
+                <span>{t.installWindowsExeReleasesBtn}</span>
+              </a>
 
               <button
                 type="button"

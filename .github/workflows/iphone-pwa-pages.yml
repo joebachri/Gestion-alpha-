@@ -1,0 +1,156 @@
+name: Build & Publish iPhone WebApp (GitHub Pages + .mobileconfig)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: iphone-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-iphone-webapp:
+    name: Build iPhone PWA & WebClip (.mobileconfig)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build static offline PWA for GitHub Pages
+        env:
+          VITE_STATIC_OFFLINE_MODE: 'true'
+          VITE_BASE_PATH: '/${{ github.event.repository.name }}/'
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+        run: |
+          npm run build
+          cp dist/index.html dist/404.html
+
+      - name: Generate downloadable iPhone .mobileconfig profile
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p release-iphone
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const owner = process.env.REPO_OWNER.toLowerCase();
+            const repo = process.env.REPO_NAME;
+            const launchUrl = `https://${owner}.github.io/${repo}/`;
+            const iconPath = fs.existsSync("public/apple-touch-icon.png")
+              ? "public/apple-touch-icon.png"
+              : "public/pwa-192x192.png";
+            const iconBase64 = fs.readFileSync(iconPath).toString("base64");
+            const profileUuid = crypto.randomUUID().toUpperCase();
+            const clipUuid = crypto.randomUUID().toUpperCase();
+            const xml = `<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>PayloadContent</key>
+            <array>
+              <dict>
+                <key>FullScreen</key>
+                <true/>
+                <key>Icon</key>
+                <data>
+          ${iconBase64.replace(/(.{1,68})/g, "        $1\n").trimEnd()}
+                </data>
+                <key>IgnoreManifestScope</key>
+                <false/>
+                <key>IsRemovable</key>
+                <true/>
+                <key>Label</key>
+                <string>Antiquités</string>
+                <key>PayloadDescription</key>
+                <string>Application iPhone plein écran Gestion Antiquités</string>
+                <key>PayloadDisplayName</key>
+                <string>Gestion Antiquités</string>
+                <key>PayloadIdentifier</key>
+                <string>com.gestionantiquites.app.webclip.${clipUuid}</string>
+                <key>PayloadType</key>
+                <string>com.apple.webClip.managed</string>
+                <key>PayloadUUID</key>
+                <string>${clipUuid}</string>
+                <key>PayloadVersion</key>
+                <integer>1</integer>
+                <key>Precomposed</key>
+                <true/>
+                <key>URL</key>
+                <string>${launchUrl}</string>
+              </dict>
+            </array>
+            <key>PayloadDescription</key>
+            <string>Installe Gestion Antiquités sur l’écran d’accueil de votre iPhone.</string>
+            <key>PayloadDisplayName</key>
+            <string>Gestion Antiquités (iPhone)</string>
+            <key>PayloadIdentifier</key>
+            <string>com.gestionantiquites.app.profile.${profileUuid}</string>
+            <key>PayloadOrganization</key>
+            <string>Gestion Antiquités</string>
+            <key>PayloadRemovalDisallowed</key>
+            <false/>
+            <key>PayloadType</key>
+            <string>Configuration</string>
+            <key>PayloadUUID</key>
+            <string>${profileUuid}</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+          </dict>
+          </plist>\n`;
+            fs.writeFileSync("release-iphone/Gestion-Antiquites-iPhone.mobileconfig", xml, "utf8");
+          '
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Publish iPhone WebClip to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: iphone-latest
+          name: Gestion Antiquités — Version iPhone (.mobileconfig & Safari PWA)
+          make_latest: false
+          body: |
+            ### Installer Gestion Antiquités sur iPhone / iPad (100 % gratuit, hors-ligne) :
+            - **Option 1 (Safari — 2 touches)** : Ouvrez https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/ dans **Safari** sur votre iPhone, appuyez sur **Partager** puis **Sur l’écran d’accueil**.
+            - **Option 2 (Fichier téléchargeable)** : Téléchargez `Gestion-Antiquites-iPhone.mobileconfig` ci-dessous sur votre iPhone, puis ouvrez **Réglages > Profil téléchargé > Installer**.
+          files: |
+            release-iphone/Gestion-Antiquites-iPhone.mobileconfig
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy-pages:
+    name: Deploy iPhone WebApp to GitHub Pages
+    needs: [build-iphone-webapp]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

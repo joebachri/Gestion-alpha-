@@ -164,7 +164,12 @@ import {
 import { getExchangeRates, setExchangeRates } from './currency';
 import { buildDigitalFileFromQrSnapshot } from './qr';
 
-const isNative = () => Capacitor.isNativePlatform();
+export const isLocalOfflineMode = (): boolean =>
+  Capacitor.isNativePlatform() ||
+  import.meta.env.VITE_STATIC_OFFLINE_MODE === 'true' ||
+  (typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname));
+
+const isNative = isLocalOfflineMode;
 
 // Session token held strictly in JS memory (never in localStorage or sessionStorage)
 let inMemoryAuthToken = '';

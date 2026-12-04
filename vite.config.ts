@@ -10,7 +10,11 @@ export default defineConfig(() => {
     ? rawAppUrl.replace(/^(https?:\/\/)ais-dev-/i, '$1ais-pre-')
     : '';
 
+  const rawBase = (process.env.VITE_BASE_PATH || '/').trim();
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -25,7 +29,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Gestion Antiquités',
           short_name: 'Antiquités',
           description:
@@ -34,23 +38,23 @@ export default defineConfig(() => {
           background_color: '#F7FAF8',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
