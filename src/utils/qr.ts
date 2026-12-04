@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import type { Language, PosInvoice, Product, ProductDigitalFile, ShopSettings } from '../types';
 import { formatCurrency } from '../i18n';
+import { formatPaymentTransferDetailsInline } from './paymentDetails';
 
 declare const __DEFAULT_PUBLIC_APP_URL__: string;
 
@@ -465,7 +466,11 @@ export async function buildInvoiceReceiptBlob(
         ];
 
   const activeSplits = (invoice.paymentBreakdown || []).filter((b) => (Number(b.amount) || 0) > 0);
-  const paymentBlockHeight = activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190;
+  const extraDetailCount =
+    activeSplits.filter((b) => Boolean(b.transferDetails)).length +
+    (activeSplits.length <= 1 && !activeSplits[0]?.transferDetails && invoice.paymentDetails ? 1 : 0);
+  const paymentBlockHeight =
+    (activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190) + extraDetailCount * 26;
   const metaCount =
     2 +
     (invoice.customerName ? 1 : 0) +
@@ -656,19 +661,26 @@ export async function buildInvoiceReceiptBlob(
         transfer: 'Virement',
         other: 'Autre',
       };
-  const payLines =
-    activeSplits.length > 1
-      ? [
-          `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`,
-          ...activeSplits.map(
-            (b) => `${payNameMap[b.method] || b.method} ........ ${formatCurrency(b.amount, currency, lang)}`
-          ),
-        ]
-      : [
-          `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
-            payNameMap[activeSplits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
-          } ........ ${formatCurrency(invoice.totalPrice, currency, lang)}`,
-        ];
+  const payLines: string[] = [];
+  if (activeSplits.length > 1) {
+    payLines.push(`${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`);
+    for (const b of activeSplits) {
+      payLines.push(`${payNameMap[b.method] || b.method} ........ ${formatCurrency(b.amount, currency, lang)}`);
+      if (b.transferDetails) {
+        payLines.push(formatPaymentTransferDetailsInline(b.transferDetails, lang));
+      }
+    }
+  } else {
+    payLines.push(
+      `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
+        payNameMap[activeSplits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
+      } ........ ${formatCurrency(invoice.totalPrice, currency, lang)}`
+    );
+    const singleDetails = activeSplits[0]?.transferDetails || invoice.paymentDetails;
+    if (singleDetails) {
+      payLines.push(formatPaymentTransferDetailsInline(singleDetails, lang));
+    }
+  }
 
   const summaryLines = payLines;
   ctx.fillStyle = '#0B1F16';

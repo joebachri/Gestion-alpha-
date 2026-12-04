@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashAgencyPaymentMethod,
   CashVoucher,
   CashVoucherPayload,
   CreditSlip,
@@ -38,6 +39,7 @@ import type {
   CustomerCategory,
   CustomerPayload,
   Language,
+  PaymentTransferDetails,
   PosInvoice,
   PosInvoiceItem,
   PosPaymentSplit,
@@ -67,7 +69,16 @@ import {
   printDailyCashBalanceDocument,
   type DailyCashBalanceReportData,
 } from '../utils/businessDocsPrint';
+import {
+  formatPaymentTransferDetailsInline,
+  hasCompletePaymentTransferDetails,
+  isCashAgencyPaymentMethod,
+} from '../utils/paymentDetails';
 import { CaisseOperationsModals, type ActiveCaisseOpModal } from './CaisseOperationsModals';
+import {
+  PaymentTransferDetailsModal,
+  PaymentTransferSummaryBanner,
+} from './PaymentTransferDetailsModal';
 
 interface PosSalesModalProps {
   isOpen: boolean;
@@ -306,6 +317,11 @@ export function PosSalesModal({
   const [splitAmounts, setSplitAmounts] = useState<Record<SplitMethod, string>>({
     ...EMPTY_SPLIT_AMOUNTS,
   });
+  const [transferDetailsByMethod, setTransferDetailsByMethod] = useState<
+    Partial<Record<CashAgencyPaymentMethod, PaymentTransferDetails>>
+  >({});
+  const [activeTransferModalMethod, setActiveTransferModalMethod] =
+    useState<CashAgencyPaymentMethod | null>(null);
   const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [createShipmentAfterBl, setCreateShipmentAfterBl] = useState(false);
@@ -1050,6 +1066,13 @@ export function PosSalesModal({
       ...prev,
       [method]: fill > 0 ? String(fill) : '',
     }));
+    if (
+      fill > 0 &&
+      isCashAgencyPaymentMethod(method) &&
+      !hasCompletePaymentTransferDetails(transferDetailsByMethod[method], method)
+    ) {
+      setActiveTransferModalMethod(method);
+    }
   };
 
   const handleConfirmPaymentAndPrint = async (e: React.FormEvent) => {
@@ -1058,28 +1081,59 @@ export function PosSalesModal({
 
     let finalMethod: PurchasePaymentMethod = singlePaymentMethod;
     let breakdown: PosPaymentSplit[] | undefined;
+    let finalPaymentDetails: PaymentTransferDetails | undefined;
 
-    if (paymentMode === 'mixed') {
+    if (paymentMode === 'single') {
+      if (isCashAgencyPaymentMethod(singlePaymentMethod)) {
+        const details = transferDetailsByMethod[singlePaymentMethod];
+        if (!hasCompletePaymentTransferDetails(details, singlePaymentMethod)) {
+          setErrorMsg(t.paymentDetailsValidationRequired);
+          setActiveTransferModalMethod(singlePaymentMethod);
+          return;
+        }
+        finalPaymentDetails = details;
+      }
+    } else {
       const entries: PosPaymentSplit[] = SPLIT_METHOD_LIST
         .map((m) => ({
           method: m,
           amountDisplay: Math.max(0, Number(splitAmounts[m]) || 0),
         }))
         .filter((x) => x.amountDisplay > 0)
-        .map((x) => ({
-          method: x.method,
-          amount: Math.round(convertToMad(x.amountDisplay, currency) * 100) / 100,
-        }));
+        .map((x) => {
+          const details = isCashAgencyPaymentMethod(x.method)
+            ? transferDetailsByMethod[x.method]
+            : undefined;
+          return {
+            method: x.method,
+            amount: Math.round(convertToMad(x.amountDisplay, currency) * 100) / 100,
+            ...(details ? { transferDetails: details } : {}),
+          };
+        });
 
       if (entries.length === 0 || Math.abs(splitRemainingDisplay) > 0.05) {
         setErrorMsg(t.posSplitMismatch);
         return;
       }
+
+      const missingAgency = entries.find(
+        (entry) =>
+          isCashAgencyPaymentMethod(entry.method) &&
+          !hasCompletePaymentTransferDetails(entry.transferDetails, entry.method)
+      );
+      if (missingAgency && isCashAgencyPaymentMethod(missingAgency.method)) {
+        setErrorMsg(t.paymentDetailsValidationRequired);
+        setActiveTransferModalMethod(missingAgency.method);
+        return;
+      }
+
       if (entries.length === 1) {
         finalMethod = entries[0].method;
+        finalPaymentDetails = entries[0].transferDetails;
       } else {
         finalMethod = 'mixed';
         breakdown = entries;
+        finalPaymentDetails = entries.find((entry) => entry.transferDetails)?.transferDetails;
       }
     }
 
@@ -1104,6 +1158,7 @@ export function PosSalesModal({
         customerAddress: customerAddress.trim(),
         paymentMethod: finalMethod,
         paymentBreakdown: breakdown,
+        paymentDetails: finalPaymentDetails,
         documentType: 'bl',
         blNumber: currentBlLabel,
         saleDate: saleDate || new Date().toISOString().slice(0, 10),
@@ -1122,6 +1177,8 @@ export function PosSalesModal({
         setNotes('');
         setCreateShipmentAfterBl(false);
         setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
+        setTransferDetailsByMethod({});
+        setActiveTransferModalMethod(null);
         setPaymentModalOpen(false);
         setPriceEditMode(false);
 
@@ -2366,12 +2423,18 @@ export function PosSalesModal({
                             <span>
                               {inv.paymentBreakdown && inv.paymentBreakdown.length > 0
                                 ? inv.paymentBreakdown
-                                    .map(
-                                      (s) =>
-                                        `${paymentLabel(s.method)} (${formatCurrency(s.amount, currency, lang)})`
-                                    )
+                                    .map((s) => {
+                                      const extra = s.transferDetails
+                                        ? ` [${formatPaymentTransferDetailsInline(s.transferDetails, lang)}]`
+                                        : '';
+                                      return `${paymentLabel(s.method)} (${formatCurrency(s.amount, currency, lang)})${extra}`;
+                                    })
                                     .join(' + ')
-                                : paymentLabel(inv.paymentMethod)}
+                                : `${paymentLabel(inv.paymentMethod)}${
+                                    inv.paymentDetails
+                                      ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
+                                      : ''
+                                  }`}
                             </span>
                             {inv.customerName && (
                               <>
@@ -3028,38 +3091,54 @@ export function PosSalesModal({
               </div>
 
               {paymentMode === 'single' ? (
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {(
-                    [
-                      ['cash', t.paymentCash, Banknote],
-                      ['wafacash', t.paymentWafacash, Banknote],
-                      ['cashplus', t.paymentCashplus, Banknote],
-                      ['chaabicash', t.paymentChaabicash, Banknote],
-                      ['baridcash', t.paymentBaridcash, Banknote],
-                      ['damancash', t.paymentDamancash, Banknote],
-                      ['card', t.paymentCard, CreditCard],
-                      ['transfer', t.paymentTransfer, Landmark],
-                      ['credit', t.paymentCredit, FileText],
-                      ['other', t.paymentOther, FileText],
-                    ] as const
-                  ).map(([pm, label, Icon]) => {
-                    const active = singlePaymentMethod === pm;
-                    return (
-                      <button
-                        key={pm}
-                        type="button"
-                        onClick={() => setSinglePaymentMethod(pm)}
-                        className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-colors ${
-                          active
-                            ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
-                            : 'border-[#DCE7E0] bg-[#F7FAF8] text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        ['cash', t.paymentCash, Banknote],
+                        ['wafacash', t.paymentWafacash, Banknote],
+                        ['cashplus', t.paymentCashplus, Banknote],
+                        ['chaabicash', t.paymentChaabicash, Banknote],
+                        ['baridcash', t.paymentBaridcash, Banknote],
+                        ['damancash', t.paymentDamancash, Banknote],
+                        ['card', t.paymentCard, CreditCard],
+                        ['transfer', t.paymentTransfer, Landmark],
+                        ['credit', t.paymentCredit, FileText],
+                        ['other', t.paymentOther, FileText],
+                      ] as const
+                    ).map(([pm, label, Icon]) => {
+                      const active = singlePaymentMethod === pm;
+                      return (
+                        <button
+                          key={pm}
+                          type="button"
+                          onClick={() => {
+                            setSinglePaymentMethod(pm);
+                            setErrorMsg('');
+                            if (isCashAgencyPaymentMethod(pm)) {
+                              setActiveTransferModalMethod(pm);
+                            }
+                          }}
+                          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                            active
+                              ? 'border-[#115E3B] bg-[#115E3B] text-white dark:border-[#10B981] dark:bg-[#10B981] dark:text-[#052E1C]'
+                              : 'border-[#DCE7E0] bg-[#F7FAF8] text-[#0B1F16] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {isCashAgencyPaymentMethod(singlePaymentMethod) && (
+                    <PaymentTransferSummaryBanner
+                      method={singlePaymentMethod}
+                      details={transferDetailsByMethod[singlePaymentMethod]}
+                      lang={lang}
+                      onEdit={() => setActiveTransferModalMethod(singlePaymentMethod)}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -3075,31 +3154,63 @@ export function PosSalesModal({
                       ['card', t.paymentCard],
                       ['credit', t.paymentCredit],
                     ] as const
-                  ).map(([method, label]) => (
-                    <div key={method} className="flex items-center gap-2">
-                      <span className="w-32 shrink-0 text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                        {label}
-                      </span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={splitAmounts[method]}
-                        onChange={(e) =>
-                          setSplitAmounts((prev) => ({ ...prev, [method]: e.target.value }))
-                        }
-                        placeholder="0.00"
-                        className={`${inputClass} tabular-nums flex-1 text-end font-bold`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleFillSplitRemaining(method)}
-                        className="min-h-[42px] shrink-0 rounded-xl border border-[#115E3B]/35 bg-[#ECF7F1] px-2.5 text-[11px] font-bold text-[#115E3B] hover:bg-[#DCF0E4] dark:border-[#10B981]/35 dark:bg-[#132B20] dark:text-[#34D399]"
-                      >
-                        = Reste
-                      </button>
-                    </div>
-                  ))}
+                  ).map(([method, label]) => {
+                    const isAgency = isCashAgencyPaymentMethod(method);
+                    const amtNum = Math.max(0, Number(splitAmounts[method]) || 0);
+                    const hasDetails = isAgency
+                      ? hasCompletePaymentTransferDetails(transferDetailsByMethod[method], method)
+                      : false;
+                    return (
+                      <div key={method} className="space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          {isAgency ? (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTransferModalMethod(method)}
+                              className="flex w-32 shrink-0 items-center justify-between gap-1 rounded-lg px-1.5 py-1 text-start text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:text-[#34D399] dark:hover:bg-[#132B20]"
+                            >
+                              <span className="truncate">{label}</span>
+                              {hasDetails ? (
+                                <Check className="h-3.5 w-3.5 shrink-0" />
+                              ) : (
+                                <Pencil className="h-3 w-3 shrink-0 opacity-75" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="w-32 shrink-0 text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                              {label}
+                            </span>
+                          )}
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={splitAmounts[method]}
+                            onChange={(e) =>
+                              setSplitAmounts((prev) => ({ ...prev, [method]: e.target.value }))
+                            }
+                            placeholder="0.00"
+                            className={`${inputClass} tabular-nums flex-1 text-end font-bold`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleFillSplitRemaining(method)}
+                            className="min-h-[42px] shrink-0 rounded-xl border border-[#115E3B]/35 bg-[#ECF7F1] px-2.5 text-[11px] font-bold text-[#115E3B] hover:bg-[#DCF0E4] dark:border-[#10B981]/35 dark:bg-[#132B20] dark:text-[#34D399]"
+                          >
+                            = Reste
+                          </button>
+                        </div>
+                        {isAgency && (amtNum > 0 || hasDetails) && (
+                          <PaymentTransferSummaryBanner
+                            method={method}
+                            details={transferDetailsByMethod[method]}
+                            lang={lang}
+                            onEdit={() => setActiveTransferModalMethod(method)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
                   <div className="flex items-center justify-between border-t border-[#DCE7E0] pt-2 text-xs font-bold dark:border-[#1E3A2D]">
                     <span className="text-[#335947] dark:text-[#9EC0AE]">
                       {t.posSplitRemaining}
@@ -3388,12 +3499,18 @@ export function PosSalesModal({
                           <div className="tabular-nums text-xs text-[#335947] dark:text-[#9EC0AE]">
                             {inv.paymentBreakdown && inv.paymentBreakdown.length > 0
                               ? inv.paymentBreakdown
-                                  .map(
-                                    (s) =>
-                                      `${paymentLabel(s.method)}: ${formatCurrency(s.amount, currency, lang)}`
-                                  )
+                                  .map((s) => {
+                                    const extra = s.transferDetails
+                                      ? ` [${formatPaymentTransferDetailsInline(s.transferDetails, lang)}]`
+                                      : '';
+                                    return `${paymentLabel(s.method)}: ${formatCurrency(s.amount, currency, lang)}${extra}`;
+                                  })
                                   .join(' + ')
-                              : paymentLabel(inv.paymentMethod)}
+                              : `${paymentLabel(inv.paymentMethod)}${
+                                  inv.paymentDetails
+                                    ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
+                                    : ''
+                                }`}
                             {(inv.createdByUserName || inv.branchName) && (
                               <span className="ms-2 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
                                 ·{' '}
@@ -3502,6 +3619,33 @@ export function PosSalesModal({
         }
         onDeleteReturnSlip={onDeleteReturnSlip || (async () => {})}
         onNotify={onNotify}
+      />
+
+      <PaymentTransferDetailsModal
+        isOpen={Boolean(activeTransferModalMethod)}
+        method={activeTransferModalMethod}
+        lang={lang}
+        initialDetails={
+          activeTransferModalMethod ? transferDetailsByMethod[activeTransferModalMethod] : null
+        }
+        prefillSource={
+          customerName.trim() || customerPhone.trim() || customerAddress.trim()
+            ? {
+                name: customerName.trim(),
+                address: customerAddress.trim(),
+                phone: customerPhone.trim(),
+              }
+            : null
+        }
+        onClose={() => setActiveTransferModalMethod(null)}
+        onSave={(details) => {
+          setTransferDetailsByMethod((prev) => ({
+            ...prev,
+            [details.method]: details,
+          }));
+          setErrorMsg('');
+          setActiveTransferModalMethod(null);
+        }}
       />
     </div>
   );

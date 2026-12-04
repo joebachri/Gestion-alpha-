@@ -1476,6 +1476,7 @@ export async function localAddPurchase(
     creditAmount,
     purchaseDate: payload.purchaseDate || now.slice(0, 10),
     paymentMethod,
+    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -1518,6 +1519,7 @@ export async function localUpdatePurchase(
           creditAmount,
           purchaseDate: payload.purchaseDate || p.purchaseDate,
           paymentMethod,
+          paymentDetails: payload.paymentDetails,
           notes: payload.notes.trim(),
         }
       : p
@@ -2145,6 +2147,7 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
     purchasePrice: avgPurchaseCost,
     paymentMethod: payMethod,
     paymentBreakdown: cleanBreakdown,
+    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
     saleDate: payload.saleDate || now.slice(0, 10),
     notes: (payload.notes || '').trim(),
     printCount: 0,
@@ -2610,6 +2613,7 @@ export async function localAddSupplierPurchase(
     totalCost: Math.round(qty * unitCost * 100) / 100,
     purchaseDate: payload.purchaseDate || now.slice(0, 10),
     paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -2648,6 +2652,7 @@ export async function localUpdateSupplierPurchase(
           totalCost: Math.round(qty * unitCost * 100) / 100,
           purchaseDate: payload.purchaseDate || p.purchaseDate,
           paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
+          paymentDetails: payload.paymentDetails,
           notes: payload.notes.trim(),
         }
       : p

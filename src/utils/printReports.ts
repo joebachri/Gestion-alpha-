@@ -15,6 +15,7 @@ import type {
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { saveOrShareBlob } from './download';
+import { formatPaymentTransferDetailsInline } from './paymentDetails';
 
 export interface PrintableKpi {
   label: string;
@@ -119,23 +120,40 @@ function formatPaymentSummary(inv: PosInvoice, lang: Language, currency: string)
   if (inv.paymentBreakdown && inv.paymentBreakdown.length > 0) {
     return inv.paymentBreakdown
       .filter((p) => (Number(p.amount) || 0) > 0)
-      .map((p) => `${paymentLabel(p.method, lang)}: ${formatCurrency(p.amount, currency, lang)}`)
+      .map((p) => {
+        const extra = p.transferDetails
+          ? ` (${formatPaymentTransferDetailsInline(p.transferDetails, lang)})`
+          : '';
+        return `${paymentLabel(p.method, lang)}: ${formatCurrency(p.amount, currency, lang)}${extra}`;
+      })
       .join(' + ');
   }
-  return paymentLabel(inv.paymentMethod, lang);
+  const extra = inv.paymentDetails
+    ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
+    : '';
+  return `${paymentLabel(inv.paymentMethod, lang)}${extra}`;
 }
 
 function formatPaymentBelowTableLines(inv: PosInvoice, lang: Language, currency: string): string[] {
   const prefix = lang === 'ar' ? 'طريقة الدفع' : 'MODE DE PAIEMENT';
   const splits = (inv.paymentBreakdown || []).filter((p) => (Number(p.amount) || 0) > 0);
   if (splits.length > 1) {
-    return [
-      `${prefix} :`,
-      ...splits.map((p) => `${paymentLabel(p.method, lang)} ........ ${formatCurrency(p.amount, currency, lang)}`),
-    ];
+    const lines = [`${prefix} :`];
+    for (const p of splits) {
+      lines.push(`${paymentLabel(p.method, lang)} ........ ${formatCurrency(p.amount, currency, lang)}`);
+      if (p.transferDetails) {
+        lines.push(`  (${formatPaymentTransferDetailsInline(p.transferDetails, lang)})`);
+      }
+    }
+    return lines;
   }
   const method = splits.length === 1 ? splits[0].method : inv.paymentMethod;
-  return [`${prefix} : ${paymentLabel(method, lang)} ........ ${formatCurrency(inv.totalPrice, currency, lang)}`];
+  const details = splits[0]?.transferDetails || inv.paymentDetails;
+  const lines = [`${prefix} : ${paymentLabel(method, lang)} ........ ${formatCurrency(inv.totalPrice, currency, lang)}`];
+  if (details) {
+    lines.push(formatPaymentTransferDetailsInline(details, lang));
+  }
+  return lines;
 }
 
 export function buildCompanyFooterLines(

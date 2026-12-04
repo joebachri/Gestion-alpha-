@@ -20,11 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashAgencyPaymentMethod,
   Customer,
   CustomerGalleryPayload,
   CustomerPurchase,
   CustomerPurchasePayload,
   Language,
+  PaymentTransferDetails,
   PosInvoice,
   PosSalePayload,
   Product,
@@ -39,8 +41,17 @@ import {
   getCustomerInstagramUrl,
   getCustomerWebsiteUrl,
 } from '../utils/socialLinks';
+import {
+  formatPaymentTransferDetailsInline,
+  hasCompletePaymentTransferDetails,
+  isCashAgencyPaymentMethod,
+} from '../utils/paymentDetails';
 import { getCustomerCategoryLabel } from './CustomerFormModal';
 import { CustomerGallerySection } from './CustomerGallerySection';
+import {
+  PaymentTransferDetailsModal,
+  PaymentTransferSummaryBanner,
+} from './PaymentTransferDetailsModal';
 
 interface DraftPurchaseItem {
   productId: string;
@@ -133,6 +144,11 @@ export function CustomerDetailModal({
   const [unitPrice, setUnitPrice] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [paymentMethod, setPaymentMethod] = useState<PurchasePaymentMethod>('cash');
+  const [transferDetailsByMethod, setTransferDetailsByMethod] = useState<
+    Partial<Record<CashAgencyPaymentMethod, PaymentTransferDetails>>
+  >({});
+  const [activeTransferModalMethod, setActiveTransferModalMethod] =
+    useState<CashAgencyPaymentMethod | null>(null);
   const [notes, setNotes] = useState('');
   const [draftItems, setDraftItems] = useState<DraftPurchaseItem[]>([]);
   const [lastMultiInvoice, setLastMultiInvoice] = useState<PosInvoice | null>(null);
@@ -150,6 +166,8 @@ export function CustomerDetailModal({
     setUnitPrice('');
     setPurchaseDate(new Date().toISOString().slice(0, 10));
     setPaymentMethod('cash');
+    setTransferDetailsByMethod({});
+    setActiveTransferModalMethod(null);
     setNotes('');
     setDraftItems([]);
     setError('');
@@ -195,7 +213,16 @@ export function CustomerDetailModal({
     setQuantity(String(purchase.quantity || 1));
     setUnitPrice(String(convertFromMad(purchase.unitPrice, currency)));
     setPurchaseDate(purchase.purchaseDate || new Date().toISOString().slice(0, 10));
-    setPaymentMethod(purchase.paymentMethod || 'cash');
+    const pm = purchase.paymentMethod || 'cash';
+    setPaymentMethod(pm);
+    if (purchase.paymentDetails && isCashAgencyPaymentMethod(purchase.paymentDetails.method)) {
+      setTransferDetailsByMethod({
+        [purchase.paymentDetails.method]: purchase.paymentDetails,
+      });
+    } else {
+      setTransferDetailsByMethod({});
+    }
+    setActiveTransferModalMethod(null);
     setNotes(purchase.notes || '');
     setError('');
     setFormOpen(true);
@@ -234,6 +261,17 @@ export function CustomerDetailModal({
     e.preventDefault();
     const effectiveDate = purchaseDate || new Date().toISOString().slice(0, 10);
 
+    let resolvedPaymentDetails: PaymentTransferDetails | undefined;
+    if (isCashAgencyPaymentMethod(paymentMethod)) {
+      const details = transferDetailsByMethod[paymentMethod];
+      if (!hasCompletePaymentTransferDetails(details, paymentMethod)) {
+        setError(t.paymentDetailsValidationRequired);
+        setActiveTransferModalMethod(paymentMethod);
+        return;
+      }
+      resolvedPaymentDetails = details;
+    }
+
     if (editingPurchase) {
       if (!productName.trim()) {
         setError(t.purchaseValidationNameRequired);
@@ -254,6 +292,7 @@ export function CustomerDetailModal({
             unitPrice: madUnitPrice,
             purchaseDate: effectiveDate,
             paymentMethod,
+            paymentDetails: resolvedPaymentDetails,
             notes: notes.trim(),
           },
           editingPurchase.id
@@ -306,6 +345,7 @@ export function CustomerDetailModal({
           customerName: customer.name,
           customerPhone: customer.phone,
           paymentMethod,
+          paymentDetails: resolvedPaymentDetails,
           saleDate: effectiveDate,
           notes: notes.trim(),
           source: 'pos_manual',
@@ -324,6 +364,7 @@ export function CustomerDetailModal({
           unitPrice: convertToMad(customItem.unitPriceDisplay, currency),
           purchaseDate: effectiveDate,
           paymentMethod,
+          paymentDetails: resolvedPaymentDetails,
           notes: notes.trim(),
         });
       }
@@ -792,7 +833,14 @@ export function CustomerDetailModal({
                   </label>
                   <select
                     value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value as PurchasePaymentMethod)}
+                    onChange={(e) => {
+                      const next = e.target.value as PurchasePaymentMethod;
+                      setPaymentMethod(next);
+                      setError('');
+                      if (isCashAgencyPaymentMethod(next)) {
+                        setActiveTransferModalMethod(next);
+                      }
+                    }}
                     className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                   >
                     {PAYMENT_METHODS.map((pm) => (
@@ -803,6 +851,15 @@ export function CustomerDetailModal({
                   </select>
                 </div>
               </div>
+
+              {isCashAgencyPaymentMethod(paymentMethod) && (
+                <PaymentTransferSummaryBanner
+                  method={paymentMethod}
+                  details={transferDetailsByMethod[paymentMethod]}
+                  lang={lang}
+                  onEdit={() => setActiveTransferModalMethod(paymentMethod)}
+                />
+              )}
 
               {!editingPurchase && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -962,6 +1019,12 @@ export function CustomerDetailModal({
                             <span>{getPaymentMethodLabel(p.paymentMethod, lang)}</span>
                           </div>
 
+                          {p.paymentDetails && (
+                            <p className="mt-1 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                              {formatPaymentTransferDetailsInline(p.paymentDetails, lang)}
+                            </p>
+                          )}
+
                           {p.notes && (
                             <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
                               {p.notes}
@@ -1030,6 +1093,29 @@ export function CustomerDetailModal({
           )}
         </div>
       </div>
+
+      <PaymentTransferDetailsModal
+        isOpen={Boolean(activeTransferModalMethod)}
+        method={activeTransferModalMethod}
+        lang={lang}
+        initialDetails={
+          activeTransferModalMethod ? transferDetailsByMethod[activeTransferModalMethod] : null
+        }
+        prefillSource={{
+          name: customer.name,
+          address: [customer.address, customer.city].filter(Boolean).join(', '),
+          phone: customer.phone,
+        }}
+        onClose={() => setActiveTransferModalMethod(null)}
+        onSave={(details) => {
+          setTransferDetailsByMethod((prev) => ({
+            ...prev,
+            [details.method]: details,
+          }));
+          setError('');
+          setActiveTransferModalMethod(null);
+        }}
+      />
     </div>
   );
 }

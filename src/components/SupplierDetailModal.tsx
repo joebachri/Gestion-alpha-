@@ -17,7 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashAgencyPaymentMethod,
   Language,
+  PaymentTransferDetails,
   Product,
   PurchasePaymentMethod,
   Supplier,
@@ -35,9 +37,18 @@ import {
   getCustomerInstagramUrl,
   getCustomerWebsiteUrl,
 } from '../utils/socialLinks';
+import {
+  formatPaymentTransferDetailsInline,
+  hasCompletePaymentTransferDetails,
+  isCashAgencyPaymentMethod,
+} from '../utils/paymentDetails';
 import { getPaymentMethodLabel } from './CustomerDetailModal';
 import { getSupplierCategoryLabel } from './SupplierFormModal';
 import { SupplierGallerySection } from './SupplierGallerySection';
+import {
+  PaymentTransferDetailsModal,
+  PaymentTransferSummaryBanner,
+} from './PaymentTransferDetailsModal';
 
 interface SupplierDetailModalProps {
   supplier: Supplier | null;
@@ -101,6 +112,11 @@ export function SupplierDetailModal({
   const [unitCost, setUnitCost] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [paymentMethod, setPaymentMethod] = useState<PurchasePaymentMethod>('cash');
+  const [transferDetailsByMethod, setTransferDetailsByMethod] = useState<
+    Partial<Record<CashAgencyPaymentMethod, PaymentTransferDetails>>
+  >({});
+  const [activeTransferModalMethod, setActiveTransferModalMethod] =
+    useState<CashAgencyPaymentMethod | null>(null);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -119,6 +135,8 @@ export function SupplierDetailModal({
     setUnitCost('');
     setPurchaseDate(new Date().toISOString().slice(0, 10));
     setPaymentMethod('cash');
+    setTransferDetailsByMethod({});
+    setActiveTransferModalMethod(null);
     setNotes('');
     setError('');
   };
@@ -164,7 +182,16 @@ export function SupplierDetailModal({
     setQuantity(String(purchase.quantity || 1));
     setUnitCost(String(convertFromMad(purchase.unitCost, currency)));
     setPurchaseDate(purchase.purchaseDate || new Date().toISOString().slice(0, 10));
-    setPaymentMethod(purchase.paymentMethod || 'cash');
+    const pm = purchase.paymentMethod || 'cash';
+    setPaymentMethod(pm);
+    if (purchase.paymentDetails && isCashAgencyPaymentMethod(purchase.paymentDetails.method)) {
+      setTransferDetailsByMethod({
+        [purchase.paymentDetails.method]: purchase.paymentDetails,
+      });
+    } else {
+      setTransferDetailsByMethod({});
+    }
+    setActiveTransferModalMethod(null);
     setNotes(purchase.notes || '');
     setError('');
     setFormOpen(true);
@@ -176,6 +203,18 @@ export function SupplierDetailModal({
       setError(t.purchaseValidationNameRequired);
       return;
     }
+
+    let resolvedPaymentDetails: PaymentTransferDetails | undefined;
+    if (isCashAgencyPaymentMethod(paymentMethod)) {
+      const details = transferDetailsByMethod[paymentMethod];
+      if (!hasCompletePaymentTransferDetails(details, paymentMethod)) {
+        setError(t.paymentDetailsValidationRequired);
+        setActiveTransferModalMethod(paymentMethod);
+        return;
+      }
+      resolvedPaymentDetails = details;
+    }
+
     const qtyNum = Math.max(1, Math.floor(Number(quantity) || 1));
     const displayUnitCost = Math.max(0, Number(unitCost) || 0);
     const madUnitCost = convertToMad(displayUnitCost, currency);
@@ -197,6 +236,7 @@ export function SupplierDetailModal({
           unitCost: madUnitCost,
           purchaseDate: purchaseDate || new Date().toISOString().slice(0, 10),
           paymentMethod,
+          paymentDetails: resolvedPaymentDetails,
           notes: notes.trim(),
         },
         editingPurchase?.id
@@ -621,7 +661,14 @@ export function SupplierDetailModal({
                         </label>
                         <select
                           value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value as PurchasePaymentMethod)}
+                          onChange={(e) => {
+                            const next = e.target.value as PurchasePaymentMethod;
+                            setPaymentMethod(next);
+                            setError('');
+                            if (isCashAgencyPaymentMethod(next)) {
+                              setActiveTransferModalMethod(next);
+                            }
+                          }}
                           className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
                         >
                           {PAYMENT_METHODS.map((pm) => (
@@ -632,6 +679,15 @@ export function SupplierDetailModal({
                         </select>
                       </div>
                     </div>
+
+                    {isCashAgencyPaymentMethod(paymentMethod) && (
+                      <PaymentTransferSummaryBanner
+                        method={paymentMethod}
+                        details={transferDetailsByMethod[paymentMethod]}
+                        lang={lang}
+                        onEdit={() => setActiveTransferModalMethod(paymentMethod)}
+                      />
+                    )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
                       <div className="sm:col-span-2">
@@ -728,6 +784,12 @@ export function SupplierDetailModal({
                                 )}
                               </div>
 
+                              {p.paymentDetails && (
+                                <p className="mt-1 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                                  {formatPaymentTransferDetailsInline(p.paymentDetails, lang)}
+                                </p>
+                              )}
+
                               {p.notes && (
                                 <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
                                   {p.notes}
@@ -796,6 +858,29 @@ export function SupplierDetailModal({
           )}
         </div>
       </div>
+
+      <PaymentTransferDetailsModal
+        isOpen={Boolean(activeTransferModalMethod)}
+        method={activeTransferModalMethod}
+        lang={lang}
+        initialDetails={
+          activeTransferModalMethod ? transferDetailsByMethod[activeTransferModalMethod] : null
+        }
+        prefillSource={{
+          name: supplier.name,
+          address: [supplier.address, supplier.city].filter(Boolean).join(', '),
+          phone: supplier.phone,
+        }}
+        onClose={() => setActiveTransferModalMethod(null)}
+        onSave={(details) => {
+          setTransferDetailsByMethod((prev) => ({
+            ...prev,
+            [details.method]: details,
+          }));
+          setError('');
+          setActiveTransferModalMethod(null);
+        }}
+      />
     </div>
   );
 }

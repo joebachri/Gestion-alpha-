@@ -25,8 +25,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashAgencyPaymentMethod,
   Customer,
   Language,
+  PaymentTransferDetails,
   PosInvoice,
   PosSalePayload,
   Product,
@@ -47,6 +49,15 @@ import {
 import { copyTextWithFallback, saveOrShareBlob } from '../utils/download';
 import { localizeProduct, localizeProductHistoryEvent } from '../utils/productTranslation';
 import { getShippingCarrierLabel, getShippingStatusLabel } from '../utils/businessDocsPrint';
+import {
+  formatPaymentTransferDetailsInline,
+  hasCompletePaymentTransferDetails,
+  isCashAgencyPaymentMethod,
+} from '../utils/paymentDetails';
+import {
+  PaymentTransferDetailsModal,
+  PaymentTransferSummaryBanner,
+} from './PaymentTransferDetailsModal';
 
 interface ProductDigitalFileModalProps {
   digitalFile: ProductDigitalFile | null;
@@ -106,6 +117,11 @@ export function ProductDigitalFileModal({
   const [sellCustomerQuery, setSellCustomerQuery] = useState('');
   const [sellCustomerName, setSellCustomerName] = useState('');
   const [sellPayment, setSellPayment] = useState<PurchasePaymentMethod>('cash');
+  const [transferDetailsByMethod, setTransferDetailsByMethod] = useState<
+    Partial<Record<CashAgencyPaymentMethod, PaymentTransferDetails>>
+  >({});
+  const [activeTransferModalMethod, setActiveTransferModalMethod] =
+    useState<CashAgencyPaymentMethod | null>(null);
   const [sellNotes, setSellNotes] = useState('');
   const [submittingSale, setSubmittingSale] = useState(false);
   const [saleError, setSaleError] = useState('');
@@ -120,6 +136,8 @@ export function ProductDigitalFileModal({
     setShowQuickSell(false);
     setSaleError('');
     setCancelingInvoiceId(null);
+    setTransferDetailsByMethod({});
+    setActiveTransferModalMethod(null);
     if (digitalFile) {
       setSellQty('1');
       setSellPriceDisplay(String(convertFromMad(digitalFile.product.sellingPrice, currency)));
@@ -179,6 +197,16 @@ export function ProductDigitalFileModal({
 
   const handleQuickSellSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    let paymentDetails: PaymentTransferDetails | undefined;
+    if (isCashAgencyPaymentMethod(sellPayment)) {
+      const details = transferDetailsByMethod[sellPayment];
+      if (!hasCompletePaymentTransferDetails(details, sellPayment)) {
+        setSaleError(t.paymentDetailsValidationRequired);
+        setActiveTransferModalMethod(sellPayment);
+        return;
+      }
+      paymentDetails = details;
+    }
     setSubmittingSale(true);
     setSaleError('');
     try {
@@ -194,10 +222,13 @@ export function ProductDigitalFileModal({
         customerId: sellCustomerId || undefined,
         customerName: sellCustomerName.trim(),
         paymentMethod: sellPayment,
+        paymentDetails,
         notes: sellNotes.trim(),
         source: 'pos_manual',
       });
       if (created) {
+        setTransferDetailsByMethod({});
+        setActiveTransferModalMethod(null);
         setShowQuickSell(false);
       }
     } catch (err) {
@@ -827,7 +858,14 @@ export function ProductDigitalFileModal({
                           </label>
                           <select
                             value={sellPayment}
-                            onChange={(e) => setSellPayment(e.target.value as PurchasePaymentMethod)}
+                            onChange={(e) => {
+                              const next = e.target.value as PurchasePaymentMethod;
+                              setSellPayment(next);
+                              setSaleError('');
+                              if (isCashAgencyPaymentMethod(next)) {
+                                setActiveTransferModalMethod(next);
+                              }
+                            }}
                             className={inputClass}
                           >
                             <option value="cash">{t.paymentCash}</option>
@@ -907,6 +945,15 @@ export function ProductDigitalFileModal({
                         />
                       )}
 
+                      {isCashAgencyPaymentMethod(sellPayment) && (
+                        <PaymentTransferSummaryBanner
+                          method={sellPayment}
+                          details={transferDetailsByMethod[sellPayment]}
+                          lang={lang}
+                          onEdit={() => setActiveTransferModalMethod(sellPayment)}
+                        />
+                      )}
+
                       <button
                         type="submit"
                         disabled={submittingSale}
@@ -956,6 +1003,11 @@ export function ProductDigitalFileModal({
                             {inv.quantity} × {formatCurrency(inv.unitPrice, currency, lang)}
                             {inv.customerName ? ` · ${inv.customerName}` : ''}
                           </p>
+                          {inv.paymentDetails && (
+                            <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                              {formatPaymentTransferDetailsInline(inv.paymentDetails, lang)}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -1222,6 +1274,38 @@ export function ProductDigitalFileModal({
           )}
         </div>
       </div>
+
+      <PaymentTransferDetailsModal
+        isOpen={Boolean(activeTransferModalMethod)}
+        method={activeTransferModalMethod}
+        lang={lang}
+        initialDetails={
+          activeTransferModalMethod ? transferDetailsByMethod[activeTransferModalMethod] : null
+        }
+        prefillSource={(() => {
+          const matchedCust = customers.find((c) => c.id === sellCustomerId);
+          if (matchedCust) {
+            return {
+              name: matchedCust.name,
+              address: [matchedCust.address, matchedCust.city].filter(Boolean).join(', '),
+              phone: matchedCust.phone,
+            };
+          }
+          if (sellCustomerName.trim()) {
+            return { name: sellCustomerName.trim() };
+          }
+          return null;
+        })()}
+        onClose={() => setActiveTransferModalMethod(null)}
+        onSave={(details) => {
+          setTransferDetailsByMethod((prev) => ({
+            ...prev,
+            [details.method]: details,
+          }));
+          setSaleError('');
+          setActiveTransferModalMethod(null);
+        }}
+      />
     </div>
   );
 }

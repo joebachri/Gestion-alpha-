@@ -196,6 +196,7 @@ interface SalesInvoiceRow {
   purchase_price: number;
   payment_method: string;
   payment_breakdown_json: string;
+  payment_details_json?: string;
   converted_credit_slip_ids_json?: string;
   sale_date: string;
   notes: string;
@@ -422,6 +423,7 @@ interface SupplierPurchaseRow {
   total_cost: number;
   purchase_date: string;
   payment_method: string;
+  payment_details_json?: string;
   notes: string;
   created_at: string;
   created_by_user_id?: string;
@@ -670,6 +672,7 @@ db.exec(`
     total_price REAL NOT NULL DEFAULT 0,
     purchase_date TEXT NOT NULL,
     payment_method TEXT NOT NULL DEFAULT 'cash',
+    payment_details_json TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
@@ -799,6 +802,7 @@ db.exec(`
     total_cost REAL NOT NULL DEFAULT 0,
     purchase_date TEXT NOT NULL,
     payment_method TEXT NOT NULL DEFAULT 'cash',
+    payment_details_json TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE
@@ -1139,6 +1143,9 @@ if (!salesInvoiceTableColumns.includes('customer_address')) {
 if (!salesInvoiceTableColumns.includes('converted_credit_slip_ids_json')) {
   db.exec("ALTER TABLE sales_invoices ADD COLUMN converted_credit_slip_ids_json TEXT NOT NULL DEFAULT '[]'");
 }
+if (!salesInvoiceTableColumns.includes('payment_details_json')) {
+  db.exec("ALTER TABLE sales_invoices ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
+}
 
 const customerTableColumns = (
   db.prepare('PRAGMA table_info(customers)').all() as Array<{ name: string }>
@@ -1191,6 +1198,16 @@ const customerPurchaseColumns = (
 ).map((col) => col.name);
 if (!customerPurchaseColumns.includes('credit_amount')) {
   db.exec('ALTER TABLE customer_purchases ADD COLUMN credit_amount REAL NOT NULL DEFAULT 0');
+}
+if (!customerPurchaseColumns.includes('payment_details_json')) {
+  db.exec("ALTER TABLE customer_purchases ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
+}
+
+const supplierPurchaseColumns = (
+  db.prepare('PRAGMA table_info(supplier_purchases)').all() as Array<{ name: string }>
+).map((col) => col.name);
+if (!supplierPurchaseColumns.includes('payment_details_json')) {
+  db.exec("ALTER TABLE supplier_purchases ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
 }
 
 const AUDIT_TABLES = [
@@ -1706,6 +1723,7 @@ interface CustomerPurchaseRow {
   credit_amount: number;
   purchase_date: string;
   payment_method: string;
+  payment_details_json?: string;
   notes: string;
   created_at: string;
   created_by_user_id?: string;
@@ -2420,6 +2438,7 @@ function mapSuppliersWithPurchases(rows: SupplierRow[]) {
       totalCost: p.total_cost,
       purchaseDate: p.purchase_date,
       paymentMethod: p.payment_method || 'cash',
+      paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
       notes: p.notes || '',
       createdAt: p.created_at,
       createdByUserId: p.created_by_user_id || '',
@@ -2529,17 +2548,71 @@ function parseInvoiceItemsJson(row: SalesInvoiceRow): SalesInvoiceItem[] {
   ];
 }
 
-function parsePaymentBreakdownJson(rawJson: string | undefined): Array<{ method: string; amount: number }> {
+const SERVER_CASH_AGENCY_METHODS = new Set([
+  'wafacash',
+  'cashplus',
+  'chaabicash',
+  'baridcash',
+  'damancash',
+]);
+
+function sanitizeServerPaymentDetails(
+  raw: unknown,
+  fallbackMethod?: string
+): {
+  method: string;
+  name: string;
+  address: string;
+  phone: string;
+  depositNumber: string;
+} | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const method =
+    typeof obj.method === 'string' && SERVER_CASH_AGENCY_METHODS.has(obj.method.trim())
+      ? obj.method.trim()
+      : fallbackMethod && SERVER_CASH_AGENCY_METHODS.has(fallbackMethod)
+        ? fallbackMethod
+        : '';
+  if (!method) return undefined;
+  const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 160) : '';
+  const address = typeof obj.address === 'string' ? obj.address.trim().slice(0, 260) : '';
+  const phone = typeof obj.phone === 'string' ? obj.phone.trim().slice(0, 60) : '';
+  const depositNumber =
+    typeof obj.depositNumber === 'string' ? obj.depositNumber.trim().slice(0, 120) : '';
+  if (!name && !address && !phone && !depositNumber) return undefined;
+  return { method, name, address, phone, depositNumber };
+}
+
+function parsePaymentDetailsJson(rawJson: string | undefined, fallbackMethod?: string) {
+  if (!rawJson || !rawJson.trim().startsWith('{')) return undefined;
+  try {
+    return sanitizeServerPaymentDetails(JSON.parse(rawJson), fallbackMethod);
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePaymentBreakdownJson(rawJson: string | undefined): Array<{
+  method: string;
+  amount: number;
+  transferDetails?: ReturnType<typeof sanitizeServerPaymentDetails>;
+}> {
   if (!rawJson || !rawJson.trim().startsWith('[')) return [];
   try {
     const parsed = JSON.parse(rawJson);
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((x) => x && typeof x.method === 'string' && Number.isFinite(Number(x.amount)))
-      .map((x) => ({
-        method: String(x.method),
-        amount: Math.round(Number(x.amount) * 100) / 100,
-      }));
+      .map((x) => {
+        const method = String(x.method);
+        const transferDetails = sanitizeServerPaymentDetails(x.transferDetails, method);
+        return {
+          method,
+          amount: Math.round(Number(x.amount) * 100) / 100,
+          ...(transferDetails ? { transferDetails } : {}),
+        };
+      });
   } catch {
     return [];
   }
@@ -2600,6 +2673,7 @@ function mapSalesInvoiceRow(row: SalesInvoiceRow) {
     purchasePrice: row.purchase_price,
     paymentMethod: row.payment_method || 'cash',
     paymentBreakdown: parsePaymentBreakdownJson(row.payment_breakdown_json),
+    paymentDetails: parsePaymentDetailsJson(row.payment_details_json, row.payment_method),
     convertedCreditSlipIds: parseStringArrayJson(row.converted_credit_slip_ids_json),
     saleDate: row.sale_date,
     notes: row.notes || '',
@@ -3223,6 +3297,7 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       creditAmount: Number(p.credit_amount) || 0,
       purchaseDate: p.purchase_date,
       paymentMethod: p.payment_method || 'cash',
+      paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
       notes: p.notes || '',
       createdAt: p.created_at,
       createdByUserId: p.created_by_user_id || '',
@@ -6857,7 +6932,8 @@ async function startServer() {
       customerAddress?: string;
       customerPhone?: string;
       paymentMethod?: string;
-      paymentBreakdown?: Array<{ method?: string; amount?: number }>;
+      paymentBreakdown?: Array<{ method?: string; amount?: number; transferDetails?: unknown }>;
+      paymentDetails?: unknown;
       paymentInstruments?: Array<{
         instrumentType?: string;
         holderName?: string;
@@ -6970,11 +7046,20 @@ async function startServer() {
     const cleanBreakdown = Array.isArray(body.paymentBreakdown)
       ? body.paymentBreakdown
           .filter((entry) => entry && typeof entry.method === 'string' && validPayments.has(entry.method) && Number(entry.amount) > 0)
-          .map((entry) => ({
-            method: String(entry.method),
-            amount: Math.round(Number(entry.amount) * 100) / 100,
-          }))
+          .map((entry) => {
+            const m = String(entry.method);
+            const td = sanitizeServerPaymentDetails(entry.transferDetails, m);
+            return {
+              method: m,
+              amount: Math.round(Number(entry.amount) * 100) / 100,
+              ...(td ? { transferDetails: td } : {}),
+            };
+          })
       : [];
+    const sanitizedPaymentDetails =
+      sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod) ||
+      cleanBreakdown.find((b) => b.transferDetails)?.transferDetails;
+    const paymentDetailsJson = sanitizedPaymentDetails ? JSON.stringify(sanitizedPaymentDetails) : '';
 
     let customerId = typeof body.customerId === 'string' ? body.customerId.trim() : '';
     let customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
@@ -7080,8 +7165,8 @@ async function startServer() {
           db.prepare(
             `INSERT INTO customer_purchases (
               id, customer_id, product_id, product_code, product_name,
-              quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             cpId,
             customerId,
@@ -7094,6 +7179,7 @@ async function startServer() {
             itemCreditMad,
             saleDate,
             paymentMethod,
+            paymentDetailsJson,
             notes ? `${invoiceNumber} · ${notes}` : invoiceNumber,
             now
           );
@@ -7131,8 +7217,8 @@ async function startServer() {
           category, warehouse_id, warehouse_name, items_json,
           customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)`
+          payment_method, payment_breakdown_json, payment_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)`
       ).run(
         invoiceId,
         invoiceNumber,
@@ -7155,6 +7241,7 @@ async function startServer() {
         avgPurchaseCost,
         paymentMethod,
         JSON.stringify(finalBreakdown),
+        paymentDetailsJson,
         saleDate,
         notes,
         now
@@ -7797,8 +7884,8 @@ async function startServer() {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertSupplierPurchase = db.prepare(
-        `INSERT INTO supplier_purchases (id, supplier_id, product_id, product_code, product_name, category, warehouse_id, warehouse_name, quantity, unit_cost, total_cost, purchase_date, payment_method, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO supplier_purchases (id, supplier_id, product_id, product_code, product_name, category, warehouse_id, warehouse_name, quantity, unit_cost, total_cost, purchase_date, payment_method, payment_details_json, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertSupplierGallery = db.prepare(
         `INSERT INTO supplier_gallery (id, supplier_id, title, source, source_url, image_data, created_at)
@@ -7839,6 +7926,10 @@ async function startServer() {
             safeNum(sp.totalCost, 0),
             safeStr(sp.purchaseDate, now.slice(0, 10)) || now.slice(0, 10),
             safeStr(sp.paymentMethod, 'cash') || 'cash',
+            (() => {
+              const td = sanitizeServerPaymentDetails((sp as { paymentDetails?: unknown }).paymentDetails, safeStr(sp.paymentMethod, 'cash'));
+              return td ? JSON.stringify(td) : '';
+            })(),
             safeStr(sp.notes),
             safeStr(sp.createdAt, now) || now
           );
@@ -7876,8 +7967,8 @@ async function startServer() {
         `INSERT INTO customer_purchases (
           id, customer_id, product_id, product_code, product_name,
           quantity, unit_price, total_price, credit_amount, purchase_date,
-          payment_method, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_method, payment_details_json, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertCustomerGallery = db.prepare(
         `INSERT INTO customer_gallery (id, customer_id, title, source, source_url, image_data, created_at)
@@ -7931,6 +8022,10 @@ async function startServer() {
             safeNum(cp.creditAmount, 0),
             safeStr(cp.purchaseDate, now.slice(0, 10)) || now.slice(0, 10),
             safeStr(cp.paymentMethod, 'cash') || 'cash',
+            (() => {
+              const td = sanitizeServerPaymentDetails((cp as { paymentDetails?: unknown }).paymentDetails, safeStr(cp.paymentMethod, 'cash'));
+              return td ? JSON.stringify(td) : '';
+            })(),
             safeStr(cp.notes),
             safeStr(cp.createdAt, now) || now
           );
@@ -8071,11 +8166,15 @@ async function startServer() {
           warehouse_id, warehouse_name, items_json,
           customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_method, payment_breakdown_json, payment_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inv of payload.salesInvoices || []) {
         if (!inv || typeof inv !== 'object') continue;
+        const invDetails = sanitizeServerPaymentDetails(
+          (inv as { paymentDetails?: unknown }).paymentDetails,
+          safeStr(inv.paymentMethod, 'cash')
+        );
         insertInvoice.run(
           ensureUnique(usedInvIds, inv.id, 'inv'),
           ensureUnique(usedInvNums, inv.invoiceNumber, 'FAC'),
@@ -8098,6 +8197,7 @@ async function startServer() {
           safeNum(inv.purchasePrice, 0),
           safeStr(inv.paymentMethod, 'cash') || 'cash',
           JSON.stringify(Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : []),
+          invDetails ? JSON.stringify(invDetails) : '',
           JSON.stringify(Array.isArray(inv.convertedCreditSlipIds) ? inv.convertedCreditSlipIds : []),
           safeStr(inv.saleDate, now.slice(0, 10)) || now.slice(0, 10),
           safeStr(inv.notes),
@@ -9880,6 +9980,7 @@ async function startServer() {
       creditAmount?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentDetails?: unknown;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -9914,6 +10015,8 @@ async function startServer() {
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : 'cash';
+    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
     const creditAmount =
       paymentMethod === 'credit'
         ? totalPrice
@@ -9922,8 +10025,8 @@ async function startServer() {
     db.prepare(
       `INSERT INTO customer_purchases (
         id, customer_id, product_id, product_code, product_name,
-        quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       customer.id,
@@ -9936,6 +10039,7 @@ async function startServer() {
       creditAmount,
       purchaseDate,
       paymentMethod,
+      paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
     );
@@ -9970,6 +10074,7 @@ async function startServer() {
       creditAmount?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentDetails?: unknown;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -10002,6 +10107,8 @@ async function startServer() {
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : existingPurchase.payment_method;
+    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
     const creditAmount =
       paymentMethod === 'credit'
         ? totalPrice
@@ -10012,7 +10119,7 @@ async function startServer() {
       `UPDATE customer_purchases SET
         product_id = ?, product_code = ?, product_name = ?,
         quantity = ?, unit_price = ?, total_price = ?, credit_amount = ?,
-        purchase_date = ?, payment_method = ?, notes = ?
+        purchase_date = ?, payment_method = ?, payment_details_json = ?, notes = ?
        WHERE id = ? AND customer_id = ?`
     ).run(
       typeof body.productId === 'string' ? body.productId.trim() : '',
@@ -10024,6 +10131,7 @@ async function startServer() {
       creditAmount,
       purchaseDate,
       paymentMethod,
+      paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       req.params.purchaseId,
       req.params.id
@@ -10943,6 +11051,7 @@ async function startServer() {
       unitCost?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentDetails?: unknown;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -10975,13 +11084,15 @@ async function startServer() {
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : 'cash';
+    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
 
     db.prepare(
       `INSERT INTO supplier_purchases (
         id, supplier_id, product_id, product_code, product_name,
         category, warehouse_id, warehouse_name,
-        quantity, unit_cost, total_cost, purchase_date, payment_method, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        quantity, unit_cost, total_cost, purchase_date, payment_method, payment_details_json, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       supplier.id,
@@ -10996,6 +11107,7 @@ async function startServer() {
       totalCost,
       purchaseDate,
       paymentMethod,
+      paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
     );
@@ -11029,6 +11141,7 @@ async function startServer() {
       unitCost?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentDetails?: unknown;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -11059,6 +11172,8 @@ async function startServer() {
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : existing.payment_method;
+    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
     const now = new Date().toISOString();
 
     db.prepare(
@@ -11066,7 +11181,7 @@ async function startServer() {
         product_id = ?, product_code = ?, product_name = ?,
         category = ?, warehouse_id = ?, warehouse_name = ?,
         quantity = ?, unit_cost = ?, total_cost = ?,
-        purchase_date = ?, payment_method = ?, notes = ?
+        purchase_date = ?, payment_method = ?, payment_details_json = ?, notes = ?
        WHERE id = ? AND supplier_id = ?`
     ).run(
       typeof body.productId === 'string' ? body.productId.trim() : '',
@@ -11080,6 +11195,7 @@ async function startServer() {
       totalCost,
       purchaseDate,
       paymentMethod,
+      paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       req.params.purchaseId,
       req.params.id

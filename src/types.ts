@@ -173,6 +173,7 @@ export type PosDocumentType = 'bl';
 export interface PosPaymentSplit {
   method: Exclude<PurchasePaymentMethod, 'mixed'>;
   amount: number;
+  transferDetails?: PaymentTransferDetails;
 }
 
 export interface PosSummary {
@@ -224,6 +225,7 @@ export interface PosInvoice {
   purchasePrice: number;
   paymentMethod: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
+  paymentDetails?: PaymentTransferDetails;
   saleDate: string;
   notes: string;
   printCount?: number;
@@ -253,6 +255,7 @@ export interface PosSalePayload {
   customerAddress?: string;
   paymentMethod?: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
+  paymentDetails?: PaymentTransferDetails;
   paymentInstruments?: PosSaleInstrumentInput[];
   documentType?: PosDocumentType;
   blNumber?: string;
@@ -316,14 +319,25 @@ export interface InstagramPublishPayload {
 
 export type CustomerCategory = 'seller' | 'hobbyist' | 'regular' | 'other';
 
-export type PurchasePaymentMethod =
-  | 'cash'
-  | 'transfer'
+export type CashAgencyPaymentMethod =
   | 'wafacash'
   | 'cashplus'
   | 'chaabicash'
   | 'baridcash'
-  | 'damancash'
+  | 'damancash';
+
+export interface PaymentTransferDetails {
+  method: CashAgencyPaymentMethod;
+  name: string;
+  address: string;
+  phone: string;
+  depositNumber: string;
+}
+
+export type PurchasePaymentMethod =
+  | 'cash'
+  | 'transfer'
+  | CashAgencyPaymentMethod
   | 'card'
   | 'credit'
   | 'mixed'
@@ -461,6 +475,7 @@ export interface CustomerPurchase {
   creditAmount?: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentDetails?: PaymentTransferDetails;
   notes: string;
   createdAt: string;
   createdByUserId?: string;
@@ -537,6 +552,7 @@ export interface CustomerPurchasePayload {
   creditAmount?: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentDetails?: PaymentTransferDetails;
   notes: string;
 }
 
@@ -598,6 +614,7 @@ export interface SupplierPurchase {
   totalCost: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentDetails?: PaymentTransferDetails;
   notes: string;
   createdAt: string;
   createdByUserId?: string;
@@ -653,6 +670,7 @@ export interface SupplierPurchasePayload {
   unitCost: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentDetails?: PaymentTransferDetails;
   notes: string;
 }
 

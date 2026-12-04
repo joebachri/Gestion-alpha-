@@ -4,6 +4,7 @@ import type { Language, PosInvoice, PrinterMode, PrinterPaperFormat, Product, Sh
 import { formatCurrency } from '../i18n';
 import { buildProductQrUrl, buildQrStickerBlob, generateQrDataUrl } from './qr';
 import { saveOrShareBlob } from './download';
+import { formatPaymentTransferDetailsInline } from './paymentDetails';
 
 interface BluetoothRemoteGATTCharacteristicLike {
   properties?: { write?: boolean; writeWithoutResponse?: boolean };
@@ -324,7 +325,10 @@ export async function printThermalTicketBluetooth(
   }
 
   const splits = (invoice.paymentBreakdown || []).filter((s) => (Number(s.amount) || 0) > 0);
-  const payLinesCount = splits.length > 1 ? splits.length + 1 : 1;
+  const transferDetailsCount =
+    splits.filter((s) => Boolean(s.transferDetails)).length +
+    (splits.length <= 1 && !splits[0]?.transferDetails && invoice.paymentDetails ? 1 : 0);
+  const payLinesCount = (splits.length > 1 ? splits.length + 1 : 1) + transferDetailsCount;
   const heightPx = 305 + items.length * 54 + payLinesCount * 24 + ticketCompanyLines.length * 20;
   const canvas = document.createElement('canvas');
   canvas.width = widthPx;
@@ -423,19 +427,26 @@ export async function printThermalTicketBluetooth(
         transfer: 'Virement',
         other: 'Autre',
       };
-  const payLines =
-    splits.length > 1
-      ? [
-          `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`,
-          ...splits.map(
-            (s) => `${payNames[s.method] || s.method} .... ${formatCurrency(s.amount, currency, lang)}`
-          ),
-        ]
-      : [
-          `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
-            payNames[splits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
-          } .... ${formatCurrency(invoice.totalPrice, currency, lang)}`,
-        ];
+  const payLines: string[] = [];
+  if (splits.length > 1) {
+    payLines.push(`${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`);
+    for (const s of splits) {
+      payLines.push(`${payNames[s.method] || s.method} .... ${formatCurrency(s.amount, currency, lang)}`);
+      if (s.transferDetails) {
+        payLines.push(formatPaymentTransferDetailsInline(s.transferDetails, lang));
+      }
+    }
+  } else {
+    payLines.push(
+      `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
+        payNames[splits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
+      } .... ${formatCurrency(invoice.totalPrice, currency, lang)}`
+    );
+    const singleDetails = splits[0]?.transferDetails || invoice.paymentDetails;
+    if (singleDetails) {
+      payLines.push(formatPaymentTransferDetailsInline(singleDetails, lang));
+    }
+  }
   ctx.font = 'bold 14px sans-serif';
   ctx.textAlign = 'right';
   for (const pLine of payLines) {
