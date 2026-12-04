@@ -9,6 +9,10 @@ on:
       - 'pc-v*'
   workflow_dispatch:
 
+concurrency:
+  group: pc-release-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -16,6 +20,7 @@ jobs:
   build-windows-pc:
     name: Build Windows EXE (gestion antiquite PC)
     runs-on: windows-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -53,9 +58,43 @@ jobs:
           path: |
             gestion-antiquite-pc/release/*.exe
 
+  publish-windows:
+    name: Publish Windows EXE Release
+    needs: [build-windows-pc]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          name: gestion-antiquite-pc-windows
+          path: release-artifacts
+
+      - name: Publish Windows EXE to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/pc-v') && github.ref_name || 'pc-latest' }}
+          name: gestion antiquite PC — Windows (.exe) & macOS (.dmg)
+          make_latest: false
+          body: |
+            Installateurs officiels pour ordinateur (Windows & Mac) :
+            ### Windows (64-bit)
+            - `gestion-antiquite-PC-Setup-1.0.0.exe` : Installateur Windows complet avec raccourci Bureau / Menu Démarrer.
+            - `gestion-antiquite-PC-Portable-1.0.0.exe` : Version portable directe sans installation.
+
+            ### macOS (Apple Silicon & Intel)
+            - `gestion-antiquite-Mac-arm64-1.0.0.dmg` : Installateur Mac Apple Silicon (M1/M2/M3/M4).
+            - `gestion-antiquite-Mac-x64-1.0.0.dmg` : Installateur Mac Intel.
+            - Archives `.zip` correspondantes également incluses.
+          files: |
+            release-artifacts/*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build-macos-pc:
     name: Build macOS DMG & ZIP (gestion antiquite PC)
     runs-on: macos-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -97,40 +136,25 @@ jobs:
             gestion-antiquite-pc/release/*.dmg
             gestion-antiquite-pc/release/*mac*.zip
 
-  publish-release:
-    name: Publish Windows & macOS Installers
-    needs: [build-windows-pc, build-macos-pc]
+  publish-macos:
+    name: Publish macOS Installers to Release
+    needs: [publish-windows, build-macos-pc]
+    if: ${{ always() && needs.build-macos-pc.result == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Windows installers
-        uses: actions/download-artifact@v4
-        with:
-          name: gestion-antiquite-pc-windows
-          path: release-artifacts
-
       - name: Download macOS installers
         uses: actions/download-artifact@v4
         with:
           name: gestion-antiquite-pc-macos
           path: release-artifacts
 
-      - name: Publish Windows & macOS Release to GitHub Releases
+      - name: Append macOS Installers to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/pc-v') && github.ref_name || 'pc-latest' }}
           name: gestion antiquite PC — Windows (.exe) & macOS (.dmg)
           make_latest: false
-          body: |
-            Installateurs officiels pour ordinateur (Windows & Mac) :
-            ### Windows (64-bit)
-            - `gestion-antiquite-PC-Setup-1.0.0.exe` : Installateur Windows complet avec raccourci Bureau / Menu Démarrer.
-            - `gestion-antiquite-PC-Portable-1.0.0.exe` : Version portable directe sans installation.
-
-            ### macOS (Apple Silicon & Intel)
-            - `gestion-antiquite-Mac-arm64-1.0.0.dmg` : Installateur Mac Apple Silicon (M1/M2/M3/M4).
-            - `gestion-antiquite-Mac-x64-1.0.0.dmg` : Installateur Mac Intel.
-            - Archives `.zip` correspondantes également incluses.
           files: |
             release-artifacts/*
         env:
