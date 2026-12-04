@@ -1303,6 +1303,9 @@ export const translations = {
     installSettingsCardTitle: 'Applications Windows PC & iPhone',
     installSettingsCardHint: 'Téléchargez la version Windows (.zip / Bureau) ou installez la version iPhone.',
     installSettingsOpenBtn: 'Télécharger / Installer',
+    installDevPreviewWarningTitle: 'Aperçu privé détecté (ais-dev)',
+    installDevPreviewWarningBody:
+      'Ce lien privé provoque une erreur 403 sur iPhone ou un autre appareil. Cliquez d’abord sur « Partager / Déployer » en haut d’AI Studio pour activer votre lien public, puis ouvrez ce lien public sur votre iPhone.',
   },
   ar: {
     brandName: 'إدارة التحف',
@@ -2595,6 +2598,9 @@ export const translations = {
     installSettingsCardTitle: 'تطبيقات ويندوز و iPhone',
     installSettingsCardHint: 'حمّل نسخة ويندوز أو ثبّت نسخة iPhone.',
     installSettingsOpenBtn: 'تحميل / تثبيت',
+    installDevPreviewWarningTitle: 'رابط معاينة خاص (ais-dev)',
+    installDevPreviewWarningBody:
+      'يظهر هذا الرابط خطأ 403 على iPhone أو أي جهاز آخر. اضغط أولاً على « مشاركة / نشر » في أعلى AI Studio لتفعيل الرابط العام، ثم افتح الرابط العام على هاتف iPhone.',
   },
 } as const;
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Monitor,
@@ -12,6 +13,7 @@ import type { Language } from '../types';
 import { translations } from '../i18n';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import { generateQrDataUrl } from '../utils/qr';
+import { saveOrShareBlob } from '../utils/download';
 
 interface InstallAppModalProps {
   isOpen: boolean;
@@ -21,15 +23,22 @@ interface InstallAppModalProps {
   onClose: () => void;
 }
 
-function resolveEffectivePublicOrigin(publicAppUrl?: string): string {
+function resolveEffectivePublicOrigin(publicAppUrl?: string): {
+  origin: string;
+  isPrivateDevPreview: boolean;
+} {
   const configured = (publicAppUrl || '').trim().replace(/\/+$/, '');
   if (configured && /^https?:\/\//i.test(configured)) {
-    return configured;
+    return { origin: configured, isPrivateDevPreview: false };
   }
   if (typeof window !== 'undefined') {
-    return window.location.origin.replace(/^(https?:\/\/)ais-dev-/i, '$1ais-pre-');
+    const isPrivateDev = /^ais-dev-/i.test(window.location.hostname);
+    return {
+      origin: window.location.origin,
+      isPrivateDevPreview: isPrivateDev,
+    };
   }
-  return '';
+  return { origin: '', isPrivateDevPreview: false };
 }
 
 export function InstallAppModal({
@@ -42,19 +51,30 @@ export function InstallAppModal({
   const t = translations[lang];
   const { isInstallable, isInstalled, isIOS, isWindows, install } = usePWAInstall();
   const [installingPwa, setInstallingPwa] = useState(false);
+  const [downloadingWin, setDownloadingWin] = useState(false);
+  const [downloadingIos, setDownloadingIos] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const [iphoneQrUrl, setIphoneQrUrl] = useState('');
 
-  const effectiveOrigin = resolveEffectivePublicOrigin(publicAppUrl);
-  const appUrlWithSlash = effectiveOrigin ? `${effectiveOrigin}/` : '';
+  const { origin: effectiveOrigin, isPrivateDevPreview } =
+    resolveEffectivePublicOrigin(publicAppUrl);
+  const shareOrigin = isPrivateDevPreview
+    ? effectiveOrigin.replace(/^(https?:\/\/)ais-dev-/i, '$1ais-pre-')
+    : effectiveOrigin;
+  const appUrlWithSlash = shareOrigin ? `${shareOrigin}/` : '';
   const windowsZipUrl = `/api/downloads/windows-pc.zip${
-    effectiveOrigin ? `?url=${encodeURIComponent(effectiveOrigin)}` : ''
+    shareOrigin ? `?url=${encodeURIComponent(shareOrigin)}` : ''
   }`;
   const iphoneProfileUrl = `/api/downloads/iphone.mobileconfig${
-    effectiveOrigin ? `?url=${encodeURIComponent(effectiveOrigin)}` : ''
+    shareOrigin ? `?url=${encodeURIComponent(shareOrigin)}` : ''
   }`;
 
   useEffect(() => {
-    if (!isOpen || !appUrlWithSlash) return;
+    if (!isOpen) {
+      setDownloadError('');
+      return;
+    }
+    if (!appUrlWithSlash) return;
     let cancelled = false;
     void generateQrDataUrl(appUrlWithSlash, 180).then((dataUrl) => {
       if (!cancelled) {
@@ -74,6 +94,56 @@ export function InstallAppModal({
       await install();
     } finally {
       setInstallingPwa(false);
+    }
+  };
+
+  const handleDownloadWindowsZip = async () => {
+    setDownloadingWin(true);
+    setDownloadError('');
+    try {
+      const res = await fetch(windowsZipUrl, { credentials: 'same-origin' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      await saveOrShareBlob(
+        blob,
+        'Gestion-Antiquites-Windows-PC.zip',
+        'Gestion Antiquités — Windows PC'
+      );
+    } catch {
+      setDownloadError(
+        lang === 'ar'
+          ? 'تعذر تحميل حزمة ويندوز. تأكد من تشغيل التطبيق عبر الخادم.'
+          : 'Impossible de télécharger le pack Windows depuis cet aperçu.'
+      );
+    } finally {
+      setDownloadingWin(false);
+    }
+  };
+
+  const handleDownloadIphoneProfile = async () => {
+    setDownloadingIos(true);
+    setDownloadError('');
+    try {
+      const res = await fetch(iphoneProfileUrl, { credentials: 'same-origin' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      await saveOrShareBlob(
+        blob,
+        'Gestion-Antiquites-iPhone.mobileconfig',
+        'Gestion Antiquités — iPhone'
+      );
+    } catch {
+      setDownloadError(
+        lang === 'ar'
+          ? 'تعذر تحميل ملف iPhone.'
+          : 'Impossible de télécharger le profil iPhone.'
+      );
+    } finally {
+      setDownloadingIos(false);
     }
   };
 
@@ -115,10 +185,27 @@ export function InstallAppModal({
           </button>
         </div>
 
+        {isPrivateDevPreview && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0">
+              <p className="font-bold">{t.installDevPreviewWarningTitle}</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed">{t.installDevPreviewWarningBody}</p>
+            </div>
+          </div>
+        )}
+
         {isInstalled && (
           <div className="mb-4 flex items-center gap-2 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1] px-3.5 py-2.5 text-xs font-semibold text-[#115E3B] dark:border-[#10B981]/30 dark:bg-[#132B20] dark:text-[#34D399]">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>{t.installAppAlreadyInstalled}</span>
+          </div>
+        )}
+
+        {downloadError && (
+          <div className="mb-4 flex items-center gap-2 rounded-2xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{downloadError}</span>
           </div>
         )}
 
@@ -164,14 +251,15 @@ export function InstallAppModal({
                 </button>
               )}
 
-              <a
-                href={windowsZipUrl}
-                download="Gestion-Antiquites-Windows-PC.zip"
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#115E3B]/35 bg-white px-3.5 text-xs font-bold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] dark:border-[#10B981]/40 dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+              <button
+                type="button"
+                onClick={() => void handleDownloadWindowsZip()}
+                disabled={downloadingWin}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#115E3B]/35 bg-white px-3.5 text-xs font-bold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#10B981]/40 dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
               >
                 <Download className="h-4 w-4 shrink-0" />
                 <span>{t.installWindowsDownloadZipBtn}</span>
-              </a>
+              </button>
             </div>
           </div>
 
@@ -231,14 +319,25 @@ export function InstallAppModal({
             </div>
 
             <div className="mt-4">
-              <a
-                href={iphoneProfileUrl}
-                download="Gestion-Antiquites-iPhone.mobileconfig"
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B1F16] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#115E3B] dark:bg-[#34D399] dark:text-[#052E1C] dark:hover:bg-[#6EE7B7]"
-              >
-                <Download className="h-4 w-4 shrink-0" />
-                <span>{t.installIphoneDownloadBtn}</span>
-              </a>
+              {isIOS ? (
+                <a
+                  href={iphoneProfileUrl}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B1F16] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#115E3B] dark:bg-[#34D399] dark:text-[#052E1C] dark:hover:bg-[#6EE7B7]"
+                >
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span>{t.installIphoneDownloadBtn}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadIphoneProfile()}
+                  disabled={downloadingIos}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0B1F16] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#115E3B] disabled:opacity-60 dark:bg-[#34D399] dark:text-[#052E1C] dark:hover:bg-[#6EE7B7]"
+                >
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span>{t.installIphoneDownloadBtn}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
