@@ -8,6 +8,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import Database from 'better-sqlite3';
 import * as XLSX from 'xlsx';
+import JSZip from 'jszip';
 import { localizeProduct, populateBilingualProductFields } from './src/utils/productTranslation.ts';
 import type {
   AppFullBackupPayload,
@@ -4331,6 +4332,7 @@ async function startServer() {
     if (method === 'GET' && routePath === '/products/by-qr') return true;
     if (method === 'GET' && /^\/products\/[^/]+\/digital-file$/.test(routePath)) return true;
     if (method === 'GET' && routePath.startsWith('/media/temp/')) return true;
+    if (method === 'GET' && routePath.startsWith('/downloads/')) return true;
     if (routePath === '/auth/status' && method === 'GET') return true;
     if (
       method === 'POST' &&
@@ -4628,6 +4630,329 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  // --- Windows PC & iPhone Downloadable Packages ---
+  const resolveWorkspaceRoot = (): string => {
+    const candidates = [
+      process.env.APP_ROOT?.trim() ? path.resolve(process.env.APP_ROOT.trim()) : '',
+      process.cwd(),
+    ].filter(Boolean);
+    for (const dir of candidates) {
+      if (fs.existsSync(dir)) return dir;
+    }
+    return process.cwd();
+  };
+
+  const readFirstExistingAsset = (relPaths: string[]): Buffer | null => {
+    const root = resolveWorkspaceRoot();
+    for (const rel of relPaths) {
+      const fullPath = path.join(root, rel);
+      try {
+        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          return fs.readFileSync(fullPath);
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    return null;
+  };
+
+  const resolvePublicAppLaunchUrl = (req: Request): string => {
+    const rawQueryUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (rawQueryUrl) {
+      try {
+        const parsed = new URL(rawQueryUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return `${parsed.origin}/`;
+        }
+      } catch {
+        // ignore invalid query url
+      }
+    }
+    const configured = getShopSetting('public_app_url').trim().replace(/\/+$/, '');
+    if (configured && /^https?:\/\//i.test(configured)) {
+      return `${configured}/`;
+    }
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim();
+    const host = forwardedHost || String(req.get('host') || '').trim();
+    if (host) {
+      const proto = forwardedProto || (host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https');
+      return `${proto}://${host}/`;
+    }
+    const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return `${envUrl}/`;
+    }
+    return 'http://localhost:3000/';
+  };
+
+  const escapeXmlValue = (val: string): string =>
+    val
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+  app.get('/api/downloads/iphone.mobileconfig', (req: Request, res: Response) => {
+    const appLabel = getShopSetting('store_name').trim() || 'Gestion Antiquités';
+    const launchUrl = resolvePublicAppLaunchUrl(req);
+    const iconBuf = readFirstExistingAsset([
+      'public/apple-touch-icon.png',
+      'dist/apple-touch-icon.png',
+      'public/pwa-192x192.png',
+      'dist/pwa-192x192.png',
+      'public/app-icon-192.png',
+      'gestion-antiquite-pc/resources/icon.png',
+    ]);
+    const iconBase64 = iconBuf ? iconBuf.toString('base64') : '';
+    const profileUuid = crypto.randomUUID().toUpperCase();
+    const clipUuid = crypto.randomUUID().toUpperCase();
+
+    const iconXml = iconBase64
+      ? `      <key>Icon</key>\n      <data>\n${iconBase64.replace(/(.{1,68})/g, '        $1\n').trimEnd()}\n      </data>\n`
+      : '';
+
+    const mobileconfigXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+${iconXml}      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>${escapeXmlValue(appLabel.slice(0, 28))}</string>
+      <key>PayloadDescription</key>
+      <string>Raccourci plein écran iPhone pour ${escapeXmlValue(appLabel)}</string>
+      <key>PayloadDisplayName</key>
+      <string>${escapeXmlValue(appLabel)}</string>
+      <key>PayloadIdentifier</key>
+      <string>com.gestionantiquites.app.webclip.${clipUuid}</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>${clipUuid}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>${escapeXmlValue(launchUrl)}</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Installe l'application ${escapeXmlValue(appLabel)} sur l'écran d'accueil de votre iPhone.</string>
+  <key>PayloadDisplayName</key>
+  <string>${escapeXmlValue(appLabel)} (iPhone)</string>
+  <key>PayloadIdentifier</key>
+  <string>com.gestionantiquites.app.profile.${profileUuid}</string>
+  <key>PayloadOrganization</key>
+  <string>${escapeXmlValue(appLabel)}</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>${profileUuid}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`;
+
+    res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="Gestion-Antiquites-iPhone.mobileconfig"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(mobileconfigXml);
+  });
+
+  app.get('/api/downloads/windows-pc.zip', async (req: Request, res: Response) => {
+    try {
+      const appLabel = getShopSetting('store_name').trim() || 'Gestion Antiquités';
+      const launchUrl = resolvePublicAppLaunchUrl(req);
+      const safeLaunchUrlForShell = launchUrl.replace(/["'&|<>^%`$]/g, '');
+
+      const zip = new JSZip();
+      const rootFolder = zip.folder('Gestion-Antiquites-Windows-PC')!;
+
+      const icoBuf = readFirstExistingAsset([
+        'gestion-antiquite-pc/resources/icon.ico',
+        'resources/icon.ico',
+      ]);
+      if (icoBuf) {
+        rootFolder.file('icon.ico', icoBuf);
+      }
+
+      const toCrlf = (txt: string) => txt.replace(/\r?\n/g, '\r\n');
+
+      const launchBat = `@echo off
+setlocal
+set "APP_URL=${safeLaunchUrlForShell}"
+set "EDGE_EXE=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
+if not exist "%EDGE_EXE%" set "EDGE_EXE=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
+if exist "%EDGE_EXE%" (
+  start "" "%EDGE_EXE%" --app="%APP_URL%"
+  exit /b 0
+)
+set "CHROME_EXE=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
+if not exist "%CHROME_EXE%" set "CHROME_EXE=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
+if exist "%CHROME_EXE%" (
+  start "" "%CHROME_EXE%" --app="%APP_URL%"
+  exit /b 0
+)
+start "" "%APP_URL%"
+exit /b 0
+`;
+      rootFolder.file('Lancer-Gestion-Antiquites.bat', toCrlf(launchBat));
+
+      const installerBat = `@echo off
+echo Installation du raccourci Bureau Windows pour Gestion Antiquites...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-windows.ps1" -AppUrl "${safeLaunchUrlForShell}"
+pause
+`;
+      rootFolder.file('Installer-Raccourci-Windows.bat', toCrlf(installerBat));
+
+      const psScript = `param(
+  [string]$AppUrl = "${safeLaunchUrlForShell}"
+)
+
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$appDir = Join-Path $env:LOCALAPPDATA "GestionAntiquites"
+New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+
+$icoSource = Join-Path $scriptDir "icon.ico"
+$icoTarget = Join-Path $appDir "icon.ico"
+if (Test-Path $icoSource) {
+  Copy-Item -Path $icoSource -Destination $icoTarget -Force
+}
+
+$edgeCandidates = @(
+  "$env:ProgramFiles (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe"
+)
+$chromeCandidates = @(
+  "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe",
+  "$env:ProgramFiles (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe"
+)
+
+$browserExe = $null
+foreach ($c in ($edgeCandidates + $chromeCandidates)) {
+  if ($c -and (Test-Path $c)) {
+    $browserExe = $c
+    break
+  }
+}
+
+$wsh = New-Object -ComObject WScript.Shell
+$desktopPath = [Environment]::GetFolderPath("Desktop")
+$startMenuPath = Join-Path ([Environment]::GetFolderPath("Programs")) "Gestion Antiquites.lnk"
+$desktopShortcut = Join-Path $desktopPath "Gestion Antiquites.lnk"
+
+foreach ($lnkPath in @($desktopShortcut, $startMenuPath)) {
+  $shortcut = $wsh.CreateShortcut($lnkPath)
+  if ($browserExe) {
+    $shortcut.TargetPath = $browserExe
+    $shortcut.Arguments = "--app=""$AppUrl"""
+  } else {
+    $shortcut.TargetPath = $AppUrl
+  }
+  $shortcut.WorkingDirectory = $appDir
+  $shortcut.Description = "Gestion Antiquites - Application Windows"
+  if (Test-Path $icoTarget) {
+    $shortcut.IconLocation = "$icoTarget, 0"
+  }
+  $shortcut.Save()
+}
+
+Write-Host ""
+Write-Host "Installation terminee avec succes !" -ForegroundColor Green
+Write-Host "Raccourci cree sur le Bureau et dans le Menu Demarrer." -ForegroundColor Cyan
+
+if ($browserExe) {
+  Start-Process -FilePath $browserExe -ArgumentList "--app=""$AppUrl"""
+} else {
+  Start-Process $AppUrl
+}
+`;
+      rootFolder.file('install-windows.ps1', toCrlf(psScript));
+
+      const readmeTxt = `============================================================
+  ${appLabel} — VERSION ORDINATEUR WINDOWS
+============================================================
+
+METHODE 1 — INSTALLATION RAPIDE SUR WINDOWS (RECOMMANDEE)
+1. Extrayez tout le contenu de ce dossier ZIP sur votre PC.
+2. Double-cliquez sur "Installer-Raccourci-Windows.bat".
+   -> Cree automatiquement l'icone "Gestion Antiquites" sur votre
+      Bureau Windows et dans le Menu Demarrer, puis lance
+      l'application dans une fenetre Windows dediee.
+   -> Vous pouvez aussi lancer directement via "Lancer-Gestion-Antiquites.bat".
+
+METHODE 2 — VERSION BUREAU 100% HORS-LIGNE (.EXE)
+Le sous-dossier "gestion-antiquite-pc" contient le projet complet
+Electron + SQLite pour Windows (installateur Setup .exe & Portable .exe).
+Depuis la racine du projet avec Node.js 22+ installe :
+  npm install --legacy-peer-deps
+  cd gestion-antiquite-pc
+  npm install --legacy-peer-deps
+  npm run pack:win
+
+Fichiers generes :
+  - gestion-antiquite-PC-Setup-1.0.0.exe (Installateur Windows)
+  - gestion-antiquite-PC-Portable-1.0.0.exe (Version portable)
+============================================================
+`;
+      rootFolder.file('LISEZ-MOI-WINDOWS.txt', toCrlf(readmeTxt));
+
+      // Include Electron Windows PC builder sources if available in workspace
+      const pcFiles = [
+        'gestion-antiquite-pc/package.json',
+        'gestion-antiquite-pc/main.cjs',
+        'gestion-antiquite-pc/preload.cjs',
+        'gestion-antiquite-pc/prepare-assets.cjs',
+        'gestion-antiquite-pc/README.md',
+        'gestion-antiquite-pc/resources/icon.ico',
+        'gestion-antiquite-pc/resources/icon.png',
+      ];
+      for (const relPath of pcFiles) {
+        const buf = readFirstExistingAsset([relPath]);
+        if (buf) {
+          rootFolder.file(relPath, buf);
+        }
+      }
+
+      const zipBuf = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      });
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="Gestion-Antiquites-Windows-PC.zip"'
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuf);
+    } catch (err) {
+      console.error('Failed to generate Windows PC zip:', err);
+      res.status(500).json({ error: 'WINDOWS_PACKAGE_FAILED' });
+    }
   });
 
   // --- Auth, Admin Lock, Multi-Branch & Multi-User Routes ---

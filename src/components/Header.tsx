@@ -2,6 +2,7 @@ import { Building2, Camera, Store, User } from 'lucide-react';
 import type { AuthSessionInfo, Language } from '../types';
 import { translations } from '../i18n';
 import { AppAntiqueLogo } from './AppLogo';
+import { PWAInstallButton } from './InstallAppModal';
 
 interface HeaderProps {
   lang: Language;
@@ -11,6 +12,7 @@ interface HeaderProps {
   onGoHome: () => void;
   onOpenLogoSettings: () => void;
   onOpenUserSwitcher?: () => void;
+  onOpenInstallModal?: () => void;
 }
 
 export function Header({
@@ -21,6 +23,7 @@ export function Header({
   onGoHome,
   onOpenLogoSettings,
   onOpenUserSwitcher,
+  onOpenInstallModal,
 }: HeaderProps) {
   const t = translations[lang];
   const cleanStoreName = (storeName || '').trim();
@@ -54,6 +57,9 @@ export function Header({
         </button>
 
         <div className="flex min-w-0 items-center gap-2">
+          {onOpenInstallModal && (
+            <PWAInstallButton lang={lang} onOpenInstallModal={onOpenInstallModal} />
+          )}
           {showOperatorBadge && authInfo && onOpenUserSwitcher && (
             <button
               type="button"

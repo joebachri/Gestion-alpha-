@@ -160,6 +160,7 @@ import { PosSalesModal } from './components/PosSalesModal';
 import { ImportProductsExcelModal } from './components/ImportProductsExcelModal';
 import { ExitSlipModal } from './components/ExitSlipModal';
 import { ShipmentModal, type ShipmentInitialLinkContext } from './components/ShipmentModal';
+import { InstallAppModal, OfflineIndicator } from './components/InstallAppModal';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -262,6 +263,7 @@ export default function App() {
   const [authInfo, setAuthInfo] = useState<AuthSessionInfo | null>(null);
   const [userSwitcherOpen, setUserSwitcherOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -1683,6 +1685,7 @@ export default function App() {
         onGoHome={() => setActiveTab('home')}
         onOpenLogoSettings={() => setLogoModalOpen(true)}
         onOpenUserSwitcher={() => setUserSwitcherOpen(true)}
+        onOpenInstallModal={() => setInstallModalOpen(true)}
       />
 
       <main
@@ -2697,9 +2700,20 @@ export default function App() {
         restoringBackupZip={restoringBackupZip}
         onDownloadBackupZip={() => handleDownloadBackupZip(false)}
         onRestoreBackupZip={handleRestoreBackupZip}
+        onOpenInstallModal={() => setInstallModalOpen(true)}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
       />
+
+      <InstallAppModal
+        isOpen={installModalOpen}
+        lang={lang}
+        publicAppUrl={settings.publicAppUrl}
+        storeName={settings.storeName}
+        onClose={() => setInstallModalOpen(false)}
+      />
+
+      <OfflineIndicator lang={lang} />
 
       <InitialSetupModal
         isOpen={setupOpen}

@@ -14,6 +14,7 @@ import {
   Moon,
   RotateCcw,
   Shield,
+  Smartphone,
   Store,
   Sun,
   Upload,
@@ -87,6 +88,7 @@ interface LogoModalProps {
   restoringBackupZip?: boolean;
   onDownloadBackupZip?: () => Promise<void> | void;
   onRestoreBackupZip?: (file: File) => Promise<void>;
+  onOpenInstallModal?: () => void;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
 }
@@ -134,6 +136,7 @@ export function LogoModal({
   restoringBackupZip = false,
   onDownloadBackupZip,
   onRestoreBackupZip,
+  onOpenInstallModal,
   onClose,
   onSave,
 }: LogoModalProps) {
@@ -864,6 +867,31 @@ export function LogoModal({
                   </span>
                 </button>
               )}
+            </div>
+          )}
+
+          {onOpenInstallModal && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/65 p-4 dark:border-[#10B981]/30 dark:bg-[#0C2118]">
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-2 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                  <Smartphone className="h-4 w-4 shrink-0" />
+                  <span>{t.installSettingsCardTitle}</span>
+                </h3>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
+                  {t.installSettingsCardHint}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenInstallModal();
+                }}
+                className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#115E3B] px-3.5 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>{t.installSettingsOpenBtn}</span>
+              </button>
             </div>
           )}
 
