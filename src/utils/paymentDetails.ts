@@ -2,6 +2,7 @@ import type { CashAgencyPaymentMethod, Language, PaymentTransferDetails, Purchas
 import { translations } from '../i18n';
 
 export const CASH_AGENCY_PAYMENT_METHODS: readonly CashAgencyPaymentMethod[] = [
+  'transfer',
   'wafacash',
   'cashplus',
   'chaabicash',
@@ -66,7 +67,11 @@ export function formatPaymentTransferDetailsInline(
   const t = translations[lang];
   const parts: string[] = [];
   if (details.depositNumber.trim()) {
-    parts.push(`${t.paymentDetailsDepositShort}: ${details.depositNumber.trim()}`);
+    const shortLabel =
+      details.method === 'transfer'
+        ? t.paymentDetailsVirementDepositShort
+        : t.paymentDetailsDepositShort;
+    parts.push(`${shortLabel}: ${details.depositNumber.trim()}`);
   }
   if (details.name.trim()) parts.push(details.name.trim());
   if (details.phone.trim()) parts.push(details.phone.trim());
@@ -79,6 +84,7 @@ export function getCashAgencyPaymentMethodLabel(
   lang: Language
 ): string {
   const t = translations[lang];
+  if (method === 'transfer') return t.paymentTransfer;
   if (method === 'wafacash') return t.paymentWafacash;
   if (method === 'cashplus') return t.paymentCashplus;
   if (method === 'chaabicash') return t.paymentChaabicash;

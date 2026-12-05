@@ -10,12 +10,18 @@ import {
   QrCode,
   Share2,
   Trash2,
+  Truck,
   Video,
   X,
 } from 'lucide-react';
-import type { Language, Product } from '../types';
+import type { Language, Product, Shipment, ShopSettings } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { isVideoMedia } from '../utils/image';
+import {
+  getShippingCarrierLabel,
+  getShippingStatusLabel,
+  printShipmentDocument,
+} from '../utils/businessDocsPrint';
 
 interface ProductDetailSheetProps {
   product: Product | null;
@@ -28,6 +34,10 @@ interface ProductDetailSheetProps {
   onOpenQrLabel?: (product: Product) => void;
   onOpenDigitalFile?: (product: Product) => void;
   onPrintProductReport?: (product: Product) => void;
+  onShipProduct?: (product: Product) => void;
+  shipments?: Shipment[];
+  shopSettings?: Partial<ShopSettings>;
+  canManageShipments?: boolean;
   canManageProducts?: boolean;
   canDeleteRecords?: boolean;
   canViewPurchasePrices?: boolean;
@@ -44,6 +54,10 @@ export function ProductDetailSheet({
   onOpenQrLabel,
   onOpenDigitalFile,
   onPrintProductReport,
+  onShipProduct,
+  shipments = [],
+  shopSettings,
+  canManageShipments = false,
   canManageProducts = true,
   canDeleteRecords = true,
   canViewPurchasePrices = true,
@@ -67,6 +81,13 @@ export function ProductDetailSheet({
   const displayedCode = activePhoto?.photoCode || product.code;
   const unitMargin = product.sellingPrice - product.referencePrice - product.expenses;
   const stockValue = product.sellingPrice * product.quantity;
+  const linkedShipments = shipments.filter((sh) =>
+    (sh.items || []).some(
+      (it) =>
+        it.productId === product.id ||
+        (product.code && it.productCode?.toLowerCase() === product.code.toLowerCase())
+    )
+  );
 
   const handleConfirmDelete = async () => {
     setDeleting(true);
@@ -452,6 +473,58 @@ export function ProductDetailSheet({
             <span className="tabular-nums">{formatCurrency(stockValue, currency, lang)}</span>
           </div>
 
+          {linkedShipments.length > 0 && (
+            <div className="space-y-2 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+              <div className="flex items-center justify-between text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                <span className="flex items-center gap-1.5">
+                  <Truck className="h-4 w-4" />
+                  <span>{t.shipmentsTileTitle}</span>
+                </span>
+                <span className="tabular-nums">{formatNumber(linkedShipments.length, lang)}</span>
+              </div>
+              <div className="space-y-2">
+                {linkedShipments.map((sh) => (
+                  <div
+                    key={sh.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCE7E0] bg-white px-3 py-2 text-xs dark:border-[#1E3A2D] dark:bg-[#0F2119]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-bold text-[#115E3B] dark:text-[#34D399]">
+                          {sh.shipmentNumber}
+                        </span>
+                        <span className="text-[#335947] dark:text-[#9EC0AE]">
+                          · {getShippingCarrierLabel(sh.carrier, lang)}
+                        </span>
+                        {sh.trackingNumber && (
+                          <span className="font-mono text-[11px] text-[#0B1F16] dark:text-[#F2F9F5]">
+                            #{sh.trackingNumber}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                        {sh.shippingDate} · {sh.recipientName} · {getShippingStatusLabel(sh.status, lang)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void printShipmentDocument(sh, shopSettings, lang, 'print', {
+                          products: [product],
+                          includeProductQr: sh.includeProductQr !== false,
+                        })
+                      }
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#115E3B] bg-white px-2.5 text-[11px] font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#10B981] dark:bg-[#091611] dark:text-[#34D399]"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>{t.shipmentsPrintDocBtn}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Inline Delete Confirmation */}
           {confirmingDelete && (
             <div className="rounded-2xl border border-red-200 bg-red-50 p-4 dark:border-red-900/60 dark:bg-red-950/40">
@@ -517,6 +590,20 @@ export function ProductDetailSheet({
               className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#34D399]"
             >
               <Printer className="h-4 w-4" />
+            </button>
+          )}
+
+          {canManageShipments && onShipProduct && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onShipProduct(product);
+              }}
+              className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-[#115E3B]/35 bg-[#ECF7F1] px-3.5 text-xs font-bold text-[#115E3B] hover:bg-[#DCF0E4] dark:border-[#10B981]/35 dark:bg-[#132B20] dark:text-[#34D399]"
+            >
+              <Truck className="h-4 w-4" />
+              <span className="whitespace-nowrap">{t.shipmentsShipActionBtn}</span>
             </button>
           )}
 

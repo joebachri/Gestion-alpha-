@@ -320,6 +320,7 @@ export interface InstagramPublishPayload {
 export type CustomerCategory = 'seller' | 'hobbyist' | 'regular' | 'other';
 
 export type CashAgencyPaymentMethod =
+  | 'transfer'
   | 'wafacash'
   | 'cashplus'
   | 'chaabicash'
@@ -336,7 +337,6 @@ export interface PaymentTransferDetails {
 
 export type PurchasePaymentMethod =
   | 'cash'
-  | 'transfer'
   | CashAgencyPaymentMethod
   | 'card'
   | 'credit'
@@ -1068,6 +1068,8 @@ export type ShippingCarrier =
   | 'ctm'
   | 'cashplus'
   | 'chaabicash'
+  | 'wafacash'
+  | 'amana'
   | 'wafacash_amana'
   | 'public_transport'
   | 'transport_company'
@@ -1100,6 +1102,7 @@ export interface Shipment {
   recipientAddress: string;
   recipientPhone: string;
   items: ShipmentItem[];
+  includeProductQr?: boolean;
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -1124,6 +1127,7 @@ export interface ShipmentPayload {
   recipientAddress: string;
   recipientPhone: string;
   items: ShipmentItem[];
+  includeProductQr?: boolean;
   notes?: string;
 }
 

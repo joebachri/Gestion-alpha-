@@ -8,6 +8,7 @@ import {
   Check,
   Clock,
   Download,
+  FolderOpen,
   KeyRound,
   Languages,
   Lock,
@@ -15,7 +16,6 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
-  Smartphone,
   Store,
   Sun,
   Upload,
@@ -36,6 +36,12 @@ import { formatNumber, translations } from '../i18n';
 import { compressImageBlob } from '../utils/image';
 import { convertFromMad, SUPPORTED_CURRENCIES } from '../utils/currency';
 import { normalizeBackupTime } from '../utils/backup';
+import {
+  getBackupFolderDisplay,
+  isBackupFolderSelectionSupported,
+  pickBackupDestinationFolder,
+  resetBackupDestinationFolder,
+} from '../utils/download';
 import {
   ApiError,
   lockAdminApi,
@@ -90,7 +96,6 @@ interface LogoModalProps {
   onDownloadBackupZip?: () => Promise<void> | void;
   onRestoreBackupZip?: (file: File) => Promise<void>;
   onMergeBackupZip?: (file: File) => Promise<void>;
-  onOpenInstallModal?: () => void;
   onOpenSyncModal?: () => void;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
@@ -140,7 +145,6 @@ export function LogoModal({
   onDownloadBackupZip,
   onRestoreBackupZip,
   onMergeBackupZip,
-  onOpenInstallModal,
   onOpenSyncModal,
   onClose,
   onSave,
@@ -193,6 +197,12 @@ export function LogoModal({
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [pendingRestoreMode, setPendingRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [restoreError, setRestoreError] = useState('');
+  const [backupFolderInfo, setBackupFolderInfo] = useState<{
+    custom: boolean;
+    name: string;
+    fullPath?: string;
+  }>({ custom: false, name: '' });
+  const [backupFolderWarning, setBackupFolderWarning] = useState('');
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
 
@@ -208,6 +218,8 @@ export function LogoModal({
       setRecoverNewPassword('');
       setRecoverConfirmPassword('');
       setSetupOpen(false);
+      setBackupFolderWarning('');
+      void getBackupFolderDisplay().then((info) => setBackupFolderInfo(info));
       setSetupPassword('');
       setSetupConfirm('');
       setSetupQuestion('');
@@ -907,31 +919,6 @@ export function LogoModal({
             </div>
           )}
 
-          {onOpenInstallModal && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/65 p-4 dark:border-[#10B981]/30 dark:bg-[#0C2118]">
-              <div className="min-w-0 flex-1">
-                <h3 className="flex items-center gap-2 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
-                  <Smartphone className="h-4 w-4 shrink-0" />
-                  <span>{t.installSettingsCardTitle}</span>
-                </h3>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
-                  {t.installSettingsCardHint}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenInstallModal();
-                }}
-                className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#115E3B] px-3.5 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>{t.installSettingsOpenBtn}</span>
-              </button>
-            </div>
-          )}
-
           {/* 24h Automatic ZIP Backup & Manual Download / Restore (replaces Excel actions in Settings) */}
           {(onDownloadBackupZip || onRestoreBackupZip) && (
             <div className="mb-5 space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -1090,6 +1077,70 @@ export function LogoModal({
                   }}
                   className="tabular-nums min-h-[44px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:outline-none disabled:opacity-50 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:focus:border-[#10B981]"
                 />
+              </div>
+
+              <div className="rounded-xl border border-[#DCE7E0] bg-white p-3 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                      <span>{t.backupFolderLabel}</span>
+                    </span>
+                    <p
+                      dir="ltr"
+                      className="mt-0.5 truncate font-mono text-[11px] text-[#335947] dark:text-[#9EC0AE]"
+                    >
+                      {backupFolderInfo.custom
+                        ? backupFolderInfo.fullPath || backupFolderInfo.name
+                        : t.backupFolderDefaultValue}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isBackupFolderSelectionSupported() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setBackupFolderWarning('');
+                          const res = await pickBackupDestinationFolder();
+                          if (res.ok) {
+                            setBackupFolderInfo({
+                              custom: true,
+                              name: res.name,
+                              fullPath: res.fullPath,
+                            });
+                            onNotify?.(`${t.backupFolderSavedToast} ${res.fullPath || res.name}`);
+                          } else if (!res.canceled) {
+                            setBackupFolderWarning(t.backupFolderUnsupportedHint);
+                          }
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#115E3B] bg-[#ECF7F1] px-3 text-[11px] font-bold text-[#115E3B] hover:bg-[#DCF0E4] dark:border-[#10B981] dark:bg-[#132B20] dark:text-[#34D399]"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>{t.backupFolderChooseBtn}</span>
+                      </button>
+                    )}
+                    {backupFolderInfo.custom && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setBackupFolderWarning('');
+                          await resetBackupDestinationFolder();
+                          setBackupFolderInfo({ custom: false, name: '' });
+                          onNotify?.(t.backupFolderResetToast);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#DCE7E0] bg-white px-2.5 text-[11px] font-semibold text-[#335947] hover:bg-[#F7FAF8] dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#9EC0AE]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t.backupFolderResetBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {(!isBackupFolderSelectionSupported() || backupFolderWarning) && (
+                  <p className="mt-1.5 text-[11px] text-[#6B8A79] dark:text-[#8FB39E]">
+                    {backupFolderWarning || t.backupFolderUnsupportedHint}
+                  </p>
+                )}
               </div>
 
               <p className="tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">

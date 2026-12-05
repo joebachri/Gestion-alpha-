@@ -80,6 +80,7 @@ export function PaymentTransferDetailsModal({
 
   if (!isOpen || !method) return null;
 
+  const isTransfer = method === 'transfer';
   const methodLabel = getCashAgencyPaymentMethodLabel(method, lang);
   const canFillFromProfile = Boolean(
     prefillSource &&
@@ -105,7 +106,9 @@ export function PaymentTransferDetailsModal({
     const cleanDeposit = depositNumber.trim();
 
     if (!cleanName || !cleanAddress || !cleanPhone || !cleanDeposit) {
-      setError(t.paymentDetailsValidationRequired);
+      setError(
+        isTransfer ? t.paymentDetailsVirementValidationRequired : t.paymentDetailsValidationRequired
+      );
       return;
     }
 
@@ -147,7 +150,7 @@ export function PaymentTransferDetailsModal({
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[#335947] dark:text-[#9EC0AE]">
-                {t.paymentDetailsModalSubtitle}
+                {isTransfer ? t.paymentDetailsVirementModalSubtitle : t.paymentDetailsModalSubtitle}
               </p>
             </div>
           </div>
@@ -185,7 +188,9 @@ export function PaymentTransferDetailsModal({
           <div>
             <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
               <User className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-              <span>{t.paymentDetailsNameLabel}</span>
+              <span>
+                {isTransfer ? t.paymentDetailsVirementNameLabel : t.paymentDetailsNameLabel}
+              </span>
             </label>
             <input
               type="text"
@@ -194,7 +199,9 @@ export function PaymentTransferDetailsModal({
                 setName(e.target.value);
                 if (error) setError('');
               }}
-              placeholder={t.paymentDetailsNamePlaceholder}
+              placeholder={
+                isTransfer ? t.paymentDetailsVirementNamePlaceholder : t.paymentDetailsNamePlaceholder
+              }
               className={inputClass}
               autoFocus
             />
@@ -203,7 +210,9 @@ export function PaymentTransferDetailsModal({
           <div>
             <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
               <MapPin className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-              <span>{t.paymentDetailsAddressLabel}</span>
+              <span>
+                {isTransfer ? t.paymentDetailsVirementAddressLabel : t.paymentDetailsAddressLabel}
+              </span>
             </label>
             <input
               type="text"
@@ -212,7 +221,11 @@ export function PaymentTransferDetailsModal({
                 setAddress(e.target.value);
                 if (error) setError('');
               }}
-              placeholder={t.paymentDetailsAddressPlaceholder}
+              placeholder={
+                isTransfer
+                  ? t.paymentDetailsVirementAddressPlaceholder
+                  : t.paymentDetailsAddressPlaceholder
+              }
               className={inputClass}
             />
           </div>
@@ -237,7 +250,11 @@ export function PaymentTransferDetailsModal({
           <div>
             <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
               <Hash className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
-              <span>{t.paymentDetailsDepositNumberLabel}</span>
+              <span>
+                {isTransfer
+                  ? t.paymentDetailsVirementDepositLabel
+                  : t.paymentDetailsDepositNumberLabel}
+              </span>
             </label>
             <input
               type="text"
@@ -246,7 +263,11 @@ export function PaymentTransferDetailsModal({
                 setDepositNumber(e.target.value);
                 if (error) setError('');
               }}
-              placeholder={t.paymentDetailsDepositNumberPlaceholder}
+              placeholder={
+                isTransfer
+                  ? t.paymentDetailsVirementDepositPlaceholder
+                  : t.paymentDetailsDepositNumberPlaceholder
+              }
               className={`${inputClass} font-mono-code font-bold`}
             />
           </div>
@@ -291,6 +312,9 @@ export function PaymentTransferSummaryBanner({
   const methodLabel = getCashAgencyPaymentMethodLabel(method, lang);
   const summaryText = isComplete && details ? formatPaymentTransferDetailsInline(details, lang) : '';
 
+  const savedLabel =
+    method === 'transfer' ? t.paymentDetailsVirementSavedBadge : t.paymentDetailsSavedBadge;
+
   return (
     <div
       className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${
@@ -307,7 +331,7 @@ export function PaymentTransferSummaryBanner({
             <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           )}
           <span>
-            {methodLabel} — {isComplete ? t.paymentDetailsSavedBadge : t.paymentDetailsMissingBadge}
+            {methodLabel} — {isComplete ? savedLabel : t.paymentDetailsMissingBadge}
           </span>
         </div>
         {summaryText && (

@@ -39,6 +39,8 @@ export interface PrintableReportSpec {
   metaPairs?: Array<{ label: string; value: string }>;
   kpis: PrintableKpi[];
   tables: PrintableTable[];
+  qrSectionHeading?: string;
+  qrCodes?: Array<{ code: string; name: string; dataUrl: string }>;
   paymentSummaryLine?: string;
   paymentSummaryLines?: string[];
   signatureLine?: string;
@@ -964,6 +966,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       if (c === 'ctm') return t.shipmentsCarrierCtm;
       if (c === 'cashplus') return t.shipmentsCarrierCashplus;
       if (c === 'chaabicash') return t.shipmentsCarrierChaabicash;
+      if (c === 'wafacash') return t.shipmentsCarrierWafacash;
+      if (c === 'amana') return t.shipmentsCarrierAmana;
       if (c === 'wafacash_amana') return t.shipmentsCarrierWafacashAmana;
       if (c === 'public_transport') return t.shipmentsCarrierPublicTransport;
       if (c === 'transport_company') return t.shipmentsCarrierTransportCompany;
@@ -1230,21 +1234,22 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
         }
         .thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid #DCE7E0; margin-top: 4px; }
         .meta-grid {
-          display: flex; flex-wrap: wrap; gap: 6px 18px;
-          padding: 8px 10px; background: #F7FAF8; border: 1px solid #DCE7E0;
+          display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px;
+          padding: 9px 12px; background: #F7FAF8; border: 1px solid #DCE7E0;
           border-radius: 8px; margin-bottom: 12px;
         }
+        .meta-item { min-width: 0; overflow-wrap: anywhere; }
         .meta-label { font-weight: 700; color: #335947; }
         .meta-val { color: #0B1F16; }
         .kpis {
-          display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
           gap: 8px; margin-bottom: 14px;
         }
         .kpi {
-          border: 1px solid #DCE7E0; background: #ECF7F1; border-radius: 8px; padding: 8px 10px;
+          border: 1px solid #DCE7E0; background: #ECF7F1; border-radius: 8px; padding: 8px 10px; min-width: 0;
         }
         .kpi-label { font-size: 9.5px; font-weight: 600; color: #335947; }
-        .kpi-value { font-size: 13.5px; font-weight: 800; color: #115E3B; margin-top: 2px; font-variant-numeric: tabular-nums; }
+        .kpi-value { font-size: 13.5px; font-weight: 800; color: #115E3B; margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
         .section-heading { font-size: 13px; font-weight: 700; color: #115E3B; margin: 14px 0 6px; }
         table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
         th {
@@ -1254,6 +1259,15 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
         td { padding: 6px; border: 1px solid #DCE7E0; font-size: 10.5px; vertical-align: top; }
         tbody tr:nth-child(even) td { background: #F7FAF8; }
         tfoot td { background: #ECF7F1; font-weight: 800; color: #0B1F16; border-top: 2px solid #115E3B; }
+        .qr-section { margin: 12px 0; }
+        .qr-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+        .qr-card {
+          display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+          border: 1px solid #DCE7E0; background: #F7FAF8; border-radius: 8px; min-width: 190px; max-width: 260px;
+        }
+        .qr-card img { width: 64px; height: 64px; object-fit: contain; background: #fff; padding: 2px; border: 1px solid #DCE7E0; border-radius: 6px; flex-shrink: 0; }
+        .qr-code-label { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 10px; font-weight: 800; color: #115E3B; }
+        .qr-name-label { font-size: 9.5px; color: #0B1F16; margin-top: 2px; line-height: 1.3; }
         .footer {
           margin-top: 16px; padding-top: 8px; border-top: 1px solid #DCE7E0;
           display: flex; justify-content: space-between; font-size: 10px; color: #6B8A79;
@@ -1277,6 +1291,27 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
       ${metaHtml ? `<div class="meta-grid">${metaHtml}</div>` : ''}
       ${spec.kpis.length > 0 ? `<div class="kpis">${kpiHtml}</div>` : ''}
       ${tablesHtml}
+      ${
+        spec.qrCodes && spec.qrCodes.length > 0
+          ? `<div class="qr-section">
+              ${spec.qrSectionHeading ? `<h2 class="section-heading">${escapeHtml(spec.qrSectionHeading)}</h2>` : ''}
+              <div class="qr-grid">
+                ${spec.qrCodes
+                  .map(
+                    (q) => `
+                  <div class="qr-card">
+                    <img src="${escapeHtml(q.dataUrl)}" alt="${escapeHtml(q.code)}" />
+                    <div>
+                      <div class="qr-code-label">${escapeHtml(q.code)}</div>
+                      <div class="qr-name-label">${escapeHtml(q.name)}</div>
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
       ${(() => {
         const payLines =
           spec.paymentSummaryLines && spec.paymentSummaryLines.length > 0
@@ -1291,7 +1326,7 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
       })()}
       ${
         spec.signatureLine
-          ? `<div style="display:flex;justify-content:flex-end;margin-top:${Math.max(10, spec.signatureOffsetMm ?? 30)}mm;margin-bottom:8mm;"><div style="font-weight:700;font-size:11px;color:#0B1F16;text-align:${alignEnd};">${escapeHtml(spec.signatureLine)}</div></div>`
+          ? `<div style="display:flex;justify-content:flex-end;margin-top:${Math.max(10, spec.signatureOffsetMm ?? 24)}mm;margin-bottom:8mm;"><div style="min-width:220px;border-top:1px solid #6B8A79;padding-top:6px;font-weight:700;font-size:11px;color:#0B1F16;text-align:center;">${escapeHtml(spec.signatureLine)}</div></div>`
           : ''
       }
       <div class="footer">
@@ -1443,30 +1478,36 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
   let { ctx } = createPage(1);
   let y = 56;
 
-  // Header bar
+  // Header bar (tall enough for store name, title, and subtitle without bottom clipping)
+  const headerH = spec.subtitle ? 128 : 114;
   ctx.fillStyle = '#115E3B';
-  ctx.fillRect(marginX, y, contentW, 116);
+  ctx.fillRect(marginX, y, contentW, headerH);
 
   ctx.fillStyle = '#A7F3D0';
   ctx.font = 'bold 20px system-ui, sans-serif';
   ctx.textAlign = isAr ? 'right' : 'left';
-  ctx.fillText(spec.storeName, isAr ? pageW - marginX - 24 : marginX + 24, y + 36);
+  ctx.fillText(spec.storeName, isAr ? pageW - marginX - 24 : marginX + 24, y + 34, contentW - 220);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = 'bold 30px system-ui, sans-serif';
-  ctx.fillText(truncateText(spec.title, 54), isAr ? pageW - marginX - 24 : marginX + 24, y + 76);
+  ctx.fillText(spec.title, isAr ? pageW - marginX - 24 : marginX + 24, y + 74, contentW - 220);
 
   if (spec.subtitle) {
     ctx.fillStyle = '#D1FAE5';
     ctx.font = '18px system-ui, sans-serif';
-    ctx.fillText(truncateText(spec.subtitle, 65), isAr ? pageW - marginX - 24 : marginX + 24, y + 102);
+    ctx.fillText(
+      truncateText(spec.subtitle, 82),
+      isAr ? pageW - marginX - 24 : marginX + 24,
+      y + 106,
+      contentW - 220
+    );
   }
 
   if (spec.generatedDate) {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '18px system-ui, sans-serif';
     ctx.textAlign = isAr ? 'left' : 'right';
-    ctx.fillText(spec.generatedDate, isAr ? marginX + 24 : pageW - marginX - 24, y + 40);
+    ctx.fillText(spec.generatedDate, isAr ? marginX + 24 : pageW - marginX - 24, y + 38);
   }
 
   if (spec.watermark) {
@@ -1479,30 +1520,71 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
     ctx.fillText(spec.watermark, bx + 78, y + 81);
   }
 
-  y += 136;
+  y += headerH + 20;
 
-  // Meta pairs box
+  // Meta pairs box with wrapped 2-column layout to prevent overlapping/clipping
   if (spec.metaPairs && spec.metaPairs.length > 0) {
-    const metaHeight = Math.ceil(spec.metaPairs.length / 2) * 32 + 22;
+    const colGap = 32;
+    const padX = 20;
+    const colW = (contentW - padX * 2 - colGap) / 2;
+    ctx.font = 'bold 16px system-ui, sans-serif';
+
+    const wrapMetaText = (text: string): string[] => {
+      const words = String(text ?? '').replace(/\s+/g, ' ').trim().split(' ');
+      const lines: string[] = [];
+      let current = '';
+      for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (ctx.measureText(candidate).width <= colW || !current) {
+          current = candidate;
+        } else {
+          lines.push(current);
+          current = word;
+        }
+      }
+      if (current) lines.push(current);
+      return lines.slice(0, 3);
+    };
+
+    const rowCount = Math.ceil(spec.metaPairs.length / 2);
+    const preparedRows: Array<{ left: string[]; right: string[]; rowH: number }> = [];
+    let totalMetaBodyH = 0;
+    for (let r = 0; r < rowCount; r += 1) {
+      const leftPair = spec.metaPairs[r * 2];
+      const rightPair = spec.metaPairs[r * 2 + 1];
+      const leftLines = leftPair ? wrapMetaText(`${leftPair.label}: ${leftPair.value}`) : [];
+      const rightLines = rightPair ? wrapMetaText(`${rightPair.label}: ${rightPair.value}`) : [];
+      const maxLines = Math.max(1, leftLines.length, rightLines.length);
+      const rowH = maxLines * 22 + 10;
+      preparedRows.push({ left: leftLines, right: rightLines, rowH });
+      totalMetaBodyH += rowH;
+    }
+
+    const metaHeight = totalMetaBodyH + 20;
     ctx.fillStyle = '#F7FAF8';
     ctx.fillRect(marginX, y, contentW, metaHeight);
     ctx.strokeStyle = '#DCE7E0';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(marginX, y, contentW, metaHeight);
 
-    const halfW = contentW / 2 - 20;
-    spec.metaPairs.forEach((m, idx) => {
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
-      const px = isAr
-        ? pageW - marginX - 18 - col * halfW
-        : marginX + 18 + col * halfW;
-      const py = y + 32 + row * 32;
-      ctx.fillStyle = '#335947';
-      ctx.font = 'bold 17px system-ui, sans-serif';
-      ctx.textAlign = isAr ? 'right' : 'left';
-      ctx.fillText(truncateText(`${m.label}: ${m.value}`, 46), px, py);
-    });
+    let cursorY = y + 28;
+    ctx.fillStyle = '#335947';
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.textAlign = isAr ? 'right' : 'left';
+    for (const row of preparedRows) {
+      const col0X = isAr ? pageW - marginX - padX : marginX + padX;
+      const col1X = isAr
+        ? pageW - marginX - padX - colW - colGap
+        : marginX + padX + colW + colGap;
+
+      row.left.forEach((line, li) => {
+        ctx.fillText(line, col0X, cursorY + li * 22, colW);
+      });
+      row.right.forEach((line, li) => {
+        ctx.fillText(line, col1X, cursorY + li * 22, colW);
+      });
+      cursorY += row.rowH;
+    }
     y += metaHeight + 18;
   }
 
@@ -1511,6 +1593,7 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
     const count = Math.min(4, spec.kpis.length);
     const gap = 14;
     const cardW = (contentW - gap * (count - 1)) / count;
+    const innerMaxW = cardW - 28;
     spec.kpis.slice(0, 4).forEach((k, i) => {
       const visualIndex = isAr ? count - 1 - i : i;
       const kx = marginX + visualIndex * (cardW + gap);
@@ -1521,13 +1604,13 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
       ctx.strokeRect(kx, y, cardW, 78);
 
       ctx.fillStyle = '#335947';
-      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.font = 'bold 15px system-ui, sans-serif';
       ctx.textAlign = isAr ? 'right' : 'left';
-      ctx.fillText(truncateText(k.label, 24), isAr ? kx + cardW - 14 : kx + 14, y + 28);
+      ctx.fillText(k.label, isAr ? kx + cardW - 14 : kx + 14, y + 28, innerMaxW);
 
       ctx.fillStyle = '#115E3B';
-      ctx.font = 'bold 23px system-ui, sans-serif';
-      ctx.fillText(truncateText(k.value, 22), isAr ? kx + cardW - 14 : kx + 14, y + 60);
+      ctx.font = 'bold 22px system-ui, sans-serif';
+      ctx.fillText(k.value, isAr ? kx + cardW - 14 : kx + 14, y + 59, innerMaxW);
     });
     y += 98;
   }
@@ -1635,6 +1718,71 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
     y += 18;
   }
 
+  if (spec.qrCodes && spec.qrCodes.length > 0) {
+    const loadImg = (src: string) =>
+      new Promise<HTMLImageElement | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+
+    const cols = 3;
+    const gap = 14;
+    const cardW = (contentW - gap * (cols - 1)) / cols;
+    const cardH = 128;
+
+    if (spec.qrSectionHeading) {
+      ensureSpace(40 + cardH);
+      ctx.fillStyle = '#115E3B';
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.textAlign = isAr ? 'right' : 'left';
+      ctx.fillText(spec.qrSectionHeading, isAr ? pageW - marginX : marginX, y + 18);
+      y += 32;
+    }
+
+    for (let i = 0; i < spec.qrCodes.length; i += cols) {
+      ensureSpace(cardH + 14);
+      const rowItems = spec.qrCodes.slice(i, i + cols);
+      for (let j = 0; j < rowItems.length; j += 1) {
+        const q = rowItems[j];
+        const visualCol = isAr ? cols - 1 - j : j;
+        const cx = marginX + visualCol * (cardW + gap);
+        ctx.fillStyle = '#F7FAF8';
+        ctx.fillRect(cx, y, cardW, cardH);
+        ctx.strokeStyle = '#DCE7E0';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx, y, cardW, cardH);
+
+        const img = await loadImg(q.dataUrl);
+        const qrSize = 96;
+        const imgX = isAr ? cx + cardW - 14 - qrSize : cx + 14;
+        const imgY = y + 16;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(imgX, imgY, qrSize, qrSize);
+        ctx.strokeStyle = '#DCE7E0';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(imgX, imgY, qrSize, qrSize);
+        if (img) {
+          ctx.drawImage(img, imgX + 2, imgY + 2, qrSize - 4, qrSize - 4);
+        }
+
+        const textW = cardW - qrSize - 38;
+        const textX = isAr ? cx + cardW - 24 - qrSize : cx + 24 + qrSize;
+        ctx.fillStyle = '#115E3B';
+        ctx.font = 'bold 17px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = isAr ? 'right' : 'left';
+        ctx.fillText(q.code || '—', textX, y + 48, textW);
+
+        ctx.fillStyle = '#0B1F16';
+        ctx.font = '15px system-ui, sans-serif';
+        ctx.fillText(truncateText(q.name || '', 30), textX, y + 78, textW);
+      }
+      y += cardH + 14;
+    }
+    y += 6;
+  }
+
   const pdfPayLines =
     spec.paymentSummaryLines && spec.paymentSummaryLines.length > 0
       ? spec.paymentSummaryLines
@@ -1657,13 +1805,22 @@ export async function renderSpecToPdfBlob(spec: PrintableReportSpec, lang: Langu
   }
 
   if (spec.signatureLine) {
-    const offsetPx = Math.round(Math.max(10, spec.signatureOffsetMm ?? 30) * 5.9);
-    ensureSpace(offsetPx + 36);
+    const offsetPx = Math.round(Math.max(10, spec.signatureOffsetMm ?? 24) * 5.2);
+    ensureSpace(offsetPx + 50);
     y += offsetPx;
+    const ruleW = 440;
+    const ruleStart = isAr ? marginX + 8 : pageW - marginX - 8 - ruleW;
+    ctx.strokeStyle = '#6B8A79';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(ruleStart, y - 24);
+    ctx.lineTo(ruleStart + ruleW, y - 24);
+    ctx.stroke();
+
     ctx.fillStyle = '#0B1F16';
-    ctx.font = 'bold 17px system-ui, sans-serif';
-    ctx.textAlign = isAr ? 'left' : 'right';
-    ctx.fillText(spec.signatureLine, isAr ? marginX + 8 : pageW - marginX - 8, y);
+    ctx.font = 'bold 16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(spec.signatureLine, ruleStart + ruleW / 2, y, ruleW);
     y += 30;
   }
 

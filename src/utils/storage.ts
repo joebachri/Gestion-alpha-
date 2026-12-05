@@ -4029,6 +4029,8 @@ const VALID_LOCAL_CARRIERS = new Set<ShippingCarrier>([
   'ctm',
   'cashplus',
   'chaabicash',
+  'wafacash',
+  'amana',
   'wafacash_amana',
   'public_transport',
   'transport_company',
@@ -4154,6 +4156,7 @@ export async function localCreateShipment(
     recipientAddress,
     recipientPhone,
     items,
+    includeProductQr: payload.includeProductQr !== false,
     notes: (payload.notes || '').trim(),
     createdAt: now,
     updatedAt: now,
@@ -4201,6 +4204,10 @@ export async function localUpdateShipment(
       typeof payload.recipientPhone === 'string'
         ? payload.recipientPhone.trim()
         : existing.recipientPhone,
+    includeProductQr:
+      typeof payload.includeProductQr === 'boolean'
+        ? payload.includeProductQr
+        : existing.includeProductQr !== false,
     notes: typeof payload.notes === 'string' ? payload.notes.trim() : existing.notes,
     items: Array.isArray(payload.items) ? payload.items : existing.items,
     updatedAt: now,

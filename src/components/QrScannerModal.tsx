@@ -16,6 +16,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Truck,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -63,6 +64,8 @@ interface QrScannerModalProps {
   }>;
   onPickProductForPos?: (digitalFile: ProductDigitalFile) => void;
   onPrintInvoice?: (invoice: PosInvoice, isCopy: boolean) => Promise<void>;
+  onShipInvoice?: (invoice: PosInvoice) => void;
+  canManageShipments?: boolean;
   onOpenDigitalFile: (digitalFile: ProductDigitalFile, view: 'client' | 'management') => void;
 }
 
@@ -218,6 +221,8 @@ export function QrScannerModal({
   onExecuteQrSale,
   onPickProductForPos,
   onPrintInvoice,
+  onShipInvoice,
+  canManageShipments = false,
   onOpenDigitalFile,
 }: QrScannerModalProps) {
   const t = translations[lang];
@@ -1014,7 +1019,7 @@ export function QrScannerModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {onPrintInvoice && (
                   <button
                     type="button"
@@ -1023,6 +1028,21 @@ export function QrScannerModal({
                   >
                     <Printer className="h-4 w-4" />
                     <span>{t.posPrintInvoice}</span>
+                  </button>
+                )}
+
+                {canManageShipments && onShipInvoice && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const inv = soldReceipt.invoice;
+                      onClose();
+                      onShipInvoice(inv);
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#115E3B] bg-white px-3 text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#10B981] dark:bg-[#102119] dark:text-[#34D399]"
+                  >
+                    <Truck className="h-4 w-4" />
+                    <span>{t.shipmentsShipActionBtn}</span>
                   </button>
                 )}
 

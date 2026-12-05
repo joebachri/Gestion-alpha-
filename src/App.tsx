@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
+  Download,
   Edit3,
   FileSpreadsheet,
   Image as ImageIcon,
@@ -19,7 +20,6 @@ import {
   Share2,
   Trash2,
   Truck,
-  Upload,
   UserPlus,
   Users,
   Video,
@@ -134,7 +134,11 @@ import {
   updateShipmentApi,
 } from './utils/api';
 import { loadSyncConfig, runBidirectionalSync } from './utils/cloudSync';
-import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
+import {
+  downloadZipToDownloads,
+  getBackupFolderDisplay,
+  saveOrShareBlob,
+} from './utils/download';
 import { normalizeBackupTime } from './utils/backup';
 import { isVideoMedia } from './utils/image';
 import { createFullPermissions, normalizeUserPermissions } from './utils/permissions';
@@ -1354,7 +1358,7 @@ export default function App() {
           theme: isDark ? 'dark' : 'light',
           isAuto,
         });
-        await downloadZipToDownloads(blob, filename, {
+        const delivery = await downloadZipToDownloads(blob, filename, {
           shareTitle: t.downloadFileButton,
           silentAuto: isAuto,
         });
@@ -1371,6 +1375,11 @@ export default function App() {
             setSettings((prev) => ({ ...prev, lastAutoBackupAt: nowIso }));
           }
           showToast(t.backupAutoDownloadedToast);
+        } else if (delivery === 'folder') {
+          const folderInfo = await getBackupFolderDisplay();
+          showToast(
+            `${t.backupFolderSavedToCustomToast} ${folderInfo.fullPath || folderInfo.name || filename}`
+          );
         } else {
           showToast(t.backupDownloadedToast);
         }
@@ -1389,6 +1398,7 @@ export default function App() {
       showToast,
       t.backupAutoDownloadedToast,
       t.backupDownloadedToast,
+      t.backupFolderSavedToCustomToast,
       t.downloadFileButton,
     ]
   );
@@ -1940,6 +1950,21 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {(effectivePermissions.visibleSections.shipments ||
+                    effectivePermissions.canManageShipments) && (
+                    <button
+                      type="button"
+                      onClick={() => openShipmentModal(null)}
+                      className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-bold text-[#0B1F16] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
+                    >
+                      <Truck className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                      <span className="truncate">{t.shipmentsTileTitle}</span>
+                      <span className="tabular-nums opacity-75">
+                        ({formatNumber(shipments.length, lang)})
+                      </span>
+                    </button>
+                  )}
+
                   {effectivePermissions.canManageExitSlips && (
                     <button
                       type="button"
@@ -2157,7 +2182,7 @@ export default function App() {
                 onClick={() => setImportExcelOpen(true)}
                 className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#DCE7E0] bg-white px-4 text-sm font-semibold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
               >
-                <Upload className="h-4 w-4" />
+                <Download className="h-4 w-4" />
                 <span>{t.importExcelButton}</span>
               </button>
             )}
@@ -2693,7 +2718,7 @@ export default function App() {
                 title={t.importExcelButton}
                 className="flex min-h-[46px] items-center justify-center gap-1 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 text-xs font-semibold text-[#115E3B] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#102119] dark:text-[#34D399]"
               >
-                <Upload className="h-4 w-4" />
+                <Download className="h-4 w-4" />
               </button>
             )}
 
@@ -2760,6 +2785,9 @@ export default function App() {
         product={activeDetailProduct}
         lang={lang}
         currency={settings.currency}
+        shipments={shipments}
+        shopSettings={settings}
+        canManageShipments={effectivePermissions.canManageShipments}
         canManageProducts={effectivePermissions.canManageProducts}
         canDeleteRecords={effectivePermissions.canDeleteRecords}
         canViewPurchasePrices={effectivePermissions.canViewPurchasePrices}
@@ -2773,6 +2801,7 @@ export default function App() {
         onShare={(prod) => setShareProduct(prod)}
         onOpenQrLabel={(prod) => setQrCodeProduct(prod)}
         onOpenDigitalFile={(prod) => void openDigitalFileForProduct(prod.id, 'management')}
+        onShipProduct={(prod) => openShipmentModal({ linkType: 'product', product: prod })}
         onPrintProductReport={(prod) =>
           openReportsHub({
             reportType: 'product_single',
@@ -2882,7 +2911,6 @@ export default function App() {
         onDownloadBackupZip={() => handleDownloadBackupZip(false)}
         onRestoreBackupZip={handleRestoreBackupZip}
         onMergeBackupZip={handleMergeBackupZip}
-        onOpenInstallModal={() => setInstallModalOpen(true)}
         onOpenSyncModal={() => setSyncModalOpen(true)}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
@@ -2972,6 +3000,10 @@ export default function App() {
         lang={lang}
         currency={settings.currency}
         products={localizedProducts}
+        shipments={shipments}
+        invoices={posInvoices}
+        shopSettings={settings}
+        canManageShipments={effectivePermissions.canManageShipments}
         initialAddPurchase={detailStartAddPurchase}
         initialTab={detailInitialTab}
         onClose={() => {
@@ -2996,6 +3028,8 @@ export default function App() {
           setQrScannerClientOnly(false);
           setQrScannerOpen(true);
         }}
+        onShipInvoice={(inv) => openShipmentModal({ linkType: 'bl', invoice: inv })}
+        onOpenShipments={() => openShipmentModal(null)}
       />
 
       <SupplierFormModal
@@ -3097,6 +3131,8 @@ export default function App() {
           qrPosPickHandlerRef.current?.(localizeProduct(digitalFile.product, lang));
         }}
         onPrintInvoice={handlePrintInvoice}
+        canManageShipments={effectivePermissions.canManageShipments}
+        onShipInvoice={(inv) => openShipmentModal({ linkType: 'bl', invoice: inv })}
         onOpenDigitalFile={(file, view) => {
           qrPosPickHandlerRef.current = null;
           const keepClientLock = qrScannerClientOnly;

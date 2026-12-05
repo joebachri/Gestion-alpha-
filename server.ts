@@ -381,6 +381,7 @@ interface ShipmentRow {
   recipient_address: string;
   recipient_phone: string;
   items_json: string;
+  include_product_qr?: number;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -1219,6 +1220,13 @@ const supplierPurchaseColumns = (
 ).map((col) => col.name);
 if (!supplierPurchaseColumns.includes('payment_details_json')) {
   db.exec("ALTER TABLE supplier_purchases ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
+}
+
+const shipmentColumns = (
+  db.prepare('PRAGMA table_info(shipments)').all() as Array<{ name: string }>
+).map((col) => col.name);
+if (!shipmentColumns.includes('include_product_qr')) {
+  db.exec('ALTER TABLE shipments ADD COLUMN include_product_qr INTEGER NOT NULL DEFAULT 1');
 }
 
 const AUDIT_TABLES = [
@@ -2560,6 +2568,7 @@ function parseInvoiceItemsJson(row: SalesInvoiceRow): SalesInvoiceItem[] {
 }
 
 const SERVER_CASH_AGENCY_METHODS = new Set([
+  'transfer',
   'wafacash',
   'cashplus',
   'chaabicash',
@@ -2865,6 +2874,8 @@ const VALID_SHIPPING_CARRIERS = new Set<ShippingCarrier>([
   'ctm',
   'cashplus',
   'chaabicash',
+  'wafacash',
+  'amana',
   'wafacash_amana',
   'public_transport',
   'transport_company',
@@ -2904,6 +2915,7 @@ function mapShipmentRow(row: ShipmentRow): Shipment {
     recipientAddress: row.recipient_address || '',
     recipientPhone: row.recipient_phone || '',
     items,
+    includeProductQr: row.include_product_qr !== 0,
     notes: row.notes || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at || row.created_at,
@@ -9039,8 +9051,8 @@ Fichiers generes :
         `INSERT INTO shipments (
           id, shipment_number, shipping_date, carrier, carrier_name, tracking_number, status,
           link_type, invoice_id, bl_number, customer_id, recipient_name, recipient_address,
-          recipient_phone, items_json, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          recipient_phone, items_json, include_product_qr, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const sh of payload.shipments || []) {
         if (!sh || typeof sh !== 'object') continue;
@@ -9066,6 +9078,7 @@ Fichiers generes :
           safeStr(sh.recipientAddress),
           safeStr(sh.recipientPhone),
           JSON.stringify(Array.isArray(sh.items) ? sh.items : []),
+          sh.includeProductQr === false ? 0 : 1,
           safeStr(sh.notes),
           safeStr(sh.createdAt, now) || now,
           safeStr(sh.updatedAt, now) || now
@@ -13081,13 +13094,14 @@ Fichiers generes :
     const shipmentNumber = generateNextShipmentNumber(shippingDate);
     const id = crypto.randomUUID();
     const notes = typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : '';
+    const includeProductQr = body?.includeProductQr === false ? 0 : 1;
 
     db.prepare(
       `INSERT INTO shipments (
         id, shipment_number, shipping_date, carrier, carrier_name, tracking_number, status,
         link_type, invoice_id, bl_number, customer_id, recipient_name, recipient_address,
-        recipient_phone, items_json, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        recipient_phone, items_json, include_product_qr, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       shipmentNumber,
@@ -13104,6 +13118,7 @@ Fichiers generes :
       recipientAddress,
       recipientPhone,
       JSON.stringify(cleanItems),
+      includeProductQr,
       notes,
       now,
       now
@@ -13158,6 +13173,14 @@ Fichiers generes :
         : existing.recipient_phone;
     const notes =
       typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : existing.notes;
+    const includeProductQr =
+      typeof body?.includeProductQr === 'boolean'
+        ? body.includeProductQr
+          ? 1
+          : 0
+        : existing.include_product_qr === 0
+          ? 0
+          : 1;
     const itemsJson = Array.isArray(body?.items)
       ? JSON.stringify(
           body.items
@@ -13174,7 +13197,7 @@ Fichiers generes :
     db.prepare(
       `UPDATE shipments SET
         shipping_date = ?, carrier = ?, carrier_name = ?, tracking_number = ?, status = ?,
-        recipient_name = ?, recipient_address = ?, recipient_phone = ?, items_json = ?, notes = ?, updated_at = ?
+        recipient_name = ?, recipient_address = ?, recipient_phone = ?, items_json = ?, include_product_qr = ?, notes = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       shippingDate,
@@ -13186,6 +13209,7 @@ Fichiers generes :
       recipientAddress,
       recipientPhone,
       itemsJson,
+      includeProductQr,
       notes,
       now,
       existing.id

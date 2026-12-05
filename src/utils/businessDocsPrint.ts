@@ -4,6 +4,7 @@ import type {
   CreditSlip,
   ExitSlip,
   Language,
+  Product,
   ReturnSlip,
   Shipment,
   ShippingCarrier,
@@ -18,6 +19,7 @@ import {
   type PrintableReportSpec,
 } from './printReports';
 import { saveOrShareBlob } from './download';
+import { buildProductQrUrl, generateQrDataUrl } from './qr';
 
 function escapeHtml(text: unknown): string {
   return String(text ?? '')
@@ -652,6 +654,10 @@ export function getShippingCarrierLabel(
       return t.shipmentsCarrierCashplus;
     case 'chaabicash':
       return t.shipmentsCarrierChaabicash;
+    case 'wafacash':
+      return t.shipmentsCarrierWafacash;
+    case 'amana':
+      return t.shipmentsCarrierAmana;
     case 'wafacash_amana':
       return t.shipmentsCarrierWafacashAmana;
     case 'public_transport':
@@ -677,30 +683,91 @@ export async function printShipmentDocument(
   shipment: Shipment,
   settings: Partial<ShopSettings> | undefined,
   lang: Language,
-  mode: 'print' | 'pdf' = 'print'
+  mode: 'print' | 'pdf' = 'print',
+  options?: { products?: Product[]; includeProductQr?: boolean }
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
   const t = translations[lang];
   const isAr = lang === 'ar';
   const sName = storeTitle(settings, lang);
-  const carrierText = shipment.carrierName
-    ? `${getShippingCarrierLabel(shipment.carrier, lang)} — ${shipment.carrierName}`
-    : getShippingCarrierLabel(shipment.carrier, lang);
+  const baseCarrier = getShippingCarrierLabel(shipment.carrier, lang);
+  const customAgency = (shipment.carrierName || '').trim();
+  const carrierText =
+    customAgency && customAgency.toLowerCase() !== baseCarrier.toLowerCase()
+      ? `${baseCarrier} — ${customAgency}`
+      : baseCarrier;
   const statusText = getShippingStatusLabel(shipment.status, lang);
-  const totalQty = (shipment.items || []).reduce(
+  const items = shipment.items || [];
+  const totalQty = items.reduce(
     (sum, it) => sum + Math.max(1, Number(it.quantity) || 1),
     0
   );
+  const articleWord = isAr
+    ? t.articlesUnit
+    : totalQty <= 1
+    ? 'article'
+    : 'articles';
+  const tableTotalWord = isAr
+    ? t.articlesUnit
+    : items.length <= 1
+    ? 'article'
+    : 'articles';
+
+  const shouldIncludeQr = options?.includeProductQr ?? Boolean(shipment.includeProductQr);
+  let qrCodes: Array<{ code: string; name: string; dataUrl: string }> | undefined;
+  if (shouldIncludeQr && items.length > 0) {
+    const productById = new Map((options?.products || []).map((p) => [p.id, p]));
+    const productByCode = new Map(
+      (options?.products || []).map((p) => [p.code.trim().toLowerCase(), p])
+    );
+    const seenKeys = new Set<string>();
+    const generated: Array<{ code: string; name: string; dataUrl: string }> = [];
+    for (const item of items) {
+      const code = (item.productCode || '').trim();
+      const dedupeKey = item.productId || code || item.productName;
+      if (!dedupeKey || seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const matched =
+        (item.productId ? productById.get(item.productId) : undefined) ||
+        (code ? productByCode.get(code.toLowerCase()) : undefined);
+      const targetProd = matched || {
+        id: item.productId || code || shipment.id,
+        code: code || shipment.shipmentNumber,
+        name: item.productName || code || shipment.shipmentNumber,
+        qrToken: code ? `GA-QR-${code}` : undefined,
+      };
+
+      try {
+        const qrUrl = buildProductQrUrl(targetProd, {
+          storeName: settings?.storeName,
+          whatsappPhone: settings?.whatsappPhone,
+          publicAppUrl: settings?.publicAppUrl,
+        });
+        const dataUrl = await generateQrDataUrl(qrUrl, 220);
+        generated.push({
+          code: targetProd.code || code || '—',
+          name: item.productName || targetProd.name || '',
+          dataUrl,
+        });
+      } catch {
+        // skip QR entry if generation fails for malformed data
+      }
+    }
+    if (generated.length > 0) {
+      qrCodes = generated;
+    }
+  }
 
   const spec: PrintableReportSpec = {
     title: `${t.shipmentsDocTitle} — ${shipment.shipmentNumber}`,
-    subtitle: `${carrierText}${shipment.trackingNumber ? ` · ${t.shipmentsTrackingLabel}: ${shipment.trackingNumber}` : ''}`,
+    subtitle: `${carrierText}${shipment.trackingNumber ? ` · ${t.shipmentsTrackingShort}: ${shipment.trackingNumber}` : ''}`,
     storeName: sName,
     generatedDate: shipment.shippingDate,
     metaPairs: [
       { label: t.shipmentsDateLabel, value: shipment.shippingDate },
       { label: isAr ? 'رقم الإرسالية' : 'N° Expédition', value: shipment.shipmentNumber },
       { label: t.shipmentsCarrierLabel, value: carrierText },
-      { label: t.shipmentsTrackingLabel, value: shipment.trackingNumber || '—' },
+      { label: t.shipmentsTrackingShort, value: shipment.trackingNumber || '—' },
       { label: t.shipmentsStatusLabel, value: statusText },
       {
         label: t.shipmentsLinkTypeLabel,
@@ -717,10 +784,10 @@ export async function printShipmentDocument(
     ],
     kpis: [
       { label: t.shipmentsStatusLabel, value: statusText },
-      { label: t.shipmentsTrackingLabel, value: shipment.trackingNumber || '—' },
+      { label: t.shipmentsTrackingShort, value: shipment.trackingNumber || '—' },
       {
         label: t.shipmentsLinkedItemsTitle,
-        value: `${formatNumber((shipment.items || []).length, lang)} (${formatNumber(totalQty, lang)} ${t.articlesUnit})`,
+        value: `${formatNumber(totalQty, lang)} ${articleWord}`,
       },
     ],
     tables: [
@@ -731,18 +798,20 @@ export async function printShipmentDocument(
           { label: isAr ? 'المنتج / البضاعة' : 'Désignation / Article', widthWeight: 3.0 },
           { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.9 },
         ],
-        rows: (shipment.items || []).map((item) => [
+        rows: items.map((item) => [
           item.productCode || '—',
           item.productName || '—',
           formatNumber(item.quantity, lang),
         ]),
         totalsRow: [
           'TOTAL',
-          `${formatNumber((shipment.items || []).length, lang)} ${t.articlesUnit}`,
+          `${formatNumber(items.length, lang)} ${tableTotalWord}`,
           formatNumber(totalQty, lang),
         ],
       },
     ],
+    qrSectionHeading: qrCodes ? t.shipmentsQrSectionHeading : undefined,
+    qrCodes,
     signatureLine: isAr
       ? 'توقيع وختم المرسل / الناقل والمستلم'
       : 'Signature / Cachet expéditeur, transporteur & destinataire',

@@ -1182,16 +1182,20 @@ export function PosSalesModal({
         setPaymentModalOpen(false);
         setPriceEditMode(false);
 
-        // Open drawer + auto print BL ticket
-        await openCashDrawer();
-        if (onPrintPosTicket) {
-          await onPrintPosTicket(created);
-        } else if (onPrintInvoice) {
-          await onPrintInvoice(created, false);
-        }
-
         if (shouldCreateShipment && perms.canManageShipments && onShipInvoice) {
           onShipInvoice(created);
+        }
+
+        // Open drawer + auto print BL ticket (best-effort so print/drawer failure never blocks shipment creation)
+        try {
+          await openCashDrawer();
+          if (onPrintPosTicket) {
+            await onPrintPosTicket(created);
+          } else if (onPrintInvoice) {
+            await onPrintInvoice(created, false);
+          }
+        } catch {
+          // Ignore drawer/print failure after BL confirmation
         }
       }
     } catch (err) {

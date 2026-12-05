@@ -533,7 +533,8 @@ export function ReportsPrintModal({
                           <option value="ctm">{t.shipmentsCarrierCtm}</option>
                           <option value="cashplus">{t.shipmentsCarrierCashplus}</option>
                           <option value="chaabicash">{t.shipmentsCarrierChaabicash}</option>
-                          <option value="wafacash_amana">{t.shipmentsCarrierWafacashAmana}</option>
+                          <option value="wafacash">{t.shipmentsCarrierWafacash}</option>
+                          <option value="amana">{t.shipmentsCarrierAmana}</option>
                           <option value="public_transport">{t.shipmentsCarrierPublicTransport}</option>
                           <option value="transport_company">{t.shipmentsCarrierTransportCompany}</option>
                           <option value="other">{t.shipmentsCarrierOther}</option>

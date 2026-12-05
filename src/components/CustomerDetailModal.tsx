@@ -17,6 +17,7 @@ import {
   QrCode,
   ShoppingBag,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 import type {
@@ -31,6 +32,8 @@ import type {
   PosSalePayload,
   Product,
   PurchasePaymentMethod,
+  Shipment,
+  ShopSettings,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
@@ -52,6 +55,11 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import {
+  getShippingCarrierLabel,
+  getShippingStatusLabel,
+  printShipmentDocument,
+} from '../utils/businessDocsPrint';
 
 interface DraftPurchaseItem {
   productId: string;
@@ -82,6 +90,12 @@ interface CustomerDetailModalProps {
   onSaveGalleryImages: (customerId: string, items: CustomerGalleryPayload[]) => Promise<void>;
   onDeleteGalleryImage: (customerId: string, imageId: string) => Promise<void>;
   onOpenQrSellForCustomer?: (customer: Customer) => void;
+  shipments?: Shipment[];
+  invoices?: PosInvoice[];
+  shopSettings?: Partial<ShopSettings>;
+  canManageShipments?: boolean;
+  onShipInvoice?: (invoice: PosInvoice) => void;
+  onOpenShipments?: () => void;
 }
 
 const PAYMENT_METHODS: PurchasePaymentMethod[] = [
@@ -131,6 +145,12 @@ export function CustomerDetailModal({
   onSaveGalleryImages,
   onDeleteGalleryImage,
   onOpenQrSellForCustomer,
+  shipments = [],
+  invoices = [],
+  shopSettings,
+  canManageShipments = false,
+  onShipInvoice,
+  onOpenShipments,
 }: CustomerDetailModalProps) {
   const t = translations[lang];
   const [activeSection, setActiveSection] = useState<'purchases' | 'gallery'>(initialTab);
@@ -192,6 +212,8 @@ export function CustomerDetailModal({
 
   const purchases = customer.purchases || [];
   const gallery = customer.gallery || [];
+  const customerShipments = shipments.filter((sh) => sh.customerId === customer.id);
+  const customerInvoices = invoices.filter((inv) => inv.customerId === customer.id);
   const totalSpentMad = purchases.reduce((sum, p) => sum + (Number(p.totalPrice) || 0), 0);
 
   const handleSelectInventoryProduct = (prodId: string) => {
@@ -957,16 +979,28 @@ export function CustomerDetailModal({
                   <div className="font-semibold text-[#115E3B] dark:text-[#34D399]">
                     {lastMultiInvoice.invoiceNumber} · {formatCurrency(lastMultiInvoice.totalPrice, currency, lang)}
                   </div>
-                  {onPrintInvoice && (
-                    <button
-                      type="button"
-                      onClick={() => void onPrintInvoice(lastMultiInvoice, (lastMultiInvoice.printCount || 0) > 0)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      <span>{t.posPrintInvoice}</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canManageShipments && onShipInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => onShipInvoice(lastMultiInvoice)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#115E3B] bg-white px-3 text-xs font-semibold text-[#115E3B] hover:bg-[#DCF0E4] dark:border-[#10B981] dark:bg-[#091611] dark:text-[#34D399]"
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        <span>{t.shipmentsShipActionBtn}</span>
+                      </button>
+                    )}
+                    {onPrintInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => void onPrintInvoice(lastMultiInvoice, (lastMultiInvoice.printCount || 0) > 0)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#115E3B] px-3 text-xs font-semibold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        <span>{t.posPrintInvoice}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1089,6 +1123,84 @@ export function CustomerDetailModal({
               </div>
             )}
           </div>
+
+          {/* Customer Shipments & Quick-Ship BLs */}
+          {(customerShipments.length > 0 || (canManageShipments && customerInvoices.length > 0)) && (
+            <div className="space-y-2.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                  <Truck className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                  <span>
+                    {t.shipmentsTileTitle} ({formatNumber(customerShipments.length, lang)})
+                  </span>
+                </h3>
+                {canManageShipments && (customerInvoices.length > 0 ? onShipInvoice : onOpenShipments) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (customerInvoices.length > 0 && onShipInvoice) {
+                        onShipInvoice(customerInvoices[0]);
+                      } else {
+                        onOpenShipments?.();
+                      }
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                  >
+                    <Truck className="h-3.5 w-3.5" />
+                    <span>{t.shipmentsShipActionBtn}</span>
+                  </button>
+                )}
+              </div>
+
+              {customerShipments.length > 0 && (
+                <div className="space-y-2">
+                  {customerShipments.map((sh) => (
+                    <div
+                      key={sh.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCE7E0] bg-white px-3 py-2 text-xs dark:border-[#1E3A2D] dark:bg-[#0F2119]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-bold text-[#115E3B] dark:text-[#34D399]">
+                            {sh.shipmentNumber}
+                          </span>
+                          <span className="text-[#335947] dark:text-[#9EC0AE]">
+                            · {getShippingCarrierLabel(sh.carrier, lang)}
+                          </span>
+                          {sh.blNumber && (
+                            <span className="font-mono text-[11px] text-[#0B1F16] dark:text-[#F2F9F5]">
+                              · BL {sh.blNumber}
+                            </span>
+                          )}
+                          {sh.trackingNumber && (
+                            <span className="font-mono text-[11px] text-[#115E3B] dark:text-[#34D399]">
+                              #{sh.trackingNumber}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                          {sh.shippingDate} · {getShippingStatusLabel(sh.status, lang)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void printShipmentDocument(sh, shopSettings, lang, 'print', {
+                            products,
+                            includeProductQr: sh.includeProductQr !== false,
+                          })
+                        }
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#115E3B] bg-white px-2.5 text-[11px] font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#10B981] dark:bg-[#091611] dark:text-[#34D399]"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        <span>{t.shipmentsPrintDocBtn}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
             </>
           )}
         </div>

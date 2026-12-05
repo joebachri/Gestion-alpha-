@@ -7,6 +7,7 @@ import {
   Phone,
   Plus,
   Printer,
+  QrCode,
   Search,
   Trash2,
   Truck,
@@ -61,7 +62,8 @@ const CARRIERS: ShippingCarrier[] = [
   'ctm',
   'cashplus',
   'chaabicash',
-  'wafacash_amana',
+  'wafacash',
+  'amana',
   'public_transport',
   'transport_company',
   'other',
@@ -107,6 +109,7 @@ export function ShipmentModal({
   const [recipientPhone, setRecipientPhone] = useState('');
   const [recipientAddress, setRecipientAddress] = useState('');
   const [notes, setNotes] = useState('');
+  const [includeProductQr, setIncludeProductQr] = useState(true);
 
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -169,6 +172,7 @@ export function ShipmentModal({
     setRecipientPhone('');
     setRecipientAddress('');
     setNotes('');
+    setIncludeProductQr(true);
     setFormError('');
   };
 
@@ -284,6 +288,7 @@ export function ShipmentModal({
     setRecipientPhone(sh.recipientPhone || '');
     setRecipientAddress(sh.recipientAddress || '');
     setNotes(sh.notes || '');
+    setIncludeProductQr(sh.includeProductQr !== false);
     setFormError('');
     setActiveTab('form');
   };
@@ -302,7 +307,12 @@ export function ShipmentModal({
     }
 
     const linkedInv =
-      linkType === 'bl' ? invoices.find((i) => i.id === selectedInvoiceId) : undefined;
+      linkType === 'bl'
+        ? invoices.find((i) => i.id === selectedInvoiceId) ||
+          (initialLinkContext?.invoice?.id === selectedInvoiceId
+            ? initialLinkContext.invoice
+            : undefined)
+        : undefined;
     const payload: ShipmentPayload = {
       shippingDate,
       carrier,
@@ -318,6 +328,7 @@ export function ShipmentModal({
       recipientAddress: recipientAddress.trim(),
       items: selectedItems,
       notes: notes.trim(),
+      includeProductQr,
     };
 
     setSaving(true);
@@ -328,7 +339,10 @@ export function ShipmentModal({
       if (saved) {
         onNotify?.(editingId ? t.shipmentsUpdatedToast : t.shipmentsSavedToast);
         if (shouldPrint) {
-          await printShipmentDocument(saved, shopSettings, lang, 'print');
+          await printShipmentDocument(saved, shopSettings, lang, 'print', {
+            products,
+            includeProductQr,
+          });
         }
         resetForm();
         setActiveTab('history');
@@ -362,7 +376,7 @@ export function ShipmentModal({
   return (
     <div
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
-      className="fixed inset-0 z-[65] flex items-end justify-center bg-black/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[85] flex items-end justify-center bg-black/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -485,6 +499,15 @@ export function ShipmentModal({
                       className={inputClass}
                     >
                       <option value="">{t.shipmentsSelectBlPlaceholder}</option>
+                      {initialLinkContext?.invoice &&
+                        !invoices.some((i) => i.id === initialLinkContext.invoice?.id) && (
+                          <option value={initialLinkContext.invoice.id}>
+                            {initialLinkContext.invoice.blNumber || initialLinkContext.invoice.invoiceNumber} ·{' '}
+                            {initialLinkContext.invoice.saleDate} ·{' '}
+                            {initialLinkContext.invoice.customerName || t.posWalkInShort} (
+                            {formatNumber(initialLinkContext.invoice.quantity, lang)} {t.articlesUnit})
+                          </option>
+                        )}
                       {invoices.map((inv) => (
                         <option key={inv.id} value={inv.id}>
                           {inv.blNumber || inv.invoiceNumber} · {inv.saleDate} · {inv.customerName || t.posWalkInShort} ({formatNumber(inv.quantity, lang)} {t.articlesUnit})
@@ -730,6 +753,18 @@ export function ShipmentModal({
                       className={inputClass}
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="flex min-h-[42px] cursor-pointer items-center gap-2.5 rounded-xl border border-[#DCE7E0] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]">
+                      <input
+                        type="checkbox"
+                        checked={includeProductQr}
+                        onChange={(e) => setIncludeProductQr(e.target.checked)}
+                        className="h-4 w-4 shrink-0 accent-[#115E3B] dark:accent-[#10B981]"
+                      />
+                      <QrCode className="h-4 w-4 shrink-0 text-[#115E3B] dark:text-[#34D399]" />
+                      <span>{t.shipmentsIncludeQrLabel}</span>
+                    </label>
+                  </div>
                 </div>
               </div>
 
@@ -911,7 +946,10 @@ export function ShipmentModal({
                           <button
                             type="button"
                             onClick={() =>
-                              void printShipmentDocument(sh, shopSettings, lang, 'print')
+                              void printShipmentDocument(sh, shopSettings, lang, 'print', {
+                                products,
+                                includeProductQr: sh.includeProductQr !== false,
+                              })
                             }
                             className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[#115E3B] bg-white px-2.5 text-[11px] font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#10B981] dark:bg-[#0F2119] dark:text-[#34D399]"
                           >

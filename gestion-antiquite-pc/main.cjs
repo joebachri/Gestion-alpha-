@@ -4,7 +4,7 @@ const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, Menu, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 
 const APP_DISPLAY_NAME = 'gestion antiquite PC';
 app.setName(APP_DISPLAY_NAME);
@@ -345,6 +345,44 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     configureApplicationMenu();
+
+    ipcMain.handle('select-backup-folder', async () => {
+      const result = await dialog.showOpenDialog(mainWindow || undefined, {
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths[0]) {
+        return null;
+      }
+      return result.filePaths[0];
+    });
+
+    ipcMain.handle('save-backup-to-folder', async (_event, payload) => {
+      try {
+        const folderPath = typeof payload?.folderPath === 'string' ? payload.folderPath.trim() : '';
+        const rawFilename = typeof payload?.filename === 'string' ? payload.filename : '';
+        const base64Data = typeof payload?.base64Data === 'string' ? payload.base64Data : '';
+        if (!folderPath || !rawFilename || !base64Data) {
+          return { ok: false, error: 'INVALID_PARAMS' };
+        }
+        const resolvedFolder = path.resolve(folderPath);
+        if (!fs.existsSync(resolvedFolder) || !fs.statSync(resolvedFolder).isDirectory()) {
+          return { ok: false, error: 'FOLDER_NOT_FOUND' };
+        }
+        const safeName = path.basename(rawFilename).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+        if (!safeName || safeName === '.' || safeName === '..') {
+          return { ok: false, error: 'INVALID_FILENAME' };
+        }
+        const targetPath = path.resolve(resolvedFolder, safeName);
+        if (!targetPath.startsWith(resolvedFolder + path.sep)) {
+          return { ok: false, error: 'INVALID_TARGET_PATH' };
+        }
+        const buffer = Buffer.from(base64Data, 'base64');
+        fs.writeFileSync(targetPath, buffer);
+        return { ok: true, filePath: targetPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'WRITE_FAILED' };
+      }
+    });
 
     try {
       localBaseUrl = await startLocalBackend();
