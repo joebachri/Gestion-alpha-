@@ -64,6 +64,7 @@ interface AdminManagementPanelProps {
   onRefreshAuth: () => Promise<void>;
   onNotify?: (message: string) => void;
   onShowRecoveryKey?: (key: string) => void;
+  onOpenLicenseModal?: () => void;
 }
 
 const SECTION_LABEL_KEYS: Record<AppSectionKey, keyof (typeof translations)['fr']> = {
@@ -104,6 +105,7 @@ export function AdminManagementPanel({
   onRefreshAuth,
   onNotify,
   onShowRecoveryKey,
+  onOpenLicenseModal,
 }: AdminManagementPanelProps) {
   const t = translations[lang];
 
@@ -162,6 +164,12 @@ export function AdminManagementPanel({
   const [vendorWhatsappInput, setVendorWhatsappInput] = useState(
     authInfo.vendorSupportWhatsapp || ''
   );
+  const [vendorRemoteUrlInput, setVendorRemoteUrlInput] = useState(
+    authInfo.license?.remoteUrl || ''
+  );
+  const [vendorTrialDaysInput, setVendorTrialDaysInput] = useState(
+    String(authInfo.license?.trialDays || 7)
+  );
   const [vendorSaving, setVendorSaving] = useState(false);
   const [vendorError, setVendorError] = useState('');
   const [vendorInstallCopied, setVendorInstallCopied] = useState(false);
@@ -190,6 +198,16 @@ export function AdminManagementPanel({
   useEffect(() => {
     setVendorWhatsappInput(authInfo.vendorSupportWhatsapp || '');
   }, [authInfo.vendorSupportWhatsapp]);
+
+  useEffect(() => {
+    setVendorRemoteUrlInput(authInfo.license?.remoteUrl || '');
+  }, [authInfo.license?.remoteUrl]);
+
+  useEffect(() => {
+    if (authInfo.license?.trialDays) {
+      setVendorTrialDaysInput(String(authInfo.license.trialDays));
+    }
+  }, [authInfo.license?.trialDays]);
 
   const loadUsers = useCallback(async () => {
     if (!authInfo.adminUnlocked) return;
@@ -446,6 +464,7 @@ export function AdminManagementPanel({
     if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
     if (code === 'INVALID_ADMIN_PASSWORD') return t.adminWrongPasswordError;
     if (code === 'INVALID_VENDOR_PUBLIC_KEY') return t.vendorAdminInvalidPublicKeyError;
+    if (code === 'INVALID_LICENSE_REMOTE_URL') return t.licenseAdminInvalidRemoteUrlError;
     return code || 'Erreur';
   };
 
@@ -457,6 +476,7 @@ export function AdminManagementPanel({
     }
     setVendorSaving(true);
     try {
+      const parsedDays = Number(vendorTrialDaysInput);
       await updateVendorRecoveryConfigApi({
         currentPassword: vendorCurrentPassword || undefined,
         publicKey:
@@ -465,6 +485,13 @@ export function AdminManagementPanel({
             : undefined,
         edition: vendorEditionInput.trim() || undefined,
         supportWhatsapp: vendorWhatsappInput.trim(),
+        remoteLicenseUrl: !authInfo.license?.remoteUrlPinnedByEnv
+          ? vendorRemoteUrlInput.trim()
+          : undefined,
+        trialDays:
+          Number.isFinite(parsedDays) && parsedDays >= 1 && parsedDays <= 365
+            ? Math.round(parsedDays)
+            : undefined,
       });
       setVendorCurrentPassword('');
       setVendorPublicKeyInput('');
@@ -1512,6 +1539,89 @@ export function AdminManagementPanel({
               placeholder={t.vendorAdminWhatsappPlaceholder}
               className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
             />
+          </div>
+        </div>
+
+        {/* License & Trial Sub-card */}
+        <div className="space-y-2.5 rounded-xl border border-[#DCE7E0] bg-white p-3.5 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                {t.licenseAdminCardTitle}
+              </h4>
+              <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                {t.licenseAdminCardSubtitle}
+              </p>
+            </div>
+            {onOpenLicenseModal && (
+              <button
+                type="button"
+                onClick={onOpenLicenseModal}
+                className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-[#115E3B]/35 bg-[#ECF7F1] px-3 text-[11px] font-bold text-[#115E3B] hover:bg-[#DCE7E0] dark:border-[#34D399]/35 dark:bg-[#132B20] dark:text-[#34D399]"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>{t.licenseAdminOpenModalBtn}</span>
+              </button>
+            )}
+          </div>
+
+          {authInfo.license && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#DCE7E0]/70 bg-[#F7FAF8] px-3 py-2 text-xs dark:border-[#1E3A2D]/70 dark:bg-[#091611]">
+              <span className="font-medium text-[#335947] dark:text-[#9EC0AE]">
+                {t.licenseStatusLabel} :{' '}
+                <strong className="text-[#0B1F16] dark:text-[#F2F9F5]">
+                  {authInfo.license.status === 'licensed_full'
+                    ? t.licenseStatusFull
+                    : authInfo.license.status === 'licensed_sub'
+                      ? t.licenseStatusSub
+                      : authInfo.license.status === 'suspended'
+                        ? t.licenseStatusSuspended
+                        : authInfo.license.status === 'expired'
+                          ? t.licenseStatusExpired
+                          : authInfo.license.status === 'unconfigured'
+                            ? t.licenseStatusUnconfigured
+                            : `${t.licenseStatusTrial} (${formatNumber(authInfo.license.daysRemaining, lang)} ${t.licenseBadgeDaysSuffix})`}
+                </strong>
+              </span>
+              {authInfo.license.remoteUrlPinnedByEnv && (
+                <span className="inline-flex items-center gap-1 rounded bg-[#ECF7F1] px-2 py-0.5 text-[10px] font-bold text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
+                  <Lock className="h-3 w-3" />
+                  <span>{t.vendorAdminPinnedEnvBadge}</span>
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+            {!authInfo.license?.remoteUrlPinnedByEnv && (
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                  {t.licenseAdminRemoteUrlLabel}
+                </label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={vendorRemoteUrlInput}
+                  onChange={(e) => setVendorRemoteUrlInput(e.target.value)}
+                  placeholder={t.licenseAdminRemoteUrlPlaceholder}
+                  className="font-mono-code min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                />
+              </div>
+            )}
+            <div className={authInfo.license?.remoteUrlPinnedByEnv ? 'sm:col-span-4' : 'sm:col-span-1'}>
+              <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                {t.licenseBadgeTrialPrefix.replace(':', '')} (j)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                dir="ltr"
+                value={vendorTrialDaysInput}
+                onChange={(e) => setVendorTrialDaysInput(e.target.value)}
+                className="tabular-nums min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+              />
+            </div>
           </div>
         </div>
 

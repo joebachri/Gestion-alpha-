@@ -31,7 +31,7 @@
       padding: 20px 14px 48px;
     }
     .container {
-      max-width: 920px;
+      max-width: 960px;
       margin: 0 auto;
       display: grid;
       gap: 16px;
@@ -104,6 +104,11 @@
       grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
       gap: 10px;
     }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+    }
     .grid-4 {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -116,7 +121,7 @@
       color: var(--muted);
       margin-bottom: 4px;
     }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -126,9 +131,25 @@
       background: #fbfdfb;
       outline: none;
     }
-    input:focus, textarea:focus {
+    input:focus, textarea:focus, select:focus {
       border-color: var(--accent);
       background: #fff;
+    }
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      margin: 0;
+    }
+    .check-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-top: 6px;
+      cursor: pointer;
     }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -171,6 +192,12 @@
       color: #fff;
       border-color: var(--accent);
     }
+    .btn-sm {
+      min-height: 34px;
+      padding: 6px 10px;
+      font-size: 0.78rem;
+      border-radius: 9px;
+    }
     .pill-info {
       background: var(--surface-2);
       border: 1px solid var(--border);
@@ -200,6 +227,10 @@
     }
     .status-ok { color: #0b6b3a; font-weight: 700; font-size: 0.82rem; }
     .status-bad { color: #b91c1c; font-weight: 700; font-size: 0.82rem; }
+    .divider {
+      border-top: 1px dashed var(--border);
+      margin: 4px 0;
+    }
   </style>
 </head>
 <body>
@@ -207,7 +238,7 @@
     <div class="header">
       <div>
         <h1 data-i18n="title">Console Éditeur — Gestion Antiquités</h1>
-        <p data-i18n="subtitle">Outil autonome hors ligne de génération de clés ECDSA P-256 et de déblocage client</p>
+        <p data-i18n="subtitle">Outil autonome hors ligne de génération de clés ECDSA P-256, licences clients et déblocage</p>
       </div>
       <div class="lang-switch">
         <button type="button" id="btnFr" class="btn-secondary active">Français</button>
@@ -261,7 +292,7 @@
 
     <!-- Section 2: Sign Challenge Code -->
     <div class="card">
-      <h2 data-i18n="sec2Title">2. Débloquer un client (Signer un Code de demande CH1...)</h2>
+      <h2 data-i18n="sec2Title">2. Déblocage mot de passe client (Signer un Code de demande CH1...)</h2>
       <p class="hint" data-i18n="sec2Hint">
         Collez le code CH1... envoyé par le client (valable 30 min), vérifiez son identité et son édition (ex : ALPHA), puis générez le code unique de déblocage OK1...
       </p>
@@ -316,6 +347,173 @@
         </div>
       </div>
     </div>
+
+    <!-- Section 3: Generate Signed License Keys (LIC1...) -->
+    <div class="card">
+      <h2 data-i18n="sec3Title">3. Générer une Clé de Licence Client (LIC1...) — Activation Hors-Ligne</h2>
+      <p class="hint" data-i18n="sec3Hint">
+        Après paiement du client (après ses 7 jours d’essai), entrez son ID Installation pour générer une clé signée LIC1... valable même sans Internet.
+      </p>
+
+      <div class="grid-3">
+        <div>
+          <label for="licEditionInput" data-i18n="editionLabel">Édition</label>
+          <input id="licEditionInput" type="text" class="mono" value="ALPHA" placeholder="ALPHA ou *" />
+          <label class="check-inline">
+            <input id="licAnyEditionCheck" type="checkbox" />
+            <span data-i18n="licAnyEditionLabel">Toutes éditions (*)</span>
+          </label>
+        </div>
+        <div>
+          <label for="licInstallIdInput" data-i18n="installIdLabel">ID Installation</label>
+          <input id="licInstallIdInput" type="text" class="mono" placeholder="GA-XXXX-XXXX-XXXX ou A1B2C3D4" />
+          <label class="check-inline">
+            <input id="licMultiDeviceCheck" type="checkbox" />
+            <span data-i18n="licMultiDeviceLabel">Clé multi-appareils (*)</span>
+          </label>
+        </div>
+        <div>
+          <label for="licPlanSelect" data-i18n="licPlanLabel">Formule de licence</label>
+          <select id="licPlanSelect">
+            <option value="FULL" data-i18n="licPlanFull">FULL — Licence permanente (à vie)</option>
+            <option value="SUB" data-i18n="licPlanSub">SUB — Abonnement limité</option>
+            <option value="TRIAL_EXT" data-i18n="licPlanExt">TRIAL_EXT — Prolongation d’essai</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="licExpiryRow" style="display:none;">
+        <div class="grid-2">
+          <div>
+            <label for="licExpiryDateInput" data-i18n="licExpiryDateLabel">Date d’expiration</label>
+            <input id="licExpiryDateInput" type="date" class="mono" />
+          </div>
+          <div style="align-self:end;">
+            <div class="row-actions">
+              <button type="button" class="btn-secondary btn-sm lic-preset-btn" data-days="7">+7 j</button>
+              <button type="button" class="btn-secondary btn-sm lic-preset-btn" data-days="14">+14 j</button>
+              <button type="button" class="btn-secondary btn-sm lic-preset-btn" data-days="30">+30 j</button>
+              <button type="button" class="btn-secondary btn-sm lic-preset-btn" data-days="90">+90 j</button>
+              <button type="button" class="btn-secondary btn-sm lic-preset-btn" data-days="365">+365 j</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="licErrorBox" class="err-box"></div>
+
+      <div class="row-actions">
+        <button type="button" id="btnGenLicense" class="btn-primary" style="flex:1;" data-i18n="btnGenLicense">
+          Générer la Clé de Licence (LIC1...)
+        </button>
+      </div>
+
+      <div id="licOutputBox" class="output-box">
+        <strong data-i18n="licReadyTitle">Clé de licence signée prête à envoyer au client :</strong>
+        <div id="licCodeDisplay" class="code-display mono"></div>
+        <div id="licSummaryMeta" class="pill-info"></div>
+        <div class="row-actions">
+          <button type="button" id="btnCopyLicense" class="btn-primary" data-i18n="btnCopyLicense">Copier LIC1...</button>
+          <button type="button" id="btnApplyLicToRemote" class="btn-secondary" data-i18n="btnApplyLicToRemote">
+            Ajouter au registre en ligne ci-dessous
+          </button>
+          <a id="waLicReplyLink" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;" data-i18n="btnSendWa">
+            Envoyer par WhatsApp
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 4: Online Remote Control (JSON Registry + Central Server Push) -->
+    <div class="card">
+      <h2 data-i18n="sec4Title">4. Contrôle à distance en ligne (Activation & Suspension)</h2>
+      <p class="hint" data-i18n="sec4Hint">
+        Gérez l’activation ou la suspension à distance : soit via un fichier JSON (ex : GitHub Gist), soit en poussant directement vers votre serveur hébergé (/api/vendor/licenses).
+      </p>
+
+      <div class="grid-3">
+        <div>
+          <label for="remInstallIdInput" data-i18n="installIdLabel">ID Installation client</label>
+          <input id="remInstallIdInput" type="text" class="mono" placeholder="GA-XXXX-XXXX-XXXX" />
+        </div>
+        <div>
+          <label for="remStatusSelect" data-i18n="remStatusLabel">Statut en ligne</label>
+          <select id="remStatusSelect">
+            <option value="active" data-i18n="remStatusActive">active — Débloqué</option>
+            <option value="trial" data-i18n="remStatusTrial">trial — En essai</option>
+            <option value="expired" data-i18n="remStatusExpired">expired — Expiré (Bloqué)</option>
+            <option value="suspended" data-i18n="remStatusSuspended">suspended — Suspendu (Bloqué immédiatement)</option>
+          </select>
+        </div>
+        <div>
+          <label for="remPlanSelect" data-i18n="licPlanLabel">Formule</label>
+          <select id="remPlanSelect">
+            <option value="FULL">FULL</option>
+            <option value="SUB">SUB</option>
+            <option value="TRIAL">TRIAL</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div>
+          <label for="remTrialDaysInput" data-i18n="remTrialDaysLabel">Jours d’essai par défaut</label>
+          <input id="remTrialDaysInput" type="number" min="1" max="365" value="7" class="mono" />
+        </div>
+        <div>
+          <label for="remExpiresAtInput" data-i18n="remExpiresAtLabel">Date expiration ISO (si SUB)</label>
+          <input id="remExpiresAtInput" type="date" class="mono" />
+        </div>
+        <div>
+          <label for="remMessageInput" data-i18n="remMessageLabel">Message affiché au client (optionnel)</label>
+          <input id="remMessageInput" type="text" placeholder="Merci pour votre paiement / Renouvellement requis" />
+        </div>
+      </div>
+
+      <div>
+        <label for="remLicenseCodeInput" data-i18n="remLicenseCodeLabel">Clé LIC1... associée (optionnelle, pour cache hors-ligne)</label>
+        <input id="remLicenseCodeInput" type="text" class="mono" placeholder="LIC1..." />
+      </div>
+
+      <div class="row-actions">
+        <button type="button" id="btnAddToRegistry" class="btn-secondary" data-i18n="btnAddToRegistry">
+          Mettre à jour l’aperçu JSON (GitHub Gist)
+        </button>
+        <button type="button" id="btnCopyRegistryJson" class="btn-primary" data-i18n="btnCopyRegistryJson">
+          Copier le JSON du registre
+        </button>
+      </div>
+
+      <div>
+        <label for="registryJsonOutput" data-i18n="registryJsonLabel">Fichier JSON à publier (GitHub Gist Raw / Hébergement)</label>
+        <textarea id="registryJsonOutput" rows="8" class="mono"></textarea>
+      </div>
+
+      <div class="divider"></div>
+
+      <p class="hint" data-i18n="remServerPushHint">
+        Option serveur central : si vous hébergez votre propre instance serveur avec VENDOR_MASTER_TOKEN, vous pouvez appliquer ce statut en un clic :
+      </p>
+
+      <div class="grid-2">
+        <div>
+          <label for="remServerUrlInput" data-i18n="remServerUrlLabel">URL de votre serveur (ex : https://licences.mondomaine.com)</label>
+          <input id="remServerUrlInput" type="url" class="mono" placeholder="https://votre-serveur.com" />
+        </div>
+        <div>
+          <label for="remMasterTokenInput" data-i18n="remMasterTokenLabel">Jeton maître serveur (VENDOR_MASTER_TOKEN)</label>
+          <input id="remMasterTokenInput" type="password" class="mono" placeholder="Bearer token (jamais enregistré)" />
+        </div>
+      </div>
+
+      <div id="remServerFeedback" class="pill-info" style="display:none;"></div>
+
+      <div class="row-actions">
+        <button type="button" id="btnPushRemoteServer" class="btn-primary" data-i18n="btnPushRemoteServer">
+          Appliquer sur le serveur central maintenant
+        </button>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -325,7 +523,7 @@
       const I18N = {
         fr: {
           title: 'Console Éditeur — Gestion Antiquités',
-          subtitle: 'Outil autonome hors ligne de génération de clés ECDSA P-256 et de déblocage client',
+          subtitle: 'Outil autonome hors ligne de génération de clés ECDSA P-256, licences clients et déblocage',
           securityNotice: 'CONFIDENTIEL ÉDITEUR : Ne partagez jamais ce fichier HTML ni votre Clé Privée (GAPRIV1...) avec vos clients. Transmettez uniquement votre Clé Publique (GAPUB1...) dans le logiciel ou via le secret GitHub VENDOR_RECOVERY_PUBLIC_KEY.',
           sec1Title: '1. Vos Clés Maîtresses Éditeur (ECDSA P-256)',
           sec1Hint: 'Générez une paire de clés une seule fois, sauvegardez le fichier JSON sur votre clé USB/PC sécurisé, puis collez uniquement la Clé Publique dans le logiciel vendu.',
@@ -336,7 +534,7 @@
           btnCopyPub: 'Copier Clé Publique',
           privKeyLabel: 'Clé Privée Éditeur SECRÈTE (GAPRIV1...)',
           btnVerifyPair: 'Vérifier correspondance',
-          sec2Title: '2. Débloquer un client (Signer un Code de demande CH1...)',
+          sec2Title: '2. Déblocage mot de passe client (Signer un Code de demande CH1...)',
           sec2Hint: 'Collez le code CH1... envoyé par le client (valable 30 min), vérifiez son identité et son édition (ex : ALPHA), puis générez le code unique de déblocage OK1...',
           challengeLabel: 'Code de demande client (CH1.EDITION.INSTALL_ID.NONCE.EXP)',
           editionLabel: 'Édition',
@@ -348,6 +546,44 @@
           unlockReadyTitle: 'Code de déblocage unique prêt à transmettre au client :',
           btnCopyUnlock: 'Copier OK1...',
           btnSendWa: 'Envoyer par WhatsApp',
+          sec3Title: '3. Générer une Clé de Licence Client (LIC1...) — Activation Hors-Ligne',
+          sec3Hint: 'Après paiement du client (après ses 7 jours d’essai), entrez son ID Installation pour générer une clé signée LIC1... valable même sans Internet.',
+          licAnyEditionLabel: 'Toutes éditions (*)',
+          licMultiDeviceLabel: 'Clé multi-appareils (*)',
+          licPlanLabel: 'Formule de licence',
+          licPlanFull: 'FULL — Licence permanente (à vie)',
+          licPlanSub: 'SUB — Abonnement limité',
+          licPlanExt: 'TRIAL_EXT — Prolongation d’essai',
+          licExpiryDateLabel: 'Date d’expiration',
+          btnGenLicense: 'Générer la Clé de Licence (LIC1...)',
+          licReadyTitle: 'Clé de licence signée prête à envoyer au client :',
+          btnCopyLicense: 'Copier LIC1...',
+          btnApplyLicToRemote: 'Ajouter au registre en ligne ci-dessous',
+          errLicFields: 'Veuillez renseigner une Édition et un ID Installation (ou cocher Multi-appareils).',
+          errLicDate: 'Veuillez choisir une date d’expiration future pour un abonnement ou une prolongation.',
+          licPermanentText: 'Licence permanente (sans date d’expiration)',
+          licExpiresText: 'Valable jusqu’au',
+          sec4Title: '4. Contrôle à distance en ligne (Activation & Suspension)',
+          sec4Hint: 'Gérez l’activation ou la suspension à distance : soit via un fichier JSON (ex : GitHub Gist), soit en poussant directement vers votre serveur hébergé (/api/vendor/licenses).',
+          remStatusLabel: 'Statut en ligne',
+          remStatusActive: 'active — Débloqué',
+          remStatusTrial: 'trial — En essai',
+          remStatusExpired: 'expired — Expiré (Bloqué)',
+          remStatusSuspended: 'suspended — Suspendu (Bloqué immédiatement)',
+          remTrialDaysLabel: 'Jours d’essai par défaut',
+          remExpiresAtLabel: 'Date expiration ISO (si SUB)',
+          remMessageLabel: 'Message affiché au client (optionnel)',
+          remLicenseCodeLabel: 'Clé LIC1... associée (optionnelle, pour cache hors-ligne)',
+          btnAddToRegistry: 'Mettre à jour l’aperçu JSON (GitHub Gist)',
+          btnCopyRegistryJson: 'Copier le JSON du registre',
+          registryJsonLabel: 'Fichier JSON à publier (GitHub Gist Raw / Hébergement)',
+          remServerPushHint: 'Option serveur central : si vous hébergez votre propre instance serveur avec VENDOR_MASTER_TOKEN, vous pouvez appliquer ce statut en un clic :',
+          remServerUrlLabel: 'URL de votre serveur (ex : https://licences.mondomaine.com)',
+          remMasterTokenLabel: 'Jeton maître serveur (VENDOR_MASTER_TOKEN)',
+          btnPushRemoteServer: 'Appliquer sur le serveur central maintenant',
+          remServerOk: 'Statut mis à jour sur le serveur central avec succès.',
+          remServerMissing: 'Veuillez saisir l’ID Installation, l’URL du serveur et le jeton maître.',
+          remServerErr: 'Erreur serveur :',
           copied: 'Copié !',
           pairValid: 'Paire valide et concordante.',
           pairInvalid: 'La clé privée et la clé publique ne correspondent pas.',
@@ -361,7 +597,7 @@
         },
         ar: {
           title: 'وحدة تحكم الموزع — Gestion Antiquités',
-          subtitle: 'أداة مستقلة بدون إنترنت لإنشاء مفاتيح ECDSA P-256 وتوقيع رموز فك قفل العملاء',
+          subtitle: 'أداة مستقلة بدون إنترنت لإنشاء مفاتيح ECDSA P-256 وتوقيع رموز فك القفل والتراخيص',
           securityNotice: 'سري للموزع فقط: لا تشارك هذه الصفحة ولا المفتاح الخاص (GAPRIV1...) مع أي عميل. استخدم فقط المفتاح العمومي (GAPUB1...) داخل التطبيق أو في إعدادات GitHub.',
           sec1Title: '1. مفاتيح الموزع الرئيسية (ECDSA P-256)',
           sec1Hint: 'أنشئ زوج المفاتيح مرة واحدة واحفظ ملف JSON في مكان آمن، ثم ألصق المفتاح العمومي فقط داخل النسخ المباعة.',
@@ -372,7 +608,7 @@
           btnCopyPub: 'نسخ المفتاح العمومي',
           privKeyLabel: 'المفتاح الخاص السري للموزع (GAPRIV1...)',
           btnVerifyPair: 'التحقق من التطابق',
-          sec2Title: '2. فك قفل حساب عميل (توقيع رمز الطلب CH1...)',
+          sec2Title: '2. فك قفل كلمة مرور العميل (توقيع رمز الطلب CH1...)',
           sec2Hint: 'ألصق رمز CH1... المرسل من العميل (صالح 30 دقيقة)، ثم أنشئ رمز فك القفل الوحيد OK1...',
           challengeLabel: 'رمز طلب العميل (CH1.EDITION.INSTALL_ID.NONCE.EXP)',
           editionLabel: 'الإصدار',
@@ -384,6 +620,44 @@
           unlockReadyTitle: 'رمز فك القفل جاهز للإرسال إلى العميل:',
           btnCopyUnlock: 'نسخ OK1...',
           btnSendWa: 'إرسال عبر واتساب',
+          sec3Title: '3. إنشاء مفتاح ترخيص للعميل (LIC1...) — التفعيل بدون إنترنت',
+          sec3Hint: 'بعد تسديد العميل للرسوم (بعد 7 أيام التجربة)، أدخل معرف التثبيت لإنشاء مفتاح LIC1... موقّع يعمل بدون إنترنت.',
+          licAnyEditionLabel: 'كل الإصدارات (*)',
+          licMultiDeviceLabel: 'مفتاح متعدد الأجهزة (*)',
+          licPlanLabel: 'نوع الترخيص',
+          licPlanFull: 'FULL — ترخيص دائم (مدى الحياة)',
+          licPlanSub: 'SUB — اشتراك بمدة محددة',
+          licPlanExt: 'TRIAL_EXT — تمديد فترة التجربة',
+          licExpiryDateLabel: 'تاريخ الانتهاء',
+          btnGenLicense: 'إنشاء مفتاح الترخيص (LIC1...)',
+          licReadyTitle: 'مفتاح الترخيص الموقّع جاهز للإرسال إلى العميل:',
+          btnCopyLicense: 'نسخ LIC1...',
+          btnApplyLicToRemote: 'إضافة إلى السجل عبر الإنترنت أدناه',
+          errLicFields: 'يرجى إدخال الإصدار ومعرف التثبيت (أو تفعيل خيار متعدد الأجهزة).',
+          errLicDate: 'يرجى اختيار تاريخ انتهاء مستقبلي للاشتراك أو التمديد.',
+          licPermanentText: 'ترخيص دائم (بدون تاريخ انتهاء)',
+          licExpiresText: 'صالح حتى',
+          sec4Title: '4. التحكم عن بُعد عبر الإنترنت (تفعيل وإيقاف فوري)',
+          sec4Hint: 'قم بإدارة التفعيل أو الإيقاف عن بُعد عبر ملف JSON (مثل GitHub Gist) أو عبر خادمك المركزي (/api/vendor/licenses).',
+          remStatusLabel: 'الحالة عبر الإنترنت',
+          remStatusActive: 'active — مفعّل',
+          remStatusTrial: 'trial — في فترة التجربة',
+          remStatusExpired: 'expired — منتهي (مقفول)',
+          remStatusSuspended: 'suspended — موقوف فوراً (مقفول)',
+          remTrialDaysLabel: 'أيام التجربة الافتراضية',
+          remExpiresAtLabel: 'تاريخ الانتهاء ISO (للاشتراك)',
+          remMessageLabel: 'رسالة تظهر للعميل (اختياري)',
+          remLicenseCodeLabel: 'مفتاح LIC1... المرتبط (اختياري للعمل بدون إنترنت)',
+          btnAddToRegistry: 'تحديث معاينة JSON (GitHub Gist)',
+          btnCopyRegistryJson: 'نسخ JSON السجل',
+          registryJsonLabel: 'ملف JSON للنشر عبر الإنترنت',
+          remServerPushHint: 'خيار الخادم المركزي: إذا كان لديك خادم مضبوط بـ VENDOR_MASTER_TOKEN يمكنك تطبيق الحالة مباشرة:',
+          remServerUrlLabel: 'رابط الخادم (مثال: https://licences.domain.com)',
+          remMasterTokenLabel: 'رمز الإدارة الرئيسي (VENDOR_MASTER_TOKEN)',
+          btnPushRemoteServer: 'تطبيق على الخادم المركزي الآن',
+          remServerOk: 'تم تحديث حالة العميل على الخادم المركزي بنجاح.',
+          remServerMissing: 'يرجى إدخال معرف التثبيت ورابط الخادم والرمز الرئيسي.',
+          remServerErr: 'خطأ في الخادم:',
           copied: 'تم النسخ!',
           pairValid: 'المفتاحان متطابقان وصالحان.',
           pairInvalid: 'المفتاح الخاص لا يطابق المفتاح العمومي.',
@@ -399,6 +673,10 @@
 
       let lang = 'fr';
       const el = (id) => document.getElementById(id);
+      const registryState = {
+        defaultTrialDays: 7,
+        clients: {}
+      };
 
       function bytesToB64Url(bytes) {
         let bin = '';
@@ -426,6 +704,17 @@
         }
       }
 
+      function setLicError(msg) {
+        const box = el('licErrorBox');
+        if (!msg) {
+          box.textContent = '';
+          box.classList.remove('show');
+        } else {
+          box.textContent = msg;
+          box.classList.add('show');
+        }
+      }
+
       function applyLang(nextLang) {
         lang = nextLang;
         document.documentElement.lang = lang;
@@ -438,6 +727,24 @@
           if (key && dict[key]) node.textContent = dict[key];
         });
         updateChallengeMeta();
+      }
+
+      function renderRegistryJson() {
+        el('registryJsonOutput').value = JSON.stringify(registryState, null, 2);
+      }
+
+      function setPresetDays(days) {
+        const d = new Date();
+        d.setDate(d.getDate() + days);
+        el('licExpiryDateInput').value = d.toISOString().slice(0, 10);
+      }
+
+      function updateLicPlanVisibility() {
+        const plan = el('licPlanSelect').value;
+        el('licExpiryRow').style.display = plan === 'FULL' ? 'none' : 'block';
+        if (plan !== 'FULL' && !el('licExpiryDateInput').value) {
+          setPresetDays(plan === 'TRIAL_EXT' ? 7 : 30);
+        }
       }
 
       async function computeFingerprint(gapub) {
@@ -539,6 +846,10 @@
           el('installIdInput').value = parts[2].toUpperCase();
           el('nonceInput').value = parts[3].toUpperCase();
           el('expInput').value = parts[4];
+          if (!el('licInstallIdInput').value.trim()) {
+            el('licInstallIdInput').value = parts[2].toUpperCase();
+            el('licEditionInput').value = parts[1].toUpperCase();
+          }
           updateChallengeMeta();
         }
       }
@@ -548,6 +859,23 @@
       el('pubKeyField').addEventListener('input', () => void computeFingerprint(el('pubKeyField').value));
       el('challengeInput').addEventListener('input', parseChallengeText);
       el('expInput').addEventListener('input', updateChallengeMeta);
+      el('licPlanSelect').addEventListener('change', updateLicPlanVisibility);
+      el('licAnyEditionCheck').addEventListener('change', (ev) => {
+        el('licEditionInput').disabled = ev.target.checked;
+        if (ev.target.checked) el('licEditionInput').value = '*';
+        else if (el('licEditionInput').value === '*') el('licEditionInput').value = 'ALPHA';
+      });
+      el('licMultiDeviceCheck').addEventListener('change', (ev) => {
+        el('licInstallIdInput').disabled = ev.target.checked;
+        if (ev.target.checked) el('licInstallIdInput').value = '*';
+        else if (el('licInstallIdInput').value === '*') el('licInstallIdInput').value = '';
+      });
+      document.querySelectorAll('.lic-preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const d = Number(btn.getAttribute('data-days') || '30');
+          setPresetDays(d);
+        });
+      });
 
       el('btnGenKeys').addEventListener('click', async () => {
         setError('');
@@ -705,6 +1033,209 @@
           setTimeout(() => { el('btnCopyUnlock').textContent = I18N[lang].btnCopyUnlock; }, 1800);
         } catch {}
       });
+
+      el('btnGenLicense').addEventListener('click', async () => {
+        setLicError('');
+        el('licOutputBox').classList.remove('show');
+        if (!window.crypto?.subtle) {
+          setLicError(I18N[lang].errWebCrypto);
+          return;
+        }
+
+        const anyEdition = el('licAnyEditionCheck').checked;
+        const edition = anyEdition
+          ? '*'
+          : el('licEditionInput').value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const multiDevice = el('licMultiDeviceCheck').checked;
+        const targetId = multiDevice
+          ? '*'
+          : el('licInstallIdInput').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        const plan = el('licPlanSelect').value;
+
+        if (!edition || !targetId) {
+          setLicError(I18N[lang].errLicFields);
+          return;
+        }
+
+        const issued = Math.floor(Date.now() / 1000);
+        let exp = 0;
+        let expIso = '';
+        if (plan !== 'FULL') {
+          const dateStr = el('licExpiryDateInput').value.trim();
+          const parsedMs = dateStr ? Date.parse(dateStr + 'T23:59:59Z') : NaN;
+          if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+            setLicError(I18N[lang].errLicDate);
+            return;
+          }
+          exp = Math.floor(parsedMs / 1000);
+          expIso = new Date(parsedMs).toISOString();
+        }
+
+        const nonceBytes = crypto.getRandomValues(new Uint8Array(6));
+        const nonce = Array.from(nonceBytes)
+          .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+          .join('');
+
+        try {
+          const privKey = await importPrivateKey(el('privKeyField').value);
+          const canonicalMsg =
+            'GA-LICENSE-V1|' + edition + '|' + targetId + '|' + plan + '|' + exp + '|' + issued + '|' + nonce;
+          const sigBuf = await crypto.subtle.sign(
+            { name: 'ECDSA', hash: 'SHA-256' },
+            privKey,
+            new TextEncoder().encode(canonicalMsg)
+          );
+          const licCode =
+            'LIC1.' +
+            edition +
+            '.' +
+            targetId +
+            '.' +
+            plan +
+            '.' +
+            exp +
+            '.' +
+            issued +
+            '.' +
+            nonce +
+            '.' +
+            bytesToB64Url(new Uint8Array(sigBuf));
+
+          el('licCodeDisplay').textContent = licCode;
+          el('licSummaryMeta').textContent =
+            plan === 'FULL'
+              ? edition + ' · ' + targetId + ' · ' + I18N[lang].licPermanentText
+              : edition + ' · ' + targetId + ' · ' + plan + ' · ' + I18N[lang].licExpiresText + ' ' + el('licExpiryDateInput').value;
+          el('licOutputBox').classList.add('show');
+
+          el('remInstallIdInput').value = targetId;
+          el('remStatusSelect').value = 'active';
+          el('remPlanSelect').value = plan === 'TRIAL_EXT' ? 'SUB' : plan;
+          el('remExpiresAtInput').value = expIso ? expIso.slice(0, 10) : '';
+          el('remLicenseCodeInput').value = licCode;
+
+          const digits = el('clientWhatsappInput').value.replace(/\D+/g, '');
+          const waBtn = el('waLicReplyLink');
+          if (digits.length >= 6) {
+            waBtn.href = 'https://wa.me/' + digits + '?text=' + encodeURIComponent(licCode);
+            waBtn.style.display = 'inline-flex';
+          } else {
+            waBtn.href = '#';
+            waBtn.style.display = 'none';
+          }
+        } catch (e) {
+          setLicError(e instanceof Error ? e.message : I18N[lang].errPrivInvalid);
+        }
+      });
+
+      el('btnCopyLicense').addEventListener('click', async () => {
+        const txt = el('licCodeDisplay').textContent.trim();
+        if (!txt) return;
+        try {
+          await navigator.clipboard.writeText(txt);
+          el('btnCopyLicense').textContent = I18N[lang].copied;
+          setTimeout(() => { el('btnCopyLicense').textContent = I18N[lang].btnCopyLicense; }, 1800);
+        } catch {}
+      });
+
+      function applyEntryToRegistry() {
+        const installId = el('remInstallIdInput').value.trim().toUpperCase();
+        const trialDaysVal = Math.max(1, Math.min(365, Number(el('remTrialDaysInput').value) || 7));
+        registryState.defaultTrialDays = trialDaysVal;
+        if (!installId) {
+          renderRegistryJson();
+          return null;
+        }
+        const status = el('remStatusSelect').value;
+        const plan = el('remPlanSelect').value;
+        const expDate = el('remExpiresAtInput').value.trim();
+        const expiresAt = expDate ? new Date(expDate + 'T23:59:59Z').toISOString() : '';
+        const message = el('remMessageInput').value.trim();
+        const licenseCode = el('remLicenseCodeInput').value.trim();
+
+        const entry = {
+          status: status,
+          plan: plan,
+          updatedAt: new Date().toISOString()
+        };
+        if (expiresAt) entry.expiresAt = expiresAt;
+        if (message) entry.message = message;
+        if (licenseCode) entry.licenseCode = licenseCode;
+
+        registryState.clients[installId] = entry;
+        renderRegistryJson();
+        return { installId, status, plan, expiresAt, message, licenseCode };
+      }
+
+      el('btnApplyLicToRemote').addEventListener('click', () => {
+        applyEntryToRegistry();
+        el('registryJsonOutput').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+
+      el('btnAddToRegistry').addEventListener('click', applyEntryToRegistry);
+
+      el('btnCopyRegistryJson').addEventListener('click', async () => {
+        applyEntryToRegistry();
+        const txt = el('registryJsonOutput').value.trim();
+        if (!txt) return;
+        try {
+          await navigator.clipboard.writeText(txt);
+          el('btnCopyRegistryJson').textContent = I18N[lang].copied;
+          setTimeout(() => { el('btnCopyRegistryJson').textContent = I18N[lang].btnCopyRegistryJson; }, 1800);
+        } catch {}
+      });
+
+      el('btnPushRemoteServer').addEventListener('click', async () => {
+        const fb = el('remServerFeedback');
+        fb.style.display = 'none';
+        const baseUrl = el('remServerUrlInput').value.trim().replace(/\/+$/, '');
+        const token = el('remMasterTokenInput').value.trim();
+        const installId = el('remInstallIdInput').value.trim().toUpperCase();
+
+        if (!baseUrl || !token || !installId) {
+          fb.style.display = 'block';
+          fb.className = 'pill-info status-bad';
+          fb.textContent = I18N[lang].remServerMissing;
+          return;
+        }
+
+        const entry = applyEntryToRegistry();
+        try {
+          const resp = await fetch(baseUrl + '/api/vendor/licenses', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + token
+            },
+            body: JSON.stringify({
+              installId: installId,
+              edition: el('licEditionInput').value.trim().toUpperCase() || 'ALPHA',
+              status: entry.status,
+              plan: entry.plan,
+              expiresAt: entry.expiresAt || '',
+              licenseCode: entry.licenseCode || '',
+              message: entry.message || ''
+            })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            fb.style.display = 'block';
+            fb.className = 'pill-info status-bad';
+            fb.textContent = I18N[lang].remServerErr + ' ' + (data.error || resp.status);
+            return;
+          }
+          fb.style.display = 'block';
+          fb.className = 'pill-info status-ok';
+          fb.textContent = I18N[lang].remServerOk;
+        } catch (e) {
+          fb.style.display = 'block';
+          fb.className = 'pill-info status-bad';
+          fb.textContent = I18N[lang].remServerErr + ' ' + (e instanceof Error ? e.message : 'Network error');
+        }
+      });
+
+      renderRegistryJson();
+      updateLicPlanVisibility();
     })();
   </script>
 </body>

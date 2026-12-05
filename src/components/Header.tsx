@@ -1,6 +1,6 @@
-import { Building2, Camera, RefreshCw, Store, User } from 'lucide-react';
+import { AlertTriangle, Building2, Camera, Clock, RefreshCw, ShieldCheck, Store, User } from 'lucide-react';
 import type { AuthSessionInfo, Language, SyncMode } from '../types';
-import { translations } from '../i18n';
+import { formatNumber, translations } from '../i18n';
 import { AppAntiqueLogo } from './AppLogo';
 import { PWAInstallButton } from './InstallAppModal';
 
@@ -17,6 +17,7 @@ interface HeaderProps {
   onOpenUserSwitcher?: () => void;
   onOpenInstallModal?: () => void;
   onOpenSyncModal?: () => void;
+  onOpenLicenseModal?: () => void;
 }
 
 export function Header({
@@ -32,9 +33,11 @@ export function Header({
   onOpenUserSwitcher,
   onOpenInstallModal,
   onOpenSyncModal,
+  onOpenLicenseModal,
 }: HeaderProps) {
   const t = translations[lang];
   const cleanStoreName = (storeName || '').trim();
+  const license = authInfo?.license;
   const showOperatorBadge =
     Boolean(onOpenUserSwitcher) &&
     Boolean(
@@ -65,6 +68,37 @@ export function Header({
         </button>
 
         <div className="flex min-w-0 items-center gap-2">
+          {license && onOpenLicenseModal && (
+            <button
+              type="button"
+              onClick={onOpenLicenseModal}
+              title={t.licenseGateTitleActive}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                license.status === 'expired' || license.status === 'suspended'
+                  ? 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300'
+                  : license.status === 'licensed_full' || license.status === 'licensed_sub'
+                    ? 'border-[#115E3B]/30 bg-[#ECF7F1] text-[#115E3B] hover:bg-[#DCE7E0] dark:border-[#34D399]/30 dark:bg-[#132B20] dark:text-[#34D399]'
+                    : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-300'
+              }`}
+            >
+              {license.status === 'expired' || license.status === 'suspended' ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              ) : license.status === 'licensed_full' || license.status === 'licensed_sub' ? (
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {license.status === 'suspended'
+                  ? t.licenseBadgeSuspended
+                  : license.status === 'expired'
+                    ? t.licenseBadgeExpired
+                    : license.status === 'licensed_full' || license.status === 'licensed_sub'
+                      ? t.licenseBadgeActive
+                      : `${t.licenseBadgeTrialPrefix} ${formatNumber(license.daysRemaining, lang)}${t.licenseBadgeDaysSuffix}`}
+              </span>
+            </button>
+          )}
           {onOpenSyncModal && (
             <button
               type="button"

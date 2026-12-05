@@ -1,5 +1,7 @@
 declare const __VENDOR_RECOVERY_PUBLIC_KEY__: string;
 declare const __DEFAULT_APP_EDITION__: string;
+declare const __DEFAULT_TRIAL_DAYS__: string;
+declare const __DEFAULT_LICENSE_REMOTE_URL__: string;
 
 export function getBuiltInVendorPublicKey(): string {
   return typeof __VENDOR_RECOVERY_PUBLIC_KEY__ !== 'undefined'
@@ -13,6 +15,36 @@ export function getDefaultAppEdition(): string {
       ? String(__DEFAULT_APP_EDITION__ || '').trim()
       : '';
   return sanitizeEditionLabel(val || 'ALPHA');
+}
+
+export function getBuiltInTrialDays(): number {
+  const raw =
+    typeof __DEFAULT_TRIAL_DAYS__ !== 'undefined'
+      ? Number(String(__DEFAULT_TRIAL_DAYS__ || '').trim())
+      : NaN;
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 365) {
+    return Math.round(raw);
+  }
+  return 7;
+}
+
+export function isSafeHttpLicenseUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function getBuiltInLicenseRemoteUrl(): string {
+  const raw =
+    typeof __DEFAULT_LICENSE_REMOTE_URL__ !== 'undefined'
+      ? String(__DEFAULT_LICENSE_REMOTE_URL__ || '').trim()
+      : '';
+  return isSafeHttpLicenseUrl(raw) ? raw.replace(/\/+$/, '') : '';
 }
 
 export function sanitizeEditionLabel(raw: string): string {
@@ -174,4 +206,129 @@ export function buildSafeWhatsappUrl(rawPhone: string, message: string): string 
   const digits = String(rawPhone || '').replace(/\D+/g, '');
   if (digits.length < 6) return '';
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+}
+
+export type LicenseTokenPlan = 'FULL' | 'SUB' | 'TRIAL_EXT';
+
+export interface ParsedLicenseToken {
+  edition: string;
+  targetId: string;
+  plan: LicenseTokenPlan;
+  exp: number;
+  issued: number;
+  nonce: string;
+  signatureBase64Url: string;
+}
+
+export function buildLicenseCanonicalMessage(params: {
+  edition: string;
+  targetId: string;
+  plan: LicenseTokenPlan;
+  exp: number;
+  issued: number;
+  nonce: string;
+}): string {
+  return `GA-LICENSE-V1|${params.edition}|${params.targetId}|${params.plan}|${params.exp}|${params.issued}|${params.nonce}`;
+}
+
+export function parseVendorLicenseCode(rawCode: string): ParsedLicenseToken | null {
+  const compact = String(rawCode || '').replace(/\s+/g, '').trim();
+  const parts = compact.split('.');
+  if (parts.length !== 8 || parts[0].toUpperCase() !== 'LIC1') return null;
+
+  const rawEdition = parts[1].trim();
+  const edition = rawEdition === '*' ? '*' : sanitizeEditionLabel(rawEdition);
+  const targetId = parts[2].trim().toUpperCase();
+  const plan = parts[3].trim().toUpperCase();
+  const exp = Number(parts[4]);
+  const issued = Number(parts[5]);
+  const nonce = parts[6].trim().toUpperCase();
+  const signatureBase64Url = parts[7];
+
+  if (!edition) return null;
+  if (!(targetId === '*' || /^[A-Z0-9][A-Z0-9-]{6,24}$/.test(targetId))) return null;
+  if (plan !== 'FULL' && plan !== 'SUB' && plan !== 'TRIAL_EXT') return null;
+  if (!Number.isInteger(exp) || exp < 0) return null;
+  if (plan !== 'FULL' && exp <= 0) return null;
+  if (!Number.isInteger(issued) || issued <= 0) return null;
+  if (!/^[A-F0-9]{8,32}$/.test(nonce)) return null;
+  if (!/^[A-Za-z0-9_-]{80,120}$/.test(signatureBase64Url)) return null;
+
+  return {
+    edition,
+    targetId,
+    plan,
+    exp,
+    issued,
+    nonce,
+    signatureBase64Url,
+  };
+}
+
+export async function verifyVendorLicenseCodeWeb(params: {
+  publicKeyInput: string;
+  edition: string;
+  installId: string;
+  licenseCode: string;
+  nowUnix?: number;
+}): Promise<
+  | { ok: true; parsed: ParsedLicenseToken }
+  | {
+      ok: false;
+      reason:
+        | 'FORMAT'
+        | 'NO_KEY'
+        | 'EDITION_MISMATCH'
+        | 'INSTALL_MISMATCH'
+        | 'EXPIRED'
+        | 'INVALID_SIGNATURE';
+    }
+> {
+  const parsed = parseVendorLicenseCode(params.licenseCode);
+  if (!parsed) return { ok: false, reason: 'FORMAT' };
+
+  const pubKey = await importVendorPublicKeyWeb(params.publicKeyInput);
+  if (!pubKey) return { ok: false, reason: 'NO_KEY' };
+
+  const currentEdition = sanitizeEditionLabel(params.edition);
+  if (parsed.edition !== '*' && parsed.edition !== currentEdition) {
+    return { ok: false, reason: 'EDITION_MISMATCH' };
+  }
+
+  const currentInstallId = String(params.installId || '').trim().toUpperCase();
+  if (parsed.targetId !== '*' && parsed.targetId !== currentInstallId) {
+    return { ok: false, reason: 'INSTALL_MISMATCH' };
+  }
+
+  try {
+    const sigBytes = normalizeBase64UrlToBytes(parsed.signatureBase64Url);
+    if (sigBytes.length !== 64) return { ok: false, reason: 'INVALID_SIGNATURE' };
+    const message = buildLicenseCanonicalMessage({
+      edition: parsed.edition,
+      targetId: parsed.targetId,
+      plan: parsed.plan,
+      exp: parsed.exp,
+      issued: parsed.issued,
+      nonce: parsed.nonce,
+    });
+    const encoded = new TextEncoder().encode(message);
+    const verified = await window.crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      pubKey,
+      sigBytes.buffer.slice(
+        sigBytes.byteOffset,
+        sigBytes.byteOffset + sigBytes.byteLength
+      ) as ArrayBuffer,
+      encoded
+    );
+    if (!verified) return { ok: false, reason: 'INVALID_SIGNATURE' };
+
+    const nowUnix = params.nowUnix ?? Math.floor(Date.now() / 1000);
+    if (parsed.exp > 0 && nowUnix > parsed.exp) {
+      return { ok: false, reason: 'EXPIRED' };
+    }
+    return { ok: true, parsed };
+  } catch {
+    return { ok: false, reason: 'INVALID_SIGNATURE' };
+  }
 }

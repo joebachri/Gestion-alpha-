@@ -128,9 +128,11 @@ import {
   saveSupplierGalleryImagesApi,
   saveSupplierPurchaseApi,
   saveWarehouseApi,
+  setLicenseExpiredListener,
   setNextBlSequenceApi,
   setUnauthorizedListener,
   subscribeAnyDataMutated,
+  syncRemoteLicenseApi,
   updateShipmentApi,
 } from './utils/api';
 import { loadSyncConfig, runBidirectionalSync } from './utils/cloudSync';
@@ -173,6 +175,7 @@ import { ExitSlipModal } from './components/ExitSlipModal';
 import { ShipmentModal, type ShipmentInitialLinkContext } from './components/ShipmentModal';
 import { InstallAppModal, OfflineIndicator } from './components/InstallAppModal';
 import { SyncCenterModal } from './components/SyncCenterModal';
+import { LicenseGateModal } from './components/LicenseGateModal';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -272,6 +275,8 @@ export default function App() {
   });
   const qrPosPickHandlerRef = useRef<((product: Product) => void) | null>(null);
   const [logoModalOpen, setLogoModalOpen] = useState(false);
+  const [licenseModalOpen, setLicenseModalOpen] = useState(false);
+  const lastRemoteLicenseSyncRef = useRef(0);
   const [authInfo, setAuthInfo] = useState<AuthSessionInfo | null>(null);
   const [userSwitcherOpen, setUserSwitcherOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -509,10 +514,40 @@ export default function App() {
     setUnauthorizedListener(() => {
       void refreshAuthStatus();
     });
+    setLicenseExpiredListener(() => {
+      void refreshAuthStatus();
+      setLicenseModalOpen(true);
+      showToast(translations[lang].licenseRequiredActionToast, 'warning');
+    });
     return () => {
       setUnauthorizedListener(null);
+      setLicenseExpiredListener(null);
     };
-  }, [refreshAuthStatus]);
+  }, [lang, refreshAuthStatus, showToast]);
+
+  const remoteLicenseUrl = authInfo?.license?.remoteUrl || '';
+  useEffect(() => {
+    if (!remoteLicenseUrl || clientPortalMode) return;
+    const runCheck = () => {
+      const now = Date.now();
+      if (now - lastRemoteLicenseSyncRef.current < 300_000) return;
+      lastRemoteLicenseSyncRef.current = now;
+      void syncRemoteLicenseApi()
+        .then((res) => {
+          if (res?.auth) setAuthInfo(res.auth);
+        })
+        .catch(() => {
+          // keep cached license status when offline
+        });
+    };
+    runCheck();
+    const onOnline = () => {
+      lastRemoteLicenseSyncRef.current = 0;
+      runCheck();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [clientPortalMode, remoteLicenseUrl]);
 
   useEffect(() => {
     void fetchSettings();
@@ -1877,6 +1912,7 @@ export default function App() {
         onOpenUserSwitcher={() => setUserSwitcherOpen(true)}
         onOpenInstallModal={() => setInstallModalOpen(true)}
         onOpenSyncModal={() => setSyncModalOpen(true)}
+        onOpenLicenseModal={() => setLicenseModalOpen(true)}
       />
 
       <main
@@ -2866,6 +2902,29 @@ export default function App() {
         />
       )}
 
+      {authInfo?.license && !clientPortalMode && (
+        <LicenseGateModal
+          isOpen={
+            Boolean(
+              authInfo.license.enforcementActive &&
+                (authInfo.license.status === 'expired' || authInfo.license.status === 'suspended')
+            ) || licenseModalOpen
+          }
+          locked={Boolean(
+            authInfo.license.enforcementActive &&
+              (authInfo.license.status === 'expired' || authInfo.license.status === 'suspended')
+          )}
+          lang={lang}
+          storeName={settings.storeName}
+          authInfo={authInfo}
+          onUpdated={async (next) => {
+            setAuthInfo(next);
+            await refreshAllBusinessData();
+          }}
+          onClose={() => setLicenseModalOpen(false)}
+        />
+      )}
+
       <LogoModal
         isOpen={logoModalOpen}
         lang={lang}
@@ -2912,6 +2971,7 @@ export default function App() {
         onRestoreBackupZip={handleRestoreBackupZip}
         onMergeBackupZip={handleMergeBackupZip}
         onOpenSyncModal={() => setSyncModalOpen(true)}
+        onOpenLicenseModal={() => setLicenseModalOpen(true)}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
       />

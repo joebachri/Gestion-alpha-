@@ -28,6 +28,7 @@ import type {
   InventoryAdjustmentPayload,
   InventorySummary,
   Language,
+  LicenseInfo,
   MetaAuthStatus,
   PaymentInstrument,
   PaymentInstrumentPayload,
@@ -119,7 +120,9 @@ import {
   localClearSecurityEvents,
   localClearSecurityLockouts,
   localCreateVendorChallenge,
+  localActivateLicense,
   localGetAuthStatus,
+  localGetLicenseStatus,
   localGetProductDigitalFile,
   localGetProductDigitalFileByQr,
   localGetSecurityOverview,
@@ -167,6 +170,7 @@ import {
   localApplyMergedSyncPayload,
   localCollectSyncSnapshot,
   localMergeFullBackupZip,
+  localSyncRemoteLicense,
   subscribeLocalDataMutated,
 } from './storage';
 import { getExchangeRates, setExchangeRates } from './currency';
@@ -206,6 +210,8 @@ function emitApiMutation(): void {
 let inMemoryAuthToken = '';
 let authUnauthorizedListener: (() => void) | null = null;
 let lastUnauthorizedNotifyAt = 0;
+let licenseExpiredListener: ((code: 'LICENSE_EXPIRED' | 'LICENSE_SUSPENDED') => void) | null = null;
+let lastLicenseNotifyAt = 0;
 
 export function setAuthToken(token: string): void {
   inMemoryAuthToken = (token || '').trim();
@@ -217,6 +223,31 @@ export function getAuthToken(): string {
 
 export function setUnauthorizedListener(listener: (() => void) | null): void {
   authUnauthorizedListener = listener;
+}
+
+let licenseWindowBridgeBound = false;
+
+export function setLicenseExpiredListener(
+  listener: ((code: 'LICENSE_EXPIRED' | 'LICENSE_SUSPENDED') => void) | null
+): void {
+  licenseExpiredListener = listener;
+  if (typeof window !== 'undefined' && !licenseWindowBridgeBound) {
+    licenseWindowBridgeBound = true;
+    window.addEventListener('ga-license-expired', (ev) => {
+      const detail = (ev as CustomEvent<{ code?: 'LICENSE_EXPIRED' | 'LICENSE_SUSPENDED' }>)?.detail;
+      notifyLicenseExpired(
+        detail?.code === 'LICENSE_SUSPENDED' ? 'LICENSE_SUSPENDED' : 'LICENSE_EXPIRED'
+      );
+    });
+  }
+}
+
+export function notifyLicenseExpired(code: 'LICENSE_EXPIRED' | 'LICENSE_SUSPENDED'): void {
+  const now = Date.now();
+  if (now - lastLicenseNotifyAt > 1000) {
+    lastLicenseNotifyAt = now;
+    licenseExpiredListener?.(code);
+  }
 }
 
 export async function apiFetch(input: string, init?: RequestInit): Promise<globalThis.Response> {
@@ -245,6 +276,16 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
     if (now - lastUnauthorizedNotifyAt > 1000) {
       lastUnauthorizedNotifyAt = now;
       authUnauthorizedListener?.();
+    }
+  }
+  if (res.status === 402) {
+    try {
+      const cloned = res.clone();
+      const body = (await cloned.json()) as { error?: string };
+      const code = body?.error === 'LICENSE_SUSPENDED' ? 'LICENSE_SUSPENDED' : 'LICENSE_EXPIRED';
+      notifyLicenseExpired(code);
+    } catch {
+      notifyLicenseExpired('LICENSE_EXPIRED');
     }
   }
   const method = (init?.method || 'GET').toUpperCase();
@@ -470,6 +511,8 @@ export async function updateVendorRecoveryConfigApi(payload: {
   publicKey?: string;
   edition?: string;
   supportWhatsapp?: string;
+  remoteLicenseUrl?: string;
+  trialDays?: number;
 }): Promise<{ ok: true; auth: AuthSessionInfo }> {
   if (isNative()) {
     return localUpdateVendorConfig(payload);
@@ -481,6 +524,60 @@ export async function updateVendorRecoveryConfigApi(payload: {
   });
   await throwIfHttpError(res, 'VENDOR_CONFIG_FAILED');
   return (await res.json()) as { ok: true; auth: AuthSessionInfo };
+}
+
+export async function fetchLicenseStatusApi(): Promise<{ ok: true; license: LicenseInfo }> {
+  if (isNative()) {
+    return localGetLicenseStatus();
+  }
+  try {
+    const res = await apiFetch('/api/license/status', { cache: 'no-store' });
+    if (!res.ok) throw new Error('LICENSE_STATUS_FAILED');
+    return (await res.json()) as { ok: true; license: LicenseInfo };
+  } catch {
+    return localGetLicenseStatus();
+  }
+}
+
+export async function activateLicenseCodeApi(
+  licenseCode: string
+): Promise<{ ok: true; license: LicenseInfo; auth: AuthSessionInfo }> {
+  if (isNative()) {
+    return localActivateLicense(licenseCode);
+  }
+  const res = await apiFetch('/api/license/activate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ licenseCode }),
+  });
+  await throwIfHttpError(res, 'LICENSE_ACTIVATION_FAILED');
+  return (await res.json()) as { ok: true; license: LicenseInfo; auth: AuthSessionInfo };
+}
+
+export async function syncRemoteLicenseApi(): Promise<{
+  ok: true;
+  reachable: boolean;
+  license: LicenseInfo;
+  auth: AuthSessionInfo;
+}> {
+  if (isNative()) {
+    return localSyncRemoteLicense();
+  }
+  try {
+    const res = await apiFetch('/api/license/sync-check', {
+      method: 'POST',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error('LICENSE_SYNC_FAILED');
+    return (await res.json()) as {
+      ok: true;
+      reachable: boolean;
+      license: LicenseInfo;
+      auth: AuthSessionInfo;
+    };
+  } catch {
+    return localSyncRemoteLicense();
+  }
 }
 
 export async function loginUserApi(payload: {

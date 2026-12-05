@@ -97,6 +97,7 @@ interface LogoModalProps {
   onRestoreBackupZip?: (file: File) => Promise<void>;
   onMergeBackupZip?: (file: File) => Promise<void>;
   onOpenSyncModal?: () => void;
+  onOpenLicenseModal?: () => void;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
 }
@@ -146,6 +147,7 @@ export function LogoModal({
   onRestoreBackupZip,
   onMergeBackupZip,
   onOpenSyncModal,
+  onOpenLicenseModal,
   onClose,
   onSave,
 }: LogoModalProps) {
@@ -815,6 +817,10 @@ export function LogoModal({
                   onRefreshAuth={onRefreshAuth || (async () => {})}
                   onNotify={onNotify}
                   onShowRecoveryKey={(k) => setIssuedRecoveryKey(k)}
+                  onOpenLicenseModal={() => {
+                    onClose();
+                    onOpenLicenseModal?.();
+                  }}
                 />
               ) : activeTab === 'general' ? (
                 <>

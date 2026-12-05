@@ -33,6 +33,9 @@ import type {
   InventoryAdjustmentPayload,
   InventorySummary,
   Language,
+  LicenseInfo,
+  LicensePlanKind,
+  LicenseStatusKind,
   PaymentInstrument,
   PaymentInstrumentPayload,
   PaymentInstrumentStatus,
@@ -85,10 +88,14 @@ import type {
 } from '../types';
 import {
   computeVendorPublicKeyFingerprintWeb,
+  getBuiltInLicenseRemoteUrl,
+  getBuiltInTrialDays,
   getBuiltInVendorPublicKey,
   getDefaultAppEdition,
+  isSafeHttpLicenseUrl,
   normalizeVendorPublicKeyStorageString,
   sanitizeEditionLabel,
+  verifyVendorLicenseCodeWeb,
   verifyVendorUnlockCodeWeb,
 } from './vendorRecoveryCrypto';
 import {
@@ -652,6 +659,7 @@ export async function localListProducts(
   query: string
 ): Promise<{ products: Product[]; summary: InventorySummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await ensureSeeded(db);
   const all = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -719,6 +727,7 @@ function ensureUniqueCustomCode(
 
 export async function localCreateProduct(payload: ProductPayload): Promise<Product> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await ensureSeeded(db);
   const all = await getAllFromStore<Product>(db, STORE_PRODUCTS);
   const defWh = await ensureDefaultLocalWarehouse(db);
@@ -804,6 +813,7 @@ export async function localCreateProduct(payload: ProductPayload): Promise<Produ
 
 export async function localUpdateProduct(id: string, payload: ProductPayload): Promise<Product> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await ensureSeeded(db);
   const all = await getAllFromStore<Product>(db, STORE_PRODUCTS);
   const existing = all.find((p) => p.id === id);
@@ -909,6 +919,7 @@ export async function localImportProducts(
   mode: ExcelImportMode = 'skip'
 ): Promise<ExcelImportResult> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await ensureSeeded(db);
   const all = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
@@ -1069,6 +1080,7 @@ export async function localImportProducts(
 
 export async function localDeleteProduct(id: string): Promise<void> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await deleteFromStore(db, STORE_PRODUCTS, id);
 }
 
@@ -1230,6 +1242,7 @@ export async function localGetSettings(): Promise<ShopSettings> {
 
 export async function localSaveSettings(settings: ShopSettings): Promise<ShopSettings> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await putInStore(db, STORE_SETTINGS, { key: 'customLogo', value: settings.customLogo ?? '' });
   if (typeof settings.storeName === 'string') {
     await putInStore(db, STORE_SETTINGS, {
@@ -1439,6 +1452,7 @@ export async function localListCustomers(
 
 export async function localCreateCustomer(payload: CustomerPayload): Promise<Customer> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const all = await getAllFromStore<Customer>(db, STORE_CUSTOMERS);
   const now = new Date().toISOString();
   const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -1481,6 +1495,7 @@ export async function localCreateCustomer(payload: CustomerPayload): Promise<Cus
 
 export async function localUpdateCustomer(id: string, payload: CustomerPayload): Promise<Customer> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getFromStore<Customer>(db, STORE_CUSTOMERS, id);
   if (!existing) throw new Error('Customer not found');
   const creditLimitMad =
@@ -1550,6 +1565,7 @@ export async function localUpdateCustomer(id: string, payload: CustomerPayload):
 
 export async function localDeleteCustomer(id: string): Promise<void> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await deleteFromStore(db, STORE_CUSTOMERS, id);
 }
 
@@ -1558,6 +1574,7 @@ export async function localAddPurchase(
   payload: CustomerPurchasePayload
 ): Promise<Customer> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getFromStore<Customer>(db, STORE_CUSTOMERS, customerId);
   if (!existing) throw new Error('Customer not found');
   const now = new Date().toISOString();
@@ -2285,6 +2302,7 @@ export async function localConvertBlToInvoice(invoiceId: string): Promise<PosInv
 
 export async function localMarkInvoicePrinted(invoiceId: string): Promise<PosInvoice> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, invoiceId);
   if (!inv) throw new Error('Invoice not found');
   const updated: PosInvoice = {
@@ -2297,6 +2315,7 @@ export async function localMarkInvoicePrinted(invoiceId: string): Promise<PosInv
 
 export async function localDeletePosSale(invoiceId: string): Promise<void> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const inv = await getFromStore<PosInvoice>(db, STORE_INVOICES, invoiceId);
   if (!inv) return;
   await deleteFromStore(db, STORE_INVOICES, invoiceId);
@@ -2410,6 +2429,7 @@ export async function localCreatePaymentInstrument(
   payload: PaymentInstrumentPayload
 ): Promise<{ instrument: PaymentInstrument; summary: PaymentPortfolioSummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const now = new Date().toISOString();
   const recDate = (payload.receiptDate || '').trim() || now.slice(0, 10);
   const dueDate = (payload.dueDate || '').trim() || recDate;
@@ -2503,6 +2523,7 @@ export async function localListWarehouses(): Promise<{ warehouses: Warehouse[] }
 
 export async function localCreateWarehouse(payload: WarehousePayload): Promise<Warehouse> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const all = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
   const now = new Date().toISOString();
   const id = crypto.randomUUID ? crypto.randomUUID() : `wh-${Date.now()}`;
@@ -2644,6 +2665,7 @@ export async function localListSuppliers(
 
 export async function localCreateSupplier(payload: SupplierPayload): Promise<Supplier> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const all = await getAllFromStore<Supplier>(db, STORE_SUPPLIERS);
   const now = new Date().toISOString();
   const id = crypto.randomUUID ? crypto.randomUUID() : `sup-${Date.now()}`;
@@ -2699,6 +2721,7 @@ export async function localAddSupplierPurchase(
   payload: SupplierPurchasePayload
 ): Promise<Supplier> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getFromStore<Supplier>(db, STORE_SUPPLIERS, supplierId);
   if (!existing) throw new Error('Supplier not found');
   const now = new Date().toISOString();
@@ -2853,6 +2876,7 @@ export async function localCreateAdjustment(
   payload: InventoryAdjustmentPayload
 ): Promise<{ adjustment: InventoryAdjustment; summary: InventorySummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   const product = allProducts.find((p) => p.id === payload.productId);
   if (!product) throw new Error('Product not found');
@@ -3045,6 +3069,18 @@ export async function localExportFullBackupZip(options?: {
     'vendor_active_challenge_hash',
     'vendor_active_challenge_exp',
     'vendor_active_challenge_edition',
+    'license_trial_started_at',
+    'license_trial_last_seen_at',
+    'license_trial_days',
+    'license_offline_token',
+    'license_activated_at',
+    'license_remote_url',
+    'license_remote_status',
+    'license_remote_plan',
+    'license_remote_expires_at',
+    'license_remote_message',
+    'license_remote_checked_at',
+    'license_remote_trial_days',
   ]);
   const rawShopSettings = rawShopSettingsAll.filter(
     (entry) => !LOCAL_SENSITIVE_SETTING_KEYS.has(entry.key)
@@ -3140,6 +3176,18 @@ export async function localRestoreFullBackupZip(
     'vendor_active_challenge_exp',
     'vendor_active_challenge_edition',
     'security_policy',
+    'license_trial_started_at',
+    'license_trial_last_seen_at',
+    'license_trial_days',
+    'license_offline_token',
+    'license_activated_at',
+    'license_remote_url',
+    'license_remote_status',
+    'license_remote_plan',
+    'license_remote_expires_at',
+    'license_remote_message',
+    'license_remote_checked_at',
+    'license_remote_trial_days',
   ] as const;
   const LOCAL_PRESERVED_SET = new Set<string>(LOCAL_PRESERVED_SECURITY_KEYS);
   const existingSettings = await getAllFromStore<{ key: string; value: string }>(
@@ -3312,6 +3360,7 @@ export async function localCreatePurchaseOrder(
   payload: PurchaseOrderPayload
 ): Promise<{ purchaseOrder: PurchaseOrder }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<PurchaseOrder>(db, STORE_PURCHASE_ORDERS);
   const now = new Date().toISOString();
   const orderDate = (payload.orderDate || now.slice(0, 10)).trim();
@@ -3417,6 +3466,7 @@ export async function localCreateEntrySlip(
   payload: EntrySlipPayload
 ): Promise<{ entrySlip: EntrySlip }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS);
   const now = new Date().toISOString();
   const entryDate = (payload.entryDate || now.slice(0, 10)).trim();
@@ -3485,6 +3535,7 @@ export async function localCreateExitSlip(
   payload: ExitSlipPayload
 ): Promise<{ exitSlip: ExitSlip; summary: InventorySummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
   const existing = await getAllFromStore<ExitSlip>(db, STORE_EXIT_SLIPS);
@@ -3555,6 +3606,7 @@ export async function localCreateCashVoucher(
   payload: CashVoucherPayload
 ): Promise<{ cashVoucher: CashVoucher }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<CashVoucher>(db, STORE_CASH_VOUCHERS);
   const now = new Date().toISOString();
   const voucherDate = (payload.voucherDate || now.slice(0, 10)).trim();
@@ -3605,6 +3657,7 @@ export async function localCreateCreditSlip(
   payload: CreditSlipPayload
 ): Promise<{ creditSlip: CreditSlip; summary: InventorySummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const customer = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
   if (!customer) throw new Error('Customer not found');
 
@@ -3703,6 +3756,7 @@ export async function localConvertCreditSlipsToInvoice(payload: {
   notes?: string;
 }): Promise<{ invoice: PosInvoice; creditSlips: CreditSlip[] }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const customer = await getFromStore<Customer>(db, STORE_CUSTOMERS, payload.customerId);
   if (!customer) throw new Error('Customer not found');
   const allSlips = await getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS);
@@ -3828,6 +3882,7 @@ export async function localCreateSalesQuote(
   payload: SalesQuotePayload
 ): Promise<{ salesQuote: SalesQuote }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES);
   const now = new Date().toISOString();
   const quoteDate = (payload.quoteDate || now.slice(0, 10)).trim();
@@ -3894,6 +3949,7 @@ export async function localCreateReturnSlip(
   payload: ReturnSlipPayload
 ): Promise<{ returnSlip: ReturnSlip; summary: InventorySummary }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS);
   const allProducts = (await getAllFromStore<Product>(db, STORE_PRODUCTS)).map(normalizeProductRecord);
   const returnType: ReturnSlipType =
@@ -4074,6 +4130,7 @@ export async function localCreateShipment(
   payload: ShipmentPayload
 ): Promise<{ shipment: Shipment }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<Shipment>(db, STORE_SHIPMENTS);
   const now = new Date().toISOString();
   const shippingDate = (payload.shippingDate || now.slice(0, 10)).trim();
@@ -4172,6 +4229,7 @@ export async function localUpdateShipment(
   payload: Partial<ShipmentPayload>
 ): Promise<{ shipment: Shipment }> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getFromStore<Shipment>(db, STORE_SHIPMENTS, id);
   if (!existing) throw new Error('Shipment not found');
   const now = new Date().toISOString();
@@ -4218,6 +4276,7 @@ export async function localUpdateShipment(
 
 export async function localDeleteShipment(id: string): Promise<void> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   await deleteFromStore(db, STORE_SHIPMENTS, id);
 }
 
@@ -4385,6 +4444,498 @@ function safeEqualHexLocal(a: string, b: string): boolean {
   return diff === 0;
 }
 
+const LICENSE_LOCAL_MIRROR_KEY = 'ga_license_mirror_v1';
+
+interface LocalLicenseMirror {
+  trialStartedAt?: string;
+  lastSeenAt?: string;
+  offlineToken?: string;
+  activatedAt?: string;
+}
+
+function readLocalLicenseMirror(): LocalLicenseMirror {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(LICENSE_LOCAL_MIRROR_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as LocalLicenseMirror;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalLicenseMirror(next: LocalLicenseMirror): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(LICENSE_LOCAL_MIRROR_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function getLocalSettingValue(db: IDBDatabase, key: string): Promise<string> {
+  const rec = await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, key);
+  return typeof rec?.value === 'string' ? rec.value : '';
+}
+
+async function getLocalEffectiveLicenseRemoteInfo(
+  db: IDBDatabase
+): Promise<{ url: string; pinnedByEnv: boolean }> {
+  const builtIn = getBuiltInLicenseRemoteUrl();
+  if (builtIn) return { url: builtIn, pinnedByEnv: true };
+  const stored = (await getLocalSettingValue(db, 'license_remote_url')).trim();
+  return {
+    url: stored && isSafeHttpLicenseUrl(stored) ? stored.replace(/\/+$/, '') : '',
+    pinnedByEnv: false,
+  };
+}
+
+async function getLocalEffectiveTrialDays(db: IDBDatabase): Promise<number> {
+  const builtIn = getBuiltInTrialDays();
+  const remoteDays = Number((await getLocalSettingValue(db, 'license_remote_trial_days')) || '0');
+  if (Number.isFinite(remoteDays) && remoteDays >= 1 && remoteDays <= 365) {
+    return Math.round(remoteDays);
+  }
+  const stored = Number((await getLocalSettingValue(db, 'license_trial_days')) || '0');
+  if (Number.isFinite(stored) && stored >= 1 && stored <= 365) {
+    return Math.round(stored);
+  }
+  return builtIn;
+}
+
+async function evaluateLocalLicenseState(
+  db: IDBDatabase,
+  externalNowMs?: number
+): Promise<LicenseInfo> {
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  const remoteUrlInfo = await getLocalEffectiveLicenseRemoteInfo(db);
+  const trialDays = await getLocalEffectiveTrialDays(db);
+  const mirror = readLocalLicenseMirror();
+
+  const wallNowMs =
+    externalNowMs && Number.isFinite(externalNowMs) ? externalNowMs : Date.now();
+
+  const idbStartRaw = (await getLocalSettingValue(db, 'license_trial_started_at')).trim();
+  const mirrorStartRaw = (mirror.trialStartedAt || '').trim();
+  const idbStartMs = idbStartRaw && !Number.isNaN(Date.parse(idbStartRaw)) ? Date.parse(idbStartRaw) : 0;
+  const mirrorStartMs =
+    mirrorStartRaw && !Number.isNaN(Date.parse(mirrorStartRaw)) ? Date.parse(mirrorStartRaw) : 0;
+
+  let trialStartedMs = wallNowMs;
+  if (idbStartMs > 0 && mirrorStartMs > 0) {
+    trialStartedMs = Math.min(idbStartMs, mirrorStartMs);
+  } else if (idbStartMs > 0) {
+    trialStartedMs = idbStartMs;
+  } else if (mirrorStartMs > 0) {
+    trialStartedMs = mirrorStartMs;
+  }
+  const trialStartedIso = new Date(trialStartedMs).toISOString();
+  if (idbStartRaw !== trialStartedIso) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_trial_started_at',
+      value: trialStartedIso,
+    });
+  }
+
+  const idbLastRaw = (await getLocalSettingValue(db, 'license_trial_last_seen_at')).trim();
+  const mirrorLastRaw = (mirror.lastSeenAt || '').trim();
+  const idbLastMs = idbLastRaw && !Number.isNaN(Date.parse(idbLastRaw)) ? Date.parse(idbLastRaw) : 0;
+  const mirrorLastMs =
+    mirrorLastRaw && !Number.isNaN(Date.parse(mirrorLastRaw)) ? Date.parse(mirrorLastRaw) : 0;
+  const lastSeenMs = Math.max(idbLastMs, mirrorLastMs);
+  const clockTampered = lastSeenMs > 0 && wallNowMs < lastSeenMs - 3_600_000;
+  const effectiveNowMs = Math.max(wallNowMs, lastSeenMs, trialStartedMs);
+  const effectiveNowIso = new Date(effectiveNowMs).toISOString();
+
+  if (effectiveNowMs > idbLastMs + 30_000 || !idbLastRaw) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_trial_last_seen_at',
+      value: effectiveNowIso,
+    });
+  }
+
+  const storedOfflineToken =
+    (await getLocalSettingValue(db, 'license_offline_token')).trim() ||
+    (mirror.offlineToken || '').trim();
+  const activatedAtStored =
+    (await getLocalSettingValue(db, 'license_activated_at')).trim() ||
+    (mirror.activatedAt || '').trim();
+
+  if (storedOfflineToken && !(await getLocalSettingValue(db, 'license_offline_token')).trim()) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_offline_token',
+      value: storedOfflineToken,
+    });
+  }
+
+  writeLocalLicenseMirror({
+    trialStartedAt: trialStartedIso,
+    lastSeenAt: effectiveNowIso,
+    offlineToken: storedOfflineToken || undefined,
+    activatedAt: activatedAtStored || undefined,
+  });
+
+  const effectiveNowUnix = Math.floor(effectiveNowMs / 1000);
+  const enforcementActive = Boolean(vendorInfo.normalizedPublicKey || remoteUrlInfo.url);
+  const baseTrialEndsMs = trialStartedMs + trialDays * 86_400_000;
+
+  const remoteStatusRaw = (await getLocalSettingValue(db, 'license_remote_status'))
+    .trim()
+    .toLowerCase();
+  const remoteStatus: LicenseInfo['remoteStatus'] =
+    remoteStatusRaw === 'active' ||
+    remoteStatusRaw === 'trial' ||
+    remoteStatusRaw === 'suspended' ||
+    remoteStatusRaw === 'expired' ||
+    remoteStatusRaw === 'unreachable'
+      ? remoteStatusRaw
+      : '';
+  const remotePlanRaw = (await getLocalSettingValue(db, 'license_remote_plan')).trim().toUpperCase();
+  const remoteExpiresAt = (await getLocalSettingValue(db, 'license_remote_expires_at')).trim();
+  const remoteMessage = (await getLocalSettingValue(db, 'license_remote_message')).trim();
+  const remoteLastCheckedAt = (await getLocalSettingValue(db, 'license_remote_checked_at')).trim();
+
+  let offlineCheck: Awaited<ReturnType<typeof verifyVendorLicenseCodeWeb>> | null = null;
+  if (storedOfflineToken && vendorInfo.normalizedPublicKey) {
+    offlineCheck = await verifyVendorLicenseCodeWeb({
+      publicKeyInput: vendorInfo.normalizedPublicKey,
+      edition: vendorInfo.edition,
+      installId: vendorInfo.installId,
+      licenseCode: storedOfflineToken,
+      nowUnix: effectiveNowUnix,
+    });
+  }
+
+  if (enforcementActive && remoteStatus === 'suspended') {
+    return {
+      enforcementActive,
+      status: 'suspended',
+      plan: 'TRIAL',
+      mode: remoteUrlInfo.url ? (offlineCheck?.ok ? 'combined' : 'online_remote') : 'trial',
+      installId: vendorInfo.installId,
+      edition: vendorInfo.edition,
+      trialDays,
+      trialStartedAt: trialStartedIso,
+      trialEndsAt: new Date(baseTrialEndsMs).toISOString(),
+      daysRemaining: 0,
+      hoursRemaining: 0,
+      expiresAt: '',
+      activatedAt: activatedAtStored,
+      remoteUrl: remoteUrlInfo.url,
+      remoteUrlPinnedByEnv: remoteUrlInfo.pinnedByEnv,
+      remoteStatus,
+      remoteMessage,
+      remoteLastCheckedAt,
+      clockTampered,
+      supportWhatsapp: vendorInfo.supportWhatsapp,
+      publicKeyConfigured: Boolean(vendorInfo.normalizedPublicKey),
+    };
+  }
+
+  if (offlineCheck?.ok && (offlineCheck.parsed.plan === 'FULL' || offlineCheck.parsed.plan === 'SUB')) {
+    const expMs = offlineCheck.parsed.exp > 0 ? offlineCheck.parsed.exp * 1000 : 0;
+    const remMs = expMs > 0 ? Math.max(0, expMs - effectiveNowMs) : 0;
+    return {
+      enforcementActive,
+      status: offlineCheck.parsed.plan === 'FULL' ? 'licensed_full' : 'licensed_sub',
+      plan: offlineCheck.parsed.plan,
+      mode: remoteUrlInfo.url ? 'combined' : 'offline_code',
+      installId: vendorInfo.installId,
+      edition: vendorInfo.edition,
+      trialDays,
+      trialStartedAt: trialStartedIso,
+      trialEndsAt: new Date(baseTrialEndsMs).toISOString(),
+      daysRemaining: offlineCheck.parsed.plan === 'FULL' ? 9999 : Math.ceil(remMs / 86_400_000),
+      hoursRemaining: offlineCheck.parsed.plan === 'FULL' ? 99999 : Math.ceil(remMs / 3_600_000),
+      expiresAt: expMs > 0 ? new Date(expMs).toISOString() : '',
+      activatedAt: activatedAtStored || new Date(offlineCheck.parsed.issued * 1000).toISOString(),
+      licenseNonce: offlineCheck.parsed.nonce,
+      remoteUrl: remoteUrlInfo.url,
+      remoteUrlPinnedByEnv: remoteUrlInfo.pinnedByEnv,
+      remoteStatus,
+      remoteMessage,
+      remoteLastCheckedAt,
+      clockTampered,
+      supportWhatsapp: vendorInfo.supportWhatsapp,
+      publicKeyConfigured: Boolean(vendorInfo.normalizedPublicKey),
+    };
+  }
+
+  if (remoteUrlInfo.url && remoteStatus === 'active') {
+    const remoteExpMs =
+      remoteExpiresAt && !Number.isNaN(Date.parse(remoteExpiresAt)) ? Date.parse(remoteExpiresAt) : 0;
+    const checkedMs =
+      remoteLastCheckedAt && !Number.isNaN(Date.parse(remoteLastCheckedAt))
+        ? Date.parse(remoteLastCheckedAt)
+        : effectiveNowMs;
+    const graceValid = effectiveNowMs - checkedMs <= 7 * 86_400_000;
+    const notExpired = !remoteExpMs || effectiveNowMs < remoteExpMs;
+    if (graceValid && notExpired) {
+      const plan: LicensePlanKind = remotePlanRaw === 'SUB' || remoteExpMs > 0 ? 'SUB' : 'FULL';
+      const remMs = remoteExpMs > 0 ? Math.max(0, remoteExpMs - effectiveNowMs) : 0;
+      return {
+        enforcementActive,
+        status: plan === 'FULL' ? 'licensed_full' : 'licensed_sub',
+        plan,
+        mode: 'online_remote',
+        installId: vendorInfo.installId,
+        edition: vendorInfo.edition,
+        trialDays,
+        trialStartedAt: trialStartedIso,
+        trialEndsAt: new Date(baseTrialEndsMs).toISOString(),
+        daysRemaining: plan === 'FULL' ? 9999 : Math.ceil(remMs / 86_400_000),
+        hoursRemaining: plan === 'FULL' ? 99999 : Math.ceil(remMs / 3_600_000),
+        expiresAt: remoteExpMs > 0 ? new Date(remoteExpMs).toISOString() : '',
+        activatedAt: activatedAtStored || remoteLastCheckedAt || new Date(effectiveNowMs).toISOString(),
+        remoteUrl: remoteUrlInfo.url,
+        remoteUrlPinnedByEnv: remoteUrlInfo.pinnedByEnv,
+        remoteStatus,
+        remoteMessage,
+        remoteLastCheckedAt,
+        clockTampered,
+        supportWhatsapp: vendorInfo.supportWhatsapp,
+        publicKeyConfigured: Boolean(vendorInfo.normalizedPublicKey),
+      };
+    }
+  }
+
+  const extMs =
+    offlineCheck?.ok && offlineCheck.parsed.plan === 'TRIAL_EXT'
+      ? offlineCheck.parsed.exp * 1000
+      : 0;
+  const effectiveTrialEndsMs = Math.max(baseTrialEndsMs, extMs);
+  const remainingMs = Math.max(0, effectiveTrialEndsMs - effectiveNowMs);
+  const trialExpired = remoteStatus === 'expired' || clockTampered || remainingMs <= 0;
+
+  let status: LicenseStatusKind;
+  if (!enforcementActive) {
+    status = 'unconfigured';
+  } else if (trialExpired) {
+    status = 'expired';
+  } else {
+    status = 'trial';
+  }
+
+  return {
+    enforcementActive,
+    status,
+    plan: extMs > baseTrialEndsMs ? 'TRIAL_EXT' : 'TRIAL',
+    mode: remoteUrlInfo.url && vendorInfo.normalizedPublicKey ? 'combined' : 'trial',
+    installId: vendorInfo.installId,
+    edition: vendorInfo.edition,
+    trialDays,
+    trialStartedAt: trialStartedIso,
+    trialEndsAt: new Date(effectiveTrialEndsMs).toISOString(),
+    daysRemaining: trialExpired ? 0 : Math.max(1, Math.ceil(remainingMs / 86_400_000)),
+    hoursRemaining: trialExpired ? 0 : Math.max(1, Math.ceil(remainingMs / 3_600_000)),
+    expiresAt: new Date(effectiveTrialEndsMs).toISOString(),
+    activatedAt: '',
+    remoteUrl: remoteUrlInfo.url,
+    remoteUrlPinnedByEnv: remoteUrlInfo.pinnedByEnv,
+    remoteStatus,
+    remoteMessage,
+    remoteLastCheckedAt,
+    clockTampered,
+    supportWhatsapp: vendorInfo.supportWhatsapp,
+    publicKeyConfigured: Boolean(vendorInfo.normalizedPublicKey),
+  };
+}
+
+async function assertLocalLicenseWritable(db: IDBDatabase): Promise<void> {
+  const license = await evaluateLocalLicenseState(db);
+  if (license.enforcementActive && (license.status === 'suspended' || license.status === 'expired')) {
+    const code = license.status === 'suspended' ? 'LICENSE_SUSPENDED' : 'LICENSE_EXPIRED';
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ga-license-expired', { detail: { code } }));
+    }
+    throw new Error(code);
+  }
+}
+
+export async function localGetLicenseStatus(): Promise<{ ok: true; license: LicenseInfo }> {
+  const db = await openDb();
+  const license = await evaluateLocalLicenseState(db);
+  return { ok: true, license };
+}
+
+export async function localActivateLicense(
+  licenseCode: string
+): Promise<{ ok: true; license: LicenseInfo; auth: AuthSessionInfo }> {
+  const db = await openDb();
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  if (!vendorInfo.normalizedPublicKey) {
+    throw new Error('VENDOR_RECOVERY_NOT_CONFIGURED');
+  }
+  const compact = String(licenseCode || '').replace(/\s+/g, '').trim();
+  const preState = await evaluateLocalLicenseState(db);
+  const nowUnix = Math.floor(
+    Math.max(Date.now(), Date.parse(preState.trialStartedAt) || Date.now()) / 1000
+  );
+  const verification = await verifyVendorLicenseCodeWeb({
+    publicKeyInput: vendorInfo.normalizedPublicKey,
+    edition: vendorInfo.edition,
+    installId: vendorInfo.installId,
+    licenseCode: compact,
+    nowUnix,
+  });
+
+  if (!verification.ok) {
+    const errMap: Record<typeof verification.reason, string> = {
+      FORMAT: 'LICENSE_INVALID_FORMAT',
+      NO_KEY: 'VENDOR_RECOVERY_NOT_CONFIGURED',
+      EDITION_MISMATCH: 'LICENSE_WRONG_EDITION',
+      INSTALL_MISMATCH: 'LICENSE_WRONG_DEVICE',
+      EXPIRED: 'LICENSE_CODE_EXPIRED',
+      INVALID_SIGNATURE: 'LICENSE_INVALID_SIGNATURE',
+    };
+    throw new Error(errMap[verification.reason]);
+  }
+
+  const nowIso = new Date().toISOString();
+  await putInStore(db, STORE_SETTINGS, { key: 'license_offline_token', value: compact });
+  await putInStore(db, STORE_SETTINGS, { key: 'license_activated_at', value: nowIso });
+  if ((await getLocalSettingValue(db, 'license_remote_status')) === 'expired') {
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_status', value: '' });
+  }
+  const mirror = readLocalLicenseMirror();
+  writeLocalLicenseMirror({
+    ...mirror,
+    offlineToken: compact,
+    activatedAt: nowIso,
+  });
+
+  const license = await evaluateLocalLicenseState(db);
+  return { ok: true, license, auth: await localGetAuthStatus() };
+}
+
+export async function localSyncRemoteLicense(): Promise<{
+  ok: true;
+  reachable: boolean;
+  license: LicenseInfo;
+  auth: AuthSessionInfo;
+}> {
+  const db = await openDb();
+  const remoteUrlInfo = await getLocalEffectiveLicenseRemoteInfo(db);
+  if (!remoteUrlInfo.url) {
+    const license = await evaluateLocalLicenseState(db);
+    return { ok: true, reachable: false, license, auth: await localGetAuthStatus() };
+  }
+
+  const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  try {
+    const targetUrl = new URL(remoteUrlInfo.url);
+    if (!targetUrl.pathname.endsWith('.json')) {
+      targetUrl.searchParams.set('installId', vendorInfo.installId);
+      targetUrl.searchParams.set('edition', vendorInfo.edition);
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(targetUrl.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+
+    if (!resp.ok) {
+      await putInStore(db, STORE_SETTINGS, { key: 'license_remote_status', value: 'unreachable' });
+      await putInStore(db, STORE_SETTINGS, {
+        key: 'license_remote_checked_at',
+        value: new Date().toISOString(),
+      });
+      const license = await evaluateLocalLicenseState(db);
+      return { ok: true, reachable: false, license, auth: await localGetAuthStatus() };
+    }
+
+    const headerDate = resp.headers.get('date');
+    let serverNowMs = Date.now();
+    if (headerDate && !Number.isNaN(Date.parse(headerDate))) {
+      serverNowMs = Date.parse(headerDate);
+    }
+
+    const json = (await resp.json()) as Record<string, unknown>;
+    let entry: Record<string, unknown> = json;
+    if (json && typeof json.clients === 'object' && json.clients !== null) {
+      const clientsMap = json.clients as Record<string, unknown>;
+      const match =
+        (clientsMap[vendorInfo.installId] as Record<string, unknown> | undefined) ||
+        (clientsMap[vendorInfo.installId.toLowerCase()] as Record<string, unknown> | undefined) ||
+        (clientsMap['*'] as Record<string, unknown> | undefined);
+      entry = match && typeof match === 'object' ? match : { status: 'trial' };
+    }
+
+    if (typeof json.serverTime === 'string' && !Number.isNaN(Date.parse(json.serverTime))) {
+      serverNowMs = Date.parse(json.serverTime);
+    }
+
+    const rawDefaultTrial = Number(json.defaultTrialDays ?? entry.trialDays ?? 0);
+    if (Number.isFinite(rawDefaultTrial) && rawDefaultTrial >= 1 && rawDefaultTrial <= 365) {
+      await putInStore(db, STORE_SETTINGS, {
+        key: 'license_remote_trial_days',
+        value: String(Math.round(rawDefaultTrial)),
+      });
+    }
+
+    const rawStatus = String(entry.status || 'trial').trim().toLowerCase();
+    const mappedStatus =
+      rawStatus === 'active' ||
+      rawStatus === 'suspended' ||
+      rawStatus === 'expired' ||
+      rawStatus === 'trial'
+        ? rawStatus
+        : 'trial';
+    const rawPlan = String(entry.plan || (mappedStatus === 'active' ? 'FULL' : 'TRIAL'))
+      .trim()
+      .toUpperCase();
+    const rawExpires = typeof entry.expiresAt === 'string' ? entry.expiresAt.trim() : '';
+    const rawMessage = typeof entry.message === 'string' ? entry.message.trim().slice(0, 300) : '';
+    const remoteCode = typeof entry.licenseCode === 'string' ? entry.licenseCode.trim() : '';
+
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_status', value: mappedStatus });
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_plan', value: rawPlan });
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_expires_at', value: rawExpires });
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_message', value: rawMessage });
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_remote_checked_at',
+      value: new Date(serverNowMs).toISOString(),
+    });
+
+    if (remoteCode && vendorInfo.normalizedPublicKey) {
+      const verified = await verifyVendorLicenseCodeWeb({
+        publicKeyInput: vendorInfo.normalizedPublicKey,
+        edition: vendorInfo.edition,
+        installId: vendorInfo.installId,
+        licenseCode: remoteCode,
+        nowUnix: Math.floor(serverNowMs / 1000),
+      });
+      if (verified.ok) {
+        const nowIso = new Date(serverNowMs).toISOString();
+        await putInStore(db, STORE_SETTINGS, { key: 'license_offline_token', value: remoteCode });
+        await putInStore(db, STORE_SETTINGS, { key: 'license_activated_at', value: nowIso });
+        const mirror = readLocalLicenseMirror();
+        writeLocalLicenseMirror({
+          ...mirror,
+          offlineToken: remoteCode,
+          activatedAt: nowIso,
+        });
+      }
+    }
+
+    const license = await evaluateLocalLicenseState(db, serverNowMs);
+    return { ok: true, reachable: true, license, auth: await localGetAuthStatus() };
+  } catch {
+    await putInStore(db, STORE_SETTINGS, { key: 'license_remote_status', value: 'unreachable' });
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_remote_checked_at',
+      value: new Date().toISOString(),
+    });
+    const license = await evaluateLocalLicenseState(db);
+    return { ok: true, reachable: false, license, auth: await localGetAuthStatus() };
+  }
+}
+
 export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
   const db = await openDb();
   const defBranch = await ensureDefaultLocalBranch(db);
@@ -4398,6 +4949,7 @@ export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
   const recoveryQuestion = (await getFromStore<{ key: string; value: string }>(db, STORE_SETTINGS, 'admin_recovery_question'))?.value || '';
   const adminConfigured = Boolean(adminHash);
   const vendorInfo = await getLocalEffectiveVendorInfo(db);
+  const license = await evaluateLocalLicenseState(db);
 
   let activeUser: AppUser | null = null;
   if (localAuthState.authenticated && localAuthState.userId) {
@@ -4442,6 +4994,7 @@ export async function localGetAuthStatus(): Promise<AuthSessionInfo> {
     vendorAppEdition: vendorInfo.edition,
     vendorInstallId: vendorInfo.installId,
     vendorSupportWhatsapp: vendorInfo.supportWhatsapp,
+    license,
     multiUserActive: usersRaw.length > 0,
     authenticated: localAuthState.authenticated,
     adminUnlocked: localAuthState.adminUnlocked || !adminConfigured,
@@ -4762,6 +5315,18 @@ export async function localCollectSyncSnapshot(): Promise<{
     'vendor_active_challenge_hash',
     'vendor_active_challenge_exp',
     'vendor_active_challenge_edition',
+    'license_trial_started_at',
+    'license_trial_last_seen_at',
+    'license_trial_days',
+    'license_offline_token',
+    'license_activated_at',
+    'license_remote_url',
+    'license_remote_status',
+    'license_remote_plan',
+    'license_remote_expires_at',
+    'license_remote_message',
+    'license_remote_checked_at',
+    'license_remote_trial_days',
     'sync_tombstones_json',
   ]);
   const rawShopSettings = rawShopSettingsAll.filter(
@@ -4843,6 +5408,18 @@ export async function localApplyMergedSyncPayload(
     'vendor_active_challenge_exp',
     'vendor_active_challenge_edition',
     'security_policy',
+    'license_trial_started_at',
+    'license_trial_last_seen_at',
+    'license_trial_days',
+    'license_offline_token',
+    'license_activated_at',
+    'license_remote_url',
+    'license_remote_status',
+    'license_remote_plan',
+    'license_remote_expires_at',
+    'license_remote_message',
+    'license_remote_checked_at',
+    'license_remote_trial_days',
   ]);
   const existingSettings = await getAllFromStore<{ key: string; value: string }>(
     db,
@@ -5002,6 +5579,7 @@ export async function localListBranches(): Promise<{ branches: Branch[] }> {
 
 export async function localCreateBranch(payload: BranchPayload): Promise<Branch> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const existing = await getAllFromStore<Branch>(db, STORE_BRANCHES);
   const warehouses = await getAllFromStore<Warehouse>(db, STORE_WAREHOUSES);
   const wh = payload.warehouseId ? warehouses.find((w) => w.id === payload.warehouseId) : undefined;
@@ -5098,6 +5676,7 @@ export async function localListUsers(): Promise<{ users: AppUser[] }> {
 
 export async function localCreateUser(payload: AppUserPayload): Promise<AppUser> {
   const db = await openDb();
+  await assertLocalLicenseWritable(db);
   const defBranch = await ensureDefaultLocalBranch(db);
   const pwd = await hashLocalSecret(payload.password || '1234');
   const now = new Date().toISOString();
@@ -5424,6 +6003,8 @@ export async function localUpdateVendorConfig(payload: {
   publicKey?: string;
   edition?: string;
   supportWhatsapp?: string;
+  remoteLicenseUrl?: string;
+  trialDays?: number;
 }): Promise<{ ok: true; auth: AuthSessionInfo }> {
   const db = await openDb();
   const hash =
@@ -5468,6 +6049,32 @@ export async function localUpdateVendorConfig(payload: {
     await putInStore(db, STORE_SETTINGS, {
       key: 'vendor_support_whatsapp',
       value: payload.supportWhatsapp.trim().slice(0, 40),
+    });
+  }
+
+  const remoteInfo = await getLocalEffectiveLicenseRemoteInfo(db);
+  if (!remoteInfo.pinnedByEnv && typeof payload.remoteLicenseUrl === 'string') {
+    const trimmedUrl = payload.remoteLicenseUrl.trim();
+    if (!trimmedUrl) {
+      await putInStore(db, STORE_SETTINGS, { key: 'license_remote_url', value: '' });
+    } else if (!isSafeHttpLicenseUrl(trimmedUrl)) {
+      throw new Error('INVALID_LICENSE_REMOTE_URL');
+    } else {
+      await putInStore(db, STORE_SETTINGS, {
+        key: 'license_remote_url',
+        value: trimmedUrl.replace(/\/+$/, ''),
+      });
+    }
+  }
+
+  if (payload.trialDays !== undefined) {
+    const parsedDays = Number(payload.trialDays);
+    if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      throw new Error('INVALID_TRIAL_DAYS');
+    }
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'license_trial_days',
+      value: String(Math.round(parsedDays)),
     });
   }
 

@@ -38,6 +38,8 @@ jobs:
         env:
           VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
           APP_URL: ${{ vars.PUBLIC_APP_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
         run: npm run build
 
@@ -50,6 +52,8 @@ jobs:
         env:
           VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
         run: npm run pack:win:ci
 
       - name: Upload Windows EXE workflow artifacts
@@ -113,6 +117,8 @@ jobs:
         env:
           VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
           APP_URL: ${{ vars.PUBLIC_APP_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
         run: npm run build
 
@@ -128,6 +134,8 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
         run: npm run pack:mac:ci
 
       - name: Upload macOS workflow artifacts

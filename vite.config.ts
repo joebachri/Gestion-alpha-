@@ -110,6 +110,12 @@ export default defineConfig(() => {
       __DEFAULT_APP_EDITION__: JSON.stringify(
         (process.env.APP_EDITION_LABEL || 'ALPHA').trim()
       ),
+      __DEFAULT_TRIAL_DAYS__: JSON.stringify(
+        (process.env.LICENSE_TRIAL_DAYS || '7').trim()
+      ),
+      __DEFAULT_LICENSE_REMOTE_URL__: JSON.stringify(
+        (process.env.LICENSE_REMOTE_URL || '').trim()
+      ),
     },
     resolve: {
       alias: {
