@@ -35,8 +35,9 @@ function resolveEffectivePublicOrigin(publicAppUrl?: string): {
   }
   if (typeof window !== 'undefined') {
     const isPrivateDev = /^ais-dev-/i.test(window.location.hostname);
+    const viteBase = (import.meta.env?.BASE_URL || '/').replace(/\/+$/, '');
     return {
-      origin: window.location.origin,
+      origin: `${window.location.origin}${viteBase}`,
       isPrivateDevPreview: isPrivateDev,
     };
   }

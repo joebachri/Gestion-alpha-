@@ -49,6 +49,7 @@ jobs:
         env:
           VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          APP_URL: ${{ vars.PUBLIC_APP_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
         run: npm run build
 
       - name: Sync Capacitor Android project

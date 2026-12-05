@@ -71,7 +71,10 @@ function normalizePublicOrigin(rawUrl?: string): string {
     const publicHost = parsed.host.startsWith('ais-dev-')
       ? parsed.host.replace(/^ais-dev-/, 'ais-pre-')
       : parsed.host;
-    return `${parsed.protocol}//${publicHost}`;
+    const cleanPath = parsed.pathname
+      .replace(/\/index\.html$/i, '')
+      .replace(/\/+$/, '');
+    return `${parsed.protocol}//${publicHost}${cleanPath}`;
   } catch {
     return '';
   }
@@ -82,7 +85,8 @@ export function getPublicQrOrigin(customPublicUrl?: string): string {
   if (explicit) return explicit;
 
   if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
-    const currentPublic = normalizePublicOrigin(window.location.origin);
+    const viteBase = (import.meta.env?.BASE_URL || '/').replace(/\/+$/, '');
+    const currentPublic = normalizePublicOrigin(`${window.location.origin}${viteBase}`);
     if (currentPublic) return currentPublic;
   }
 
@@ -106,7 +110,6 @@ export function buildProductQrUrl(
         ...(product.description ? { d: product.description.slice(0, 90) } : {}),
         ...(product.category ? { cat: product.category.slice(0, 32) } : {}),
         ...(product.color ? { col: product.color.slice(0, 28) } : {}),
-        ...(product.warehouseName ? { wh: product.warehouseName.slice(0, 32) } : {}),
         ...(typeof product.sellingPrice === 'number' ? { p: product.sellingPrice } : {}),
         ...(typeof product.quantity === 'number' ? { q: product.quantity } : {}),
         ...(product.addedDate ? { dt: product.addedDate } : {}),
@@ -115,7 +118,6 @@ export function buildProductQrUrl(
           : {}),
         ...(product.thicknessCm ? { th: product.thicknessCm } : {}),
         ...(product.piecesCount ? { pc: product.piecesCount } : {}),
-        ...(product.supplier ? { sp: product.supplier.slice(0, 40) } : {}),
         ...(extras?.storeName ? { st: extras.storeName.slice(0, 36) } : {}),
         ...(extras?.whatsappPhone ? { wa: extras.whatsappPhone.slice(0, 24) } : {}),
       };
