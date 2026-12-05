@@ -75,6 +75,9 @@ import type {
   SupplierPurchase,
   SupplierPurchasePayload,
   SupplierSummary,
+  SyncDeletionTombstone,
+  SyncEntityCollectionKey,
+  SyncMergeStats,
   UserGender,
   UserPermissions,
   Warehouse,
@@ -95,6 +98,7 @@ import {
   normalizeBackupTime,
   parseBackupZip,
 } from './backup';
+import { mergeAppPayloadsBidirectional, normalizeTombstones } from './syncMerge';
 import {
   extractSeqFromMonthlyNumber,
   generateMonthlyDocNumber,
@@ -218,11 +222,102 @@ function getFromStore<T>(db: IDBDatabase, storeName: string, key: string): Promi
   });
 }
 
+const STORE_TO_SYNC_ENTITY: Record<string, SyncEntityCollectionKey | undefined> = {
+  [STORE_PRODUCTS]: 'products',
+  [STORE_HISTORY]: 'productHistory',
+  [STORE_WAREHOUSES]: 'warehouses',
+  [STORE_BRANCHES]: 'branches',
+  [STORE_USERS]: 'users',
+  [STORE_SUPPLIERS]: 'suppliers',
+  [STORE_CUSTOMERS]: 'customers',
+  [STORE_INVOICES]: 'salesInvoices',
+  [STORE_PAYMENT_INSTRUMENTS]: 'paymentInstruments',
+  [STORE_ADJUSTMENTS]: 'inventoryAdjustments',
+  [STORE_PURCHASE_ORDERS]: 'purchaseOrders',
+  [STORE_ENTRY_SLIPS]: 'entrySlips',
+  [STORE_EXIT_SLIPS]: 'exitSlips',
+  [STORE_CASH_VOUCHERS]: 'cashVouchers',
+  [STORE_CREDIT_SLIPS]: 'creditSlips',
+  [STORE_SALES_QUOTES]: 'salesQuotes',
+  [STORE_RETURN_SLIPS]: 'returnSlips',
+  [STORE_SHIPMENTS]: 'shipments',
+};
+
+let suppressLocalSyncMutationEvents = false;
+const localDataMutatedListeners = new Set<() => void>();
+
+export function subscribeLocalDataMutated(listener: () => void): () => void {
+  localDataMutatedListeners.add(listener);
+  return () => {
+    localDataMutatedListeners.delete(listener);
+  };
+}
+
+export function emitLocalDataMutated(): void {
+  if (suppressLocalSyncMutationEvents) return;
+  for (const listener of localDataMutatedListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+async function appendLocalTombstone(
+  db: IDBDatabase,
+  entity: SyncEntityCollectionKey,
+  id: string
+): Promise<void> {
+  if (!id) return;
+  const existingRow = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'sync_tombstones_json'
+  );
+  let list: SyncDeletionTombstone[] = [];
+  if (existingRow?.value) {
+    try {
+      list = JSON.parse(existingRow.value) as SyncDeletionTombstone[];
+    } catch {
+      list = [];
+    }
+  }
+  const next = normalizeTombstones([
+    ...list,
+    { entity, id, deletedAt: new Date().toISOString() },
+  ]);
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+    tx.objectStore(STORE_SETTINGS).put({
+      key: 'sync_tombstones_json',
+      value: JSON.stringify(next),
+    });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function putInStore<T>(db: IDBDatabase, storeName: string, value: T): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).put(value);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      if (storeName !== STORE_SETTINGS) {
+        emitLocalDataMutated();
+      } else {
+        const key = (value as { key?: unknown })?.key;
+        if (
+          typeof key === 'string' &&
+          !key.startsWith('sync_') &&
+          key !== 'lastAutoBackupAt' &&
+          key !== 'seeded'
+        ) {
+          emitLocalDataMutated();
+        }
+      }
+      resolve();
+    };
     tx.onerror = () => reject(tx.error);
   });
 }
@@ -231,7 +326,17 @@ function deleteFromStore(db: IDBDatabase, storeName: string, key: string): Promi
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).delete(key);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => {
+      const entity = STORE_TO_SYNC_ENTITY[storeName];
+      if (entity && !suppressLocalSyncMutationEvents) {
+        void appendLocalTombstone(db, entity, key)
+          .catch(() => undefined)
+          .finally(() => emitLocalDataMutated());
+      } else if (storeName !== STORE_SETTINGS) {
+        emitLocalDataMutated();
+      }
+      resolve();
+    };
     tx.onerror = () => reject(tx.error);
   });
 }
@@ -4576,6 +4681,295 @@ export async function localLogoutUser(): Promise<{ ok: true; auth: AuthSessionIn
   };
   return { ok: true, auth: await localGetAuthStatus() };
 }
+
+export async function localCollectSyncSnapshot(): Promise<{
+  payload: AppFullBackupPayload;
+  tombstones: SyncDeletionTombstone[];
+}> {
+  const db = await openDb();
+  await ensureSeeded(db);
+
+  const [
+    products,
+    productHistory,
+    warehouses,
+    branches,
+    users,
+    suppliers,
+    customers,
+    salesInvoices,
+    paymentInstruments,
+    inventoryAdjustments,
+    purchaseOrders,
+    entrySlips,
+    exitSlips,
+    cashVouchers,
+    creditSlips,
+    salesQuotes,
+    returnSlips,
+    shipments,
+    rawShopSettingsAll,
+    settings,
+  ] = await Promise.all([
+    getAllFromStore<Product>(db, STORE_PRODUCTS),
+    getAllFromStore<ProductHistoryEvent>(db, STORE_HISTORY),
+    getAllFromStore<Warehouse>(db, STORE_WAREHOUSES),
+    getAllFromStore<Branch>(db, STORE_BRANCHES),
+    getAllFromStore<AppUserBackupRecord>(db, STORE_USERS),
+    getAllFromStore<Supplier>(db, STORE_SUPPLIERS),
+    getAllFromStore<Customer>(db, STORE_CUSTOMERS),
+    getAllFromStore<PosInvoice>(db, STORE_INVOICES),
+    getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS),
+    getAllFromStore<InventoryAdjustment>(db, STORE_ADJUSTMENTS),
+    getAllFromStore<PurchaseOrder>(db, STORE_PURCHASE_ORDERS),
+    getAllFromStore<EntrySlip>(db, STORE_ENTRY_SLIPS),
+    getAllFromStore<ExitSlip>(db, STORE_EXIT_SLIPS),
+    getAllFromStore<CashVoucher>(db, STORE_CASH_VOUCHERS),
+    getAllFromStore<CreditSlip>(db, STORE_CREDIT_SLIPS),
+    getAllFromStore<SalesQuote>(db, STORE_SALES_QUOTES),
+    getAllFromStore<ReturnSlip>(db, STORE_RETURN_SLIPS),
+    getAllFromStore<Shipment>(db, STORE_SHIPMENTS),
+    getAllFromStore<{ key: string; value: string }>(db, STORE_SETTINGS),
+    localGetSettings(),
+  ]);
+
+  const tombstoneEntry = rawShopSettingsAll.find((e) => e.key === 'sync_tombstones_json');
+  let tombstones: SyncDeletionTombstone[] = [];
+  if (tombstoneEntry?.value) {
+    try {
+      tombstones = normalizeTombstones(JSON.parse(tombstoneEntry.value) as SyncDeletionTombstone[]);
+    } catch {
+      tombstones = [];
+    }
+  }
+
+  const LOCAL_SENSITIVE_SETTING_KEYS = new Set([
+    'admin_password_hash',
+    'admin_password_salt',
+    'admin_recovery_question',
+    'admin_recovery_answer_hash',
+    'admin_recovery_answer_salt',
+    'admin_recovery_key_hash',
+    'admin_recovery_key_salt',
+    'vendor_install_id',
+    'vendor_active_challenge_hash',
+    'vendor_active_challenge_exp',
+    'vendor_active_challenge_edition',
+    'sync_tombstones_json',
+  ]);
+  const rawShopSettings = rawShopSettingsAll.filter(
+    (entry) => !LOCAL_SENSITIVE_SETTING_KEYS.has(entry.key)
+  );
+
+  const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
+    products: products.map(normalizeProductRecord),
+    productHistory,
+    warehouses,
+    branches,
+    users,
+    suppliers,
+    customers,
+    salesInvoices,
+    paymentInstruments,
+    inventoryAdjustments,
+    purchaseOrders,
+    entrySlips,
+    exitSlips,
+    cashVouchers,
+    creditSlips,
+    salesQuotes,
+    returnSlips,
+    shipments,
+    settings,
+    rawShopSettings,
+  };
+
+  return {
+    payload: {
+      manifest: createBackupManifest(baseData),
+      ...baseData,
+    },
+    tombstones,
+  };
+}
+
+export async function localApplyMergedSyncPayload(
+  mergedPayload: AppFullBackupPayload,
+  mergedTombstones: SyncDeletionTombstone[]
+): Promise<ShopSettings> {
+  const db = await openDb();
+  const storeNames = [
+    STORE_PRODUCTS,
+    STORE_HISTORY,
+    STORE_WAREHOUSES,
+    STORE_BRANCHES,
+    STORE_USERS,
+    STORE_SUPPLIERS,
+    STORE_CUSTOMERS,
+    STORE_INVOICES,
+    STORE_PAYMENT_INSTRUMENTS,
+    STORE_ADJUSTMENTS,
+    STORE_PURCHASE_ORDERS,
+    STORE_ENTRY_SLIPS,
+    STORE_EXIT_SLIPS,
+    STORE_CASH_VOUCHERS,
+    STORE_CREDIT_SLIPS,
+    STORE_SALES_QUOTES,
+    STORE_RETURN_SLIPS,
+    STORE_SHIPMENTS,
+    STORE_SETTINGS,
+  ];
+
+  const LOCAL_PRESERVED_SECURITY_KEYS = new Set([
+    'admin_password_hash',
+    'admin_password_salt',
+    'admin_recovery_question',
+    'admin_recovery_answer_hash',
+    'admin_recovery_answer_salt',
+    'admin_recovery_key_hash',
+    'admin_recovery_key_salt',
+    'vendor_install_id',
+    'vendor_recovery_public_key',
+    'vendor_app_edition',
+    'vendor_support_whatsapp',
+    'vendor_active_challenge_hash',
+    'vendor_active_challenge_exp',
+    'vendor_active_challenge_edition',
+    'security_policy',
+  ]);
+  const existingSettings = await getAllFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS
+  );
+  const preservedEntries = existingSettings.filter((entry) =>
+    LOCAL_PRESERVED_SECURITY_KEYS.has(entry.key)
+  );
+
+  suppressLocalSyncMutationEvents = true;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeNames, 'readwrite');
+      for (const storeName of storeNames) {
+        tx.objectStore(storeName).clear();
+      }
+
+      const productsStore = tx.objectStore(STORE_PRODUCTS);
+      for (const p of mergedPayload.products || []) {
+        productsStore.put(normalizeProductRecord(p));
+      }
+      const historyStore = tx.objectStore(STORE_HISTORY);
+      for (const h of mergedPayload.productHistory || []) historyStore.put(h);
+      const warehousesStore = tx.objectStore(STORE_WAREHOUSES);
+      for (const w of mergedPayload.warehouses || []) warehousesStore.put(w);
+      const branchesStore = tx.objectStore(STORE_BRANCHES);
+      for (const b of mergedPayload.branches || []) branchesStore.put(b);
+      const usersStore = tx.objectStore(STORE_USERS);
+      for (const u of mergedPayload.users || []) usersStore.put(u);
+      const suppliersStore = tx.objectStore(STORE_SUPPLIERS);
+      for (const sup of mergedPayload.suppliers || []) suppliersStore.put(sup);
+      const customersStore = tx.objectStore(STORE_CUSTOMERS);
+      for (const cust of mergedPayload.customers || []) customersStore.put(cust);
+      const invoicesStore = tx.objectStore(STORE_INVOICES);
+      for (const inv of mergedPayload.salesInvoices || []) invoicesStore.put(inv);
+      const portfolioStore = tx.objectStore(STORE_PAYMENT_INSTRUMENTS);
+      for (const inst of mergedPayload.paymentInstruments || []) portfolioStore.put(inst);
+      const adjustmentsStore = tx.objectStore(STORE_ADJUSTMENTS);
+      for (const adj of mergedPayload.inventoryAdjustments || []) adjustmentsStore.put(adj);
+      const poStore = tx.objectStore(STORE_PURCHASE_ORDERS);
+      for (const po of mergedPayload.purchaseOrders || []) poStore.put(po);
+      const beStore = tx.objectStore(STORE_ENTRY_SLIPS);
+      for (const be of mergedPayload.entrySlips || []) beStore.put(be);
+      const bsStore = tx.objectStore(STORE_EXIT_SLIPS);
+      for (const bs of mergedPayload.exitSlips || []) bsStore.put(bs);
+      const bcssStore = tx.objectStore(STORE_CASH_VOUCHERS);
+      for (const cv of mergedPayload.cashVouchers || []) bcssStore.put(cv);
+      const bcrtStore = tx.objectStore(STORE_CREDIT_SLIPS);
+      for (const cs of mergedPayload.creditSlips || []) bcrtStore.put(cs);
+      const quoteStore = tx.objectStore(STORE_SALES_QUOTES);
+      for (const q of mergedPayload.salesQuotes || []) quoteStore.put(q);
+      const returnStore = tx.objectStore(STORE_RETURN_SLIPS);
+      for (const ret of mergedPayload.returnSlips || []) returnStore.put(ret);
+      const shipmentsStore = tx.objectStore(STORE_SHIPMENTS);
+      for (const sh of mergedPayload.shipments || []) shipmentsStore.put(sh);
+
+      const settingsStore = tx.objectStore(STORE_SETTINGS);
+      for (const entry of mergedPayload.rawShopSettings || []) {
+        if (!LOCAL_PRESERVED_SECURITY_KEYS.has(entry.key) && entry.key !== 'sync_tombstones_json') {
+          settingsStore.put({ key: entry.key, value: entry.value ?? '' });
+        }
+      }
+      const s = mergedPayload.settings;
+      if (s) {
+        settingsStore.put({ key: 'customLogo', value: s.customLogo ?? '' });
+        settingsStore.put({ key: 'storeName', value: s.storeName ?? '' });
+        settingsStore.put({ key: 'currency', value: s.currency || 'MAD' });
+        settingsStore.put({ key: 'facebookHandle', value: s.facebookHandle ?? '' });
+        settingsStore.put({ key: 'instagramHandle', value: s.instagramHandle ?? '' });
+        settingsStore.put({ key: 'whatsappPhone', value: s.whatsappPhone ?? '' });
+        settingsStore.put({ key: 'companyAddress', value: s.companyAddress ?? '' });
+        settingsStore.put({ key: 'companyMobile', value: s.companyMobile ?? '' });
+        settingsStore.put({ key: 'companyPhone', value: s.companyPhone ?? '' });
+        settingsStore.put({ key: 'companyWebsite', value: s.companyWebsite ?? '' });
+        settingsStore.put({ key: 'companyRc', value: s.companyRc ?? '' });
+        settingsStore.put({ key: 'companyIce', value: s.companyIce ?? '' });
+        settingsStore.put({ key: 'companyIf', value: s.companyIf ?? '' });
+        settingsStore.put({ key: 'companyCnss', value: s.companyCnss ?? '' });
+        settingsStore.put({ key: 'publicAppUrl', value: s.publicAppUrl ?? '' });
+        settingsStore.put({
+          key: 'autoBackupEnabled',
+          value: s.autoBackupEnabled !== false ? '1' : '0',
+        });
+        settingsStore.put({
+          key: 'autoBackupTime',
+          value: normalizeBackupTime(s.autoBackupTime),
+        });
+      }
+      for (const preserved of preservedEntries) {
+        settingsStore.put({ key: preserved.key, value: preserved.value ?? '' });
+      }
+      settingsStore.put({
+        key: 'sync_tombstones_json',
+        value: JSON.stringify(normalizeTombstones(mergedTombstones)),
+      });
+      settingsStore.put({ key: 'seeded', value: '1' });
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Sync apply failed'));
+    });
+  } finally {
+    suppressLocalSyncMutationEvents = false;
+  }
+
+  return localGetSettings();
+}
+
+export async function localMergeFullBackupZip(
+  bytes: ArrayBuffer | Uint8Array
+): Promise<{
+  ok: true;
+  manifest: AppFullBackupManifest;
+  settings: ShopSettings;
+  stats: SyncMergeStats;
+}> {
+  const remotePayload = await parseBackupZip(bytes);
+  const local = await localCollectSyncSnapshot();
+  const { mergedPayload, mergedTombstones, stats } = mergeAppPayloadsBidirectional(
+    local.payload,
+    remotePayload,
+    {
+      localTombstones: local.tombstones,
+      remoteTombstones: [],
+    }
+  );
+  const restoredSettings = await localApplyMergedSyncPayload(mergedPayload, mergedTombstones);
+  return {
+    ok: true,
+    manifest: mergedPayload.manifest,
+    settings: restoredSettings,
+    stats,
+  };
+}
+
 
 export async function localSwitchBranch(
   branchId: string

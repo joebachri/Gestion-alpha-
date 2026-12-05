@@ -62,6 +62,7 @@ import type {
   SupplierPayload,
   SupplierPurchasePayload,
   SupplierSummary,
+  SyncConfig,
   UserPermissions,
   Warehouse,
   WarehousePayload,
@@ -74,6 +75,8 @@ import {
 } from './utils/excel';
 import {
   apiFetch,
+  applyMergedSyncPayloadApi,
+  collectSyncSnapshotApi,
   createCashVoucherApi,
   createCreditSlipApi,
   createExitSlipApi,
@@ -111,8 +114,10 @@ import {
   fetchSuppliersApi,
   fetchWarehousesApi,
   importProductsExcelApi,
+  isLocalOfflineMode,
   lookupProductByQrApi,
   markInvoicePrintedApi,
+  mergeFullBackupZipApi,
   restoreFullBackupZipApi,
   saveCustomerApi,
   saveCustomerGalleryImagesApi,
@@ -125,8 +130,10 @@ import {
   saveWarehouseApi,
   setNextBlSequenceApi,
   setUnauthorizedListener,
+  subscribeAnyDataMutated,
   updateShipmentApi,
 } from './utils/api';
+import { loadSyncConfig, runBidirectionalSync } from './utils/cloudSync';
 import { downloadZipToDownloads, saveOrShareBlob } from './utils/download';
 import { normalizeBackupTime } from './utils/backup';
 import { isVideoMedia } from './utils/image';
@@ -161,6 +168,7 @@ import { ImportProductsExcelModal } from './components/ImportProductsExcelModal'
 import { ExitSlipModal } from './components/ExitSlipModal';
 import { ShipmentModal, type ShipmentInitialLinkContext } from './components/ShipmentModal';
 import { InstallAppModal, OfflineIndicator } from './components/InstallAppModal';
+import { SyncCenterModal } from './components/SyncCenterModal';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -271,6 +279,13 @@ export default function App() {
   const [exportingBackupZip, setExportingBackupZip] = useState(false);
   const [restoringBackupZip, setRestoringBackupZip] = useState(false);
   const autoBackupInFlightRef = useRef(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncConfig, setSyncConfig] = useState<SyncConfig>(() => loadSyncConfig());
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState('');
+  const syncInFlightRef = useRef(false);
+  const syncConfigRef = useRef(syncConfig);
+  syncConfigRef.current = syncConfig;
   const [, setRatesVersion] = useState(0);
   const [toastMessage, setToastMessage] = useState('');
   const [toastTone, setToastTone] = useState<'success' | 'warning'>('success');
@@ -1439,6 +1454,168 @@ export default function App() {
     ]
   );
 
+  const handleMergeBackupZip = useCallback(
+    async (file: File) => {
+      setRestoringBackupZip(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const merged = await mergeFullBackupZipApi(buffer);
+        setSettings(merged.settings);
+        await refreshAllBusinessData();
+        showToast(
+          `${t.backupMergeSuccessToast} +${merged.stats.added} / ~${merged.stats.updated}`
+        );
+      } finally {
+        setRestoringBackupZip(false);
+      }
+    },
+    [refreshAllBusinessData, showToast, t.backupMergeSuccessToast]
+  );
+
+  const handleSyncNow = useCallback(
+    async (overrideConfig?: SyncConfig, manual = false) => {
+      const cfg = overrideConfig || syncConfigRef.current;
+      if (!cfg || cfg.mode === 'off') return;
+      if (syncInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (
+        !isLocalOfflineMode() &&
+        (authInfo?.multiUserActive || authInfo?.adminConfigured) &&
+        !authInfo?.authenticated
+      ) {
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncing(true);
+      if (manual) setSyncError('');
+
+      try {
+        const result = await runBidirectionalSync(cfg, {
+          collectLocal: collectSyncSnapshotApi,
+          applyMerged: applyMergedSyncPayloadApi,
+        });
+        setSyncConfig(result.config);
+        setSyncError('');
+        if (result.settings) {
+          setSettings(result.settings);
+        }
+        if (result.changedLocally) {
+          await refreshAllBusinessData();
+        }
+        if (manual) {
+          showToast(
+            `${t.syncSuccessToast} (+${result.stats.added} / ~${result.stats.updated})`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'SYNC_FAILED';
+        setSyncError(msg);
+        if (manual) {
+          showToast(msg, 'warning');
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        setSyncing(false);
+      }
+    },
+    [
+      authInfo?.adminConfigured,
+      authInfo?.authenticated,
+      authInfo?.multiUserActive,
+      refreshAllBusinessData,
+      showToast,
+      t.syncSuccessToast,
+    ]
+  );
+
+  // Automatic multi-device background synchronization (Cloud / Wi-Fi LAN)
+  useEffect(() => {
+    if (!settingsLoaded || clientPortalMode) return;
+    if (syncConfig.mode === 'off' || !syncConfig.autoSync) return;
+
+    const startupTimer = setTimeout(() => {
+      void handleSyncNow(undefined, false);
+    }, 1500);
+
+    const intervalMs = Math.max(15_000, (syncConfig.syncIntervalSec || 45) * 1000);
+    const intervalTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncNow(undefined, false);
+      }
+    }, intervalMs);
+
+    let mutationDebounce: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribeMutated = subscribeAnyDataMutated(() => {
+      if (mutationDebounce) clearTimeout(mutationDebounce);
+      mutationDebounce = setTimeout(() => {
+        void handleSyncNow(undefined, false);
+      }, 2500);
+    });
+
+    const onReconnectOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void handleSyncNow(undefined, false);
+      }
+    };
+    window.addEventListener('online', onReconnectOrFocus);
+    document.addEventListener('visibilitychange', onReconnectOrFocus);
+
+    return () => {
+      clearTimeout(startupTimer);
+      clearInterval(intervalTimer);
+      if (mutationDebounce) clearTimeout(mutationDebounce);
+      unsubscribeMutated();
+      window.removeEventListener('online', onReconnectOrFocus);
+      document.removeEventListener('visibilitychange', onReconnectOrFocus);
+    };
+  }, [
+    clientPortalMode,
+    handleSyncNow,
+    settingsLoaded,
+    syncConfig.autoSync,
+    syncConfig.mode,
+    syncConfig.syncIntervalSec,
+  ]);
+
+  // Live SSE listener when connected to PC / Web / LAN server so remote & mobile edits appear immediately
+  useEffect(() => {
+    if (!settingsLoaded || clientPortalMode || isLocalOfflineMode()) return;
+    if (
+      (authInfo?.multiUserActive || authInfo?.adminConfigured) &&
+      !authInfo?.authenticated
+    ) {
+      return;
+    }
+
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const es = new EventSource('/api/sync/events');
+    es.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data || '{}') as { connected?: boolean };
+        if (parsed.connected) return;
+      } catch {
+        // ignore parse issues
+      }
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void refreshAllBusinessData();
+      }, 600);
+    };
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      es.close();
+    };
+  }, [
+    authInfo?.adminConfigured,
+    authInfo?.authenticated,
+    authInfo?.multiUserActive,
+    clientPortalMode,
+    refreshAllBusinessData,
+    settingsLoaded,
+  ]);
+
   // Automatic 24-hour full ZIP backup scheduler (saves to Downloads at configured local time)
   useEffect(() => {
     if (!settingsLoaded || clientPortalMode) return;
@@ -1682,10 +1859,14 @@ export default function App() {
         customLogo={settings.customLogo}
         storeName={settings.storeName}
         authInfo={authInfo}
+        syncMode={syncConfig.mode}
+        syncing={syncing}
+        syncHasError={Boolean(syncError)}
         onGoHome={() => setActiveTab('home')}
         onOpenLogoSettings={() => setLogoModalOpen(true)}
         onOpenUserSwitcher={() => setUserSwitcherOpen(true)}
         onOpenInstallModal={() => setInstallModalOpen(true)}
+        onOpenSyncModal={() => setSyncModalOpen(true)}
       />
 
       <main
@@ -2700,9 +2881,28 @@ export default function App() {
         restoringBackupZip={restoringBackupZip}
         onDownloadBackupZip={() => handleDownloadBackupZip(false)}
         onRestoreBackupZip={handleRestoreBackupZip}
+        onMergeBackupZip={handleMergeBackupZip}
         onOpenInstallModal={() => setInstallModalOpen(true)}
+        onOpenSyncModal={() => setSyncModalOpen(true)}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
+      />
+
+      <SyncCenterModal
+        isOpen={syncModalOpen}
+        lang={lang}
+        syncConfig={syncConfig}
+        syncing={syncing}
+        lastError={syncError}
+        onClose={() => setSyncModalOpen(false)}
+        onUpdateConfig={(next) => {
+          setSyncConfig(next);
+          setSyncError('');
+        }}
+        onSyncNow={(overrideCfg) => handleSyncNow(overrideCfg, true)}
+        onExportZip={() => handleDownloadBackupZip(false)}
+        onMergeZipFile={handleMergeBackupZip}
+        onNotify={(msg) => showToast(msg)}
       />
 
       <InstallAppModal

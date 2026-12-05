@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -14,6 +16,7 @@ import type {
   AppFullBackupPayload,
   AppUserBackupRecord,
   Branch,
+  LanSyncServerStatus,
   SecurityActiveSession,
   SecurityEvent,
   SecurityLockoutEntry,
@@ -25,6 +28,9 @@ import type {
   ShippingCarrier,
   ShippingLinkType,
   ShippingStatus,
+  SyncDeletionTombstone,
+  SyncEntityCollectionKey,
+  SyncEnvelopePayload,
   UserGender,
   UserPermissions,
 } from './src/types.ts';
@@ -41,6 +47,10 @@ import {
   normalizeBackupTime,
   parseBackupZip,
 } from './src/utils/backup.ts';
+import {
+  mergeAppPayloadsBidirectional,
+  normalizeTombstones,
+} from './src/utils/syncMerge.ts';
 
 interface ProductRow {
   id: string;
@@ -3840,7 +3850,7 @@ async function startServer() {
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob:",
-    "connect-src 'self' https:",
+    "connect-src 'self' https: http:",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -4326,13 +4336,70 @@ async function startServer() {
     return { rawToken, tokenHash };
   };
 
-  const isPublicApiRoute = (method: string, routePath: string): boolean => {
+  const isLanSocketRequest = (req: Request): boolean =>
+    Boolean((req as Request & { __isLanSocket?: boolean }).__isLanSocket);
+
+  const parseCookiesMap = (req: Request): Map<string, string> => {
+    const out = new Map<string, string>();
+    const raw = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+    if (!raw) return out;
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) {
+        try {
+          out.set(k, decodeURIComponent(v));
+        } catch {
+          out.set(k, v);
+        }
+      }
+    }
+    return out;
+  };
+
+  const getOrCreateLanSyncToken = (): string => {
+    const row = db
+      .prepare("SELECT value FROM shop_settings WHERE key = 'lan_sync_token'")
+      .get() as { value: string } | undefined;
+    const existing = (row?.value || '').trim();
+    if (existing.length >= 16) return existing;
+    const generated = crypto.randomBytes(16).toString('hex').toUpperCase();
+    db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('lan_sync_token', ?)").run(
+      generated
+    );
+    return generated;
+  };
+
+  const isLanSyncAuthorized = (req: Request): { authorized: boolean; headerTokenOk: boolean } => {
+    const expected = getOrCreateLanSyncToken();
+    const headerToken = String(req.headers['x-sync-token'] || '').trim();
+    const cookieToken = parseCookiesMap(req).get('babsaida_lan_pair') || '';
+    const headerTokenOk = Boolean(headerToken) && safeEqualStrings(headerToken, expected);
+    const cookieTokenOk = Boolean(cookieToken) && safeEqualStrings(cookieToken, expected);
+    return {
+      authorized: headerTokenOk || cookieTokenOk,
+      headerTokenOk,
+    };
+  };
+
+  const isPublicApiRoute = (method: string, routePath: string, req?: Request): boolean => {
     if (method === 'GET' && routePath === '/health') return true;
     if (method === 'GET' && routePath === '/settings') return true;
     if (method === 'GET' && routePath === '/products/by-qr') return true;
     if (method === 'GET' && /^\/products\/[^/]+\/digital-file$/.test(routePath)) return true;
     if (method === 'GET' && routePath.startsWith('/media/temp/')) return true;
     if (method === 'GET' && routePath.startsWith('/downloads/')) return true;
+    if (
+      req &&
+      isLanSocketRequest(req) &&
+      routePath.startsWith('/sync/') &&
+      isLanSyncAuthorized(req).authorized
+    ) {
+      return true;
+    }
+    if (method === 'GET' && routePath === '/sync/events') return true;
     if (routePath === '/auth/status' && method === 'GET') return true;
     if (
       method === 'POST' &&
@@ -4441,11 +4508,146 @@ async function startServer() {
   const AUTH_RATE_MAX_REQUESTS = 25;
   const authRateWindowMap = new Map<string, { count: number; windowStart: number }>();
 
+  const syncSseClients = new Set<Response>();
+  let syncServerRevision = 1;
+
+  const notifySyncSubscribers = () => {
+    syncServerRevision += 1;
+    const payload = `data: ${JSON.stringify({ rev: syncServerRevision, ts: new Date().toISOString() })}\n\n`;
+    for (const client of syncSseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        syncSseClients.delete(client);
+      }
+    }
+  };
+
+  const getServerTombstones = (): SyncDeletionTombstone[] => {
+    const row = db
+      .prepare("SELECT value FROM shop_settings WHERE key = 'sync_tombstones_json'")
+      .get() as { value: string } | undefined;
+    if (!row?.value) return [];
+    try {
+      return normalizeTombstones(JSON.parse(row.value) as SyncDeletionTombstone[]);
+    } catch {
+      return [];
+    }
+  };
+
+  const saveServerTombstones = (list: SyncDeletionTombstone[]) => {
+    const normalized = normalizeTombstones(list);
+    db.prepare(
+      "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('sync_tombstones_json', ?)"
+    ).run(JSON.stringify(normalized));
+  };
+
+  const recordServerDeletionTombstone = (entity: SyncEntityCollectionKey, id: string) => {
+    if (!id) return;
+    const current = getServerTombstones();
+    saveServerTombstones([
+      ...current,
+      { entity, id, deletedAt: new Date().toISOString() },
+    ]);
+  };
+
+  const resolveDeleteEntityFromApiPath = (
+    routePath: string
+  ): { entity: SyncEntityCollectionKey; id: string } | null => {
+    const matchers: Array<{ regex: RegExp; entity: SyncEntityCollectionKey }> = [
+      { regex: /^\/products\/([^/]+)$/, entity: 'products' },
+      { regex: /^\/customers\/([^/]+)$/, entity: 'customers' },
+      { regex: /^\/suppliers\/([^/]+)$/, entity: 'suppliers' },
+      { regex: /^\/warehouses\/([^/]+)$/, entity: 'warehouses' },
+      { regex: /^\/branches\/([^/]+)$/, entity: 'branches' },
+      { regex: /^\/users\/([^/]+)$/, entity: 'users' },
+      { regex: /^\/pos\/sales\/([^/]+)$/, entity: 'salesInvoices' },
+      { regex: /^\/payment-instruments\/([^/]+)$/, entity: 'paymentInstruments' },
+      { regex: /^\/adjustments\/([^/]+)$/, entity: 'inventoryAdjustments' },
+      { regex: /^\/purchase-orders\/([^/]+)$/, entity: 'purchaseOrders' },
+      { regex: /^\/entry-slips\/([^/]+)$/, entity: 'entrySlips' },
+      { regex: /^\/exit-slips\/([^/]+)$/, entity: 'exitSlips' },
+      { regex: /^\/cash-vouchers\/([^/]+)$/, entity: 'cashVouchers' },
+      { regex: /^\/credit-slips\/([^/]+)$/, entity: 'creditSlips' },
+      { regex: /^\/sales-quotes\/([^/]+)$/, entity: 'salesQuotes' },
+      { regex: /^\/return-slips\/([^/]+)$/, entity: 'returnSlips' },
+      { regex: /^\/shipments\/([^/]+)$/, entity: 'shipments' },
+    ];
+    for (const m of matchers) {
+      const match = m.regex.exec(routePath);
+      if (match && match[1]) {
+        return { entity: m.entity, id: decodeURIComponent(match[1]) };
+      }
+    }
+    return null;
+  };
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!isLanSocketRequest(req)) {
+      next();
+      return;
+    }
+
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const { authorized, headerTokenOk } = isLanSyncAuthorized(req);
+
+    if (req.method.toUpperCase() === 'OPTIONS' && req.path.startsWith('/api/sync/')) {
+      if (originHeader) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Sync-Token');
+      res.setHeader('Access-Control-Max-Age', '600');
+      res.status(204).end();
+      return;
+    }
+
+    if (headerTokenOk && originHeader && req.path.startsWith('/api/sync/')) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Sync-Token');
+      res.setHeader('Vary', 'Origin');
+    }
+
+    const lanToken = getOrCreateLanSyncToken();
+    const queryPair =
+      typeof req.query.lanPair === 'string' ? req.query.lanPair.trim() : '';
+    if (req.method.toUpperCase() === 'GET' && queryPair) {
+      if (safeEqualStrings(queryPair, lanToken)) {
+        res.setHeader(
+          'Set-Cookie',
+          `babsaida_lan_pair=${encodeURIComponent(lanToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`
+        );
+        res.redirect(302, req.path || '/');
+        return;
+      }
+      res.status(403).send('Code Wi-Fi invalide / Invalid LAN pairing token');
+      return;
+    }
+
+    if (!authorized) {
+      if (req.path.startsWith('/api/')) {
+        res.status(403).json({ error: 'LAN_PAIR_TOKEN_REQUIRED' });
+      } else {
+        res
+          .status(403)
+          .type('html')
+          .send(
+            '<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connexion Wi-Fi requise</title><body style="font-family:system-ui,sans-serif;padding:32px;max-width:480px;margin:auto;text-align:center"><h2>Connexion Wi-Fi Boutique requise</h2><p>Scannez le QR Code affiché sur l’application PC (<strong>Synchronisation → Wi-Fi Boutique</strong>) pour connecter cet appareil.</p></body></html>'
+          );
+      }
+      return;
+    }
+
+    next();
+  });
+
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const ip = getClientIp(req);
     const now = Date.now();
+    const lanRequest = isLanSocketRequest(req);
+    const lanAuth = lanRequest ? isLanSyncAuthorized(req) : { authorized: false, headerTokenOk: false };
 
-    if (expectedDesktopSecret && !req.path.startsWith('/media/temp/')) {
+    if (expectedDesktopSecret && !req.path.startsWith('/media/temp/') && !(lanRequest && lanAuth.authorized)) {
       const providedSecret = String(req.headers['x-desktop-secret'] || '');
       if (!safeEqualStrings(providedSecret, expectedDesktopSecret)) {
         logSecurityEvent({
@@ -4461,6 +4663,25 @@ async function startServer() {
         return;
       }
     }
+
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const m = req.method.toUpperCase();
+        if (m === 'DELETE') {
+          const matched = resolveDeleteEntityFromApiPath(req.path || '');
+          if (matched) {
+            recordServerDeletionTombstone(matched.entity, matched.id);
+          }
+        }
+        if (
+          ['POST', 'PUT', 'PATCH', 'DELETE'].includes(m) &&
+          !req.path.startsWith('/sync/') &&
+          !req.path.startsWith('/auth/admin/lock')
+        ) {
+          notifySyncSubscribers();
+        }
+      }
+    });
 
     const rateEntry = apiRateWindowMap.get(ip);
     if (!rateEntry || now - rateEntry.windowStart >= API_RATE_WINDOW_MS) {
@@ -4547,6 +4768,7 @@ async function startServer() {
           parsedOriginHost === 'localhost' ||
           parsedOriginHost.startsWith('127.0.0.1:');
         const allowedOrigin =
+          (lanRequest && lanAuth.headerTokenOk) ||
           (reqHost && parsedOriginHost === reqHost) ||
           (envAppHost && parsedOriginHost === envAppHost) ||
           (isLocalOrigin && (!reqHost || reqHost.startsWith('localhost:') || reqHost.startsWith('127.0.0.1:')));
@@ -4573,7 +4795,7 @@ async function startServer() {
     const multiUser = isMultiUserActive();
     const adminConf = isAdminConfigured();
 
-    if (!isPublicApiRoute(method, routePath)) {
+    if (!isPublicApiRoute(method, routePath, req)) {
       if ((multiUser || adminConf) && !ctx.authenticated) {
         res.status(401).json({ error: 'AUTH_REQUIRED' });
         return;
@@ -4587,7 +4809,8 @@ async function startServer() {
           (routePath === '/branches' || routePath.startsWith('/branches/'))) ||
         (routePath === '/users' || routePath.startsWith('/users/')) ||
         routePath.startsWith('/security/') ||
-        (method === 'POST' && routePath.startsWith('/backup/restore-zip'));
+        (method === 'POST' && routePath.startsWith('/backup/restore-zip')) ||
+        (method === 'POST' && routePath === '/backup/merge-zip');
 
       if (isAdminOnlyRoute) {
         const hasAdminAccess = adminConf ? ctx.adminUnlocked : !multiUser || ctx.isAdmin;
@@ -7992,6 +8215,10 @@ Fichiers generes :
       'vendor_active_challenge_hash',
       'vendor_active_challenge_exp',
       'vendor_active_challenge_edition',
+      'lan_sync_enabled',
+      'lan_sync_port',
+      'lan_sync_token',
+      'sync_tombstones_json',
     ]);
     const settingsPayload = buildSettingsPayload() as AppFullBackupPayload['settings'];
     const rawShopSettings = (
@@ -8140,6 +8367,10 @@ Fichiers generes :
       'vendor_active_challenge_hash',
       'vendor_active_challenge_exp',
       'vendor_active_challenge_edition',
+      'lan_sync_enabled',
+      'lan_sync_port',
+      'lan_sync_token',
+      'sync_tombstones_json',
     ];
     const preservedSecuritySet = new Set(PRESERVED_SECURITY_KEYS);
     const preservedSecurityEntries = (
@@ -9198,6 +9429,319 @@ Fichiers generes :
       }
     }
   );
+
+  app.post(
+    '/api/backup/merge-zip',
+    express.raw({
+      type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
+      limit: '250mb',
+    }),
+    async (req: Request, res: Response) => {
+      try {
+        let zipBytes: Uint8Array | null = null;
+        if (Buffer.isBuffer(req.body)) {
+          zipBytes = new Uint8Array(req.body);
+        }
+        if (!zipBytes || zipBytes.byteLength < 22) {
+          res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+          return;
+        }
+        const remotePayload = await parseBackupZip(zipBytes);
+        const localPayload = collectFullBackupPayload();
+        const localTombstones = getServerTombstones();
+        const { mergedPayload, mergedTombstones, stats } = mergeAppPayloadsBidirectional(
+          localPayload,
+          remotePayload,
+          { localTombstones, remoteTombstones: [] }
+        );
+        restoreFullBackupToSqlite(mergedPayload);
+        saveServerTombstones(mergedTombstones);
+        notifySyncSubscribers();
+        res.json({
+          ok: true,
+          manifest: mergedPayload.manifest,
+          settings: buildSettingsPayload(),
+          stats,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'INVALID_BACKUP_ARCHIVE') {
+          res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
+          return;
+        }
+        console.error('Failed to merge ZIP backup:', err);
+        res.status(500).json({ error: msg || 'Failed to merge ZIP backup' });
+      }
+    }
+  );
+
+  // --- Multi-Device Sync & LAN Wi-Fi Server ---
+  let lanHttpServer: http.Server | null = null;
+  let lanServerActivePort = 3845;
+  let lanServerLastError = '';
+
+  const getLocalNetworkIpv4s = (): string[] => {
+    const nets = os.networkInterfaces();
+    const ips: string[] = [];
+    for (const iface of Object.values(nets)) {
+      for (const addr of iface || []) {
+        if (addr && addr.family === 'IPv4' && !addr.internal) {
+          ips.push(addr.address);
+        }
+      }
+    }
+    return ips;
+  };
+
+  const getStoredLanPort = (): number => {
+    const row = db
+      .prepare("SELECT value FROM shop_settings WHERE key = 'lan_sync_port'")
+      .get() as { value: string } | undefined;
+    const n = Number.parseInt(row?.value || '3845', 10);
+    return Number.isFinite(n) && n >= 1024 && n <= 65535 ? n : 3845;
+  };
+
+  const getStoredLanEnabled = (): boolean => {
+    const row = db
+      .prepare("SELECT value FROM shop_settings WHERE key = 'lan_sync_enabled'")
+      .get() as { value: string } | undefined;
+    return row?.value === '1';
+  };
+
+  const buildLanSyncStatus = (): LanSyncServerStatus => {
+    const enabled = getStoredLanEnabled();
+    const port = lanHttpServer ? lanServerActivePort : getStoredLanPort();
+    const token = getOrCreateLanSyncToken();
+    const ips = getLocalNetworkIpv4s();
+    const urls = ips.map((ip) => `http://${ip}:${port}`);
+    const pairUrls = urls.map((u) => `${u}/?lanPair=${encodeURIComponent(token)}`);
+    return {
+      supported: true,
+      enabled,
+      running: Boolean(lanHttpServer && lanHttpServer.listening),
+      port,
+      token,
+      ips,
+      urls,
+      pairUrls,
+      error: lanServerLastError || undefined,
+    };
+  };
+
+  const stopLanSyncServer = async (): Promise<void> => {
+    if (!lanHttpServer) return;
+    const srv = lanHttpServer;
+    lanHttpServer = null;
+    await new Promise<void>((resolve) => {
+      srv.close(() => resolve());
+    });
+  };
+
+  const startLanSyncServer = async (desiredPort: number): Promise<void> => {
+    await stopLanSyncServer();
+    lanServerLastError = '';
+    const tryListen = (portToBind: number): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const srv = http.createServer((req, res) => {
+          (req as http.IncomingMessage & { __isLanSocket?: boolean }).__isLanSocket = true;
+          app(req, res);
+        });
+        srv.once('error', (err) => {
+          reject(err);
+        });
+        srv.listen(portToBind, '0.0.0.0', () => {
+          lanHttpServer = srv;
+          const address = srv.address();
+          const boundPort =
+            typeof address === 'object' && address ? address.port : portToBind;
+          resolve(boundPort);
+        });
+      });
+
+    try {
+      lanServerActivePort = await tryListen(desiredPort);
+    } catch {
+      try {
+        lanServerActivePort = await tryListen(0);
+      } catch (err2) {
+        lanServerLastError =
+          err2 instanceof Error ? err2.message : 'LAN_SERVER_BIND_FAILED';
+        throw err2;
+      }
+    }
+  };
+
+  app.get('/api/sync/ping', (_req: Request, res: Response) => {
+    const s = buildSettingsPayload();
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM products').get() as
+      | { cnt: number }
+      | undefined;
+    res.json({
+      ok: true,
+      storeName: s.storeName || '',
+      totalProducts: countRow?.cnt || 0,
+      revision: syncServerRevision,
+      ts: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/sync/snapshot', (_req: Request, res: Response) => {
+    const payload = collectFullBackupPayload();
+    const tombstones = getServerTombstones();
+    res.json({
+      ok: true,
+      payload,
+      tombstones,
+      revision: syncServerRevision,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/sync/apply-merged', (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        payload?: AppFullBackupPayload;
+        tombstones?: SyncDeletionTombstone[];
+      };
+      if (!body?.payload || !Array.isArray(body.payload.products)) {
+        res.status(400).json({ error: 'INVALID_SYNC_PAYLOAD' });
+        return;
+      }
+      restoreFullBackupToSqlite(body.payload);
+      saveServerTombstones(Array.isArray(body.tombstones) ? body.tombstones : []);
+      notifySyncSubscribers();
+      res.json({
+        ok: true,
+        settings: buildSettingsPayload(),
+        revision: syncServerRevision,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SYNC_APPLY_FAILED';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/sync/merge', (req: Request, res: Response) => {
+    try {
+      const incoming = req.body as SyncEnvelopePayload;
+      if (
+        !incoming ||
+        incoming.format !== 'gestion-antiquites-sync' ||
+        !incoming.payload
+      ) {
+        res.status(400).json({ error: 'INVALID_SYNC_ENVELOPE' });
+        return;
+      }
+      const localPayload = collectFullBackupPayload();
+      const localTombstones = getServerTombstones();
+      const { mergedPayload, mergedTombstones, stats } = mergeAppPayloadsBidirectional(
+        localPayload,
+        incoming.payload,
+        {
+          localTombstones,
+          remoteTombstones: Array.isArray(incoming.tombstones) ? incoming.tombstones : [],
+        }
+      );
+
+      // Persist changes if server side received additions/updates/deletions
+      const serverDiff = mergeAppPayloadsBidirectional(localPayload, mergedPayload, {
+        localTombstones,
+        remoteTombstones: mergedTombstones,
+      });
+      if (
+        serverDiff.stats.added > 0 ||
+        serverDiff.stats.updated > 0 ||
+        serverDiff.stats.deleted > 0
+      ) {
+        restoreFullBackupToSqlite(mergedPayload);
+        saveServerTombstones(mergedTombstones);
+        notifySyncSubscribers();
+      }
+
+      res.json({
+        ok: true,
+        payload: mergedPayload,
+        tombstones: mergedTombstones,
+        stats,
+        revision: syncServerRevision,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SYNC_MERGE_FAILED';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/sync/events', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ rev: syncServerRevision, connected: true })}\n\n`);
+    syncSseClients.add(res);
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        syncSseClients.delete(res);
+      }
+    }, 25_000);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      syncSseClients.delete(res);
+    });
+  });
+
+  app.get('/api/sync/lan-status', (_req: Request, res: Response) => {
+    res.json(buildLanSyncStatus());
+  });
+
+  app.post('/api/sync/lan-config', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        enabled?: boolean;
+        port?: number;
+        regenerateToken?: boolean;
+      };
+      if (body.regenerateToken) {
+        const nextToken = crypto.randomBytes(16).toString('hex').toUpperCase();
+        db.prepare(
+          "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('lan_sync_token', ?)"
+        ).run(nextToken);
+      } else {
+        getOrCreateLanSyncToken();
+      }
+
+      if (typeof body.port === 'number' && Number.isFinite(body.port)) {
+        const clamped = Math.max(1024, Math.min(65535, Math.trunc(body.port)));
+        db.prepare(
+          "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('lan_sync_port', ?)"
+        ).run(String(clamped));
+      }
+
+      const nextEnabled =
+        typeof body.enabled === 'boolean' ? body.enabled : getStoredLanEnabled();
+      db.prepare(
+        "INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('lan_sync_enabled', ?)"
+      ).run(nextEnabled ? '1' : '0');
+
+      if (nextEnabled) {
+        await startLanSyncServer(getStoredLanPort());
+      } else {
+        await stopLanSyncServer();
+      }
+      res.json(buildLanSyncStatus());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'LAN_CONFIG_FAILED';
+      res.status(500).json({ ...buildLanSyncStatus(), error: msg });
+    }
+  });
+
+  if (getStoredLanEnabled()) {
+    startLanSyncServer(getStoredLanPort()).catch((err) => {
+      console.error('Failed to auto-start LAN sync server:', err);
+    });
+  }
 
   // Meta (Facebook & Instagram) OAuth + Graph API Publishing
   app.get('/api/auth/meta/status', (req: Request, res: Response) => {

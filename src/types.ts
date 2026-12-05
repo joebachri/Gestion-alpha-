@@ -1366,3 +1366,82 @@ export interface SecurityOverview {
   activeSessions: SecurityActiveSession[];
   recentEvents: SecurityEvent[];
 }
+
+export type SyncMode = 'off' | 'github' | 'remote_server' | 'lan_pc';
+
+export type SyncEntityCollectionKey =
+  | 'products'
+  | 'productHistory'
+  | 'warehouses'
+  | 'branches'
+  | 'users'
+  | 'suppliers'
+  | 'customers'
+  | 'salesInvoices'
+  | 'paymentInstruments'
+  | 'inventoryAdjustments'
+  | 'purchaseOrders'
+  | 'entrySlips'
+  | 'exitSlips'
+  | 'cashVouchers'
+  | 'creditSlips'
+  | 'salesQuotes'
+  | 'returnSlips'
+  | 'shipments';
+
+export interface SyncDeletionTombstone {
+  entity: SyncEntityCollectionKey;
+  id: string;
+  deletedAt: string;
+}
+
+export interface SyncConfig {
+  mode: SyncMode;
+  autoSync: boolean;
+  syncIntervalSec: number;
+  deviceId: string;
+  deviceLabel: string;
+  githubOwner: string;
+  githubRepo: string;
+  githubBranch: string;
+  githubPath: string;
+  githubToken: string;
+  passphrase: string;
+  remoteUrl: string;
+  remoteToken: string;
+  lanServerUrl: string;
+  lanPairToken: string;
+  lastSyncAt: string;
+  lastRemoteSha: string;
+  lastSyncSummary: string;
+}
+
+export interface SyncMergeStats {
+  added: number;
+  updated: number;
+  deleted: number;
+  totalRecords: number;
+}
+
+export interface SyncEnvelopePayload {
+  format: 'gestion-antiquites-sync';
+  version: 1;
+  exportedAt: string;
+  deviceId: string;
+  deviceLabel: string;
+  payload: AppFullBackupPayload;
+  tombstones: SyncDeletionTombstone[];
+}
+
+export interface LanSyncServerStatus {
+  supported: boolean;
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  token: string;
+  ips: string[];
+  urls: string[];
+  pairUrls: string[];
+  error?: string;
+}
+

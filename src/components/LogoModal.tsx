@@ -12,6 +12,7 @@ import {
   Languages,
   Lock,
   Moon,
+  RefreshCw,
   RotateCcw,
   Shield,
   Smartphone,
@@ -88,7 +89,9 @@ interface LogoModalProps {
   restoringBackupZip?: boolean;
   onDownloadBackupZip?: () => Promise<void> | void;
   onRestoreBackupZip?: (file: File) => Promise<void>;
+  onMergeBackupZip?: (file: File) => Promise<void>;
   onOpenInstallModal?: () => void;
+  onOpenSyncModal?: () => void;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
 }
@@ -136,7 +139,9 @@ export function LogoModal({
   restoringBackupZip = false,
   onDownloadBackupZip,
   onRestoreBackupZip,
+  onMergeBackupZip,
   onOpenInstallModal,
+  onOpenSyncModal,
   onClose,
   onSave,
 }: LogoModalProps) {
@@ -186,6 +191,7 @@ export function LogoModal({
     normalizeBackupTime(autoBackupTime)
   );
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
+  const [pendingRestoreMode, setPendingRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [restoreError, setRestoreError] = useState('');
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -327,10 +333,16 @@ export function LogoModal({
   };
 
   const handleConfirmRestoreBackup = async () => {
-    if (!pendingRestoreFile || !onRestoreBackupZip || restoringBackupZip) return;
+    if (!pendingRestoreFile || restoringBackupZip) return;
     setRestoreError('');
     try {
-      await onRestoreBackupZip(pendingRestoreFile);
+      if (pendingRestoreMode === 'merge' && onMergeBackupZip) {
+        await onMergeBackupZip(pendingRestoreFile);
+      } else if (onRestoreBackupZip) {
+        await onRestoreBackupZip(pendingRestoreFile);
+      } else {
+        return;
+      }
       setPendingRestoreFile(null);
       onClose();
     } catch (err) {
@@ -870,6 +882,31 @@ export function LogoModal({
             </div>
           )}
 
+          {onOpenSyncModal && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#115E3B]/30 bg-[#ECF7F1]/80 p-4 dark:border-[#10B981]/35 dark:bg-[#0D271C]">
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-2 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                  <RefreshCw className="h-4 w-4 shrink-0" />
+                  <span>{t.syncSettingsCardTitle}</span>
+                </h3>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
+                  {t.syncSettingsCardHint}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSyncModal();
+                }}
+                className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-[#115E3B] px-3.5 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+              >
+                <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                <span>{t.syncSettingsOpenBtn}</span>
+              </button>
+            </div>
+          )}
+
           {onOpenInstallModal && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#115E3B]/25 bg-[#ECF7F1]/65 p-4 dark:border-[#10B981]/30 dark:bg-[#0C2118]">
               <div className="min-w-0 flex-1">
@@ -970,10 +1007,35 @@ export function LogoModal({
                 <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/60 dark:bg-amber-950/30">
                   <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="font-bold">{t.backupImportConfirmTitle}</p>
                       <p className="mt-0.5 truncate font-mono text-[11px]">{pendingRestoreFile.name}</p>
-                      <p className="mt-1 text-[11px] leading-relaxed">{t.backupImportConfirmText}</p>
+                      {onMergeBackupZip ? (
+                        <div className="mt-2 space-y-1.5">
+                          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-300/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#0B1F16] dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-[#F2F9F5]">
+                            <input
+                              type="radio"
+                              name="backupImportMode"
+                              checked={pendingRestoreMode === 'merge'}
+                              onChange={() => setPendingRestoreMode('merge')}
+                              className="accent-[#115E3B]"
+                            />
+                            <span>{t.backupImportModeMerge}</span>
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-300/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#0B1F16] dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-[#F2F9F5]">
+                            <input
+                              type="radio"
+                              name="backupImportMode"
+                              checked={pendingRestoreMode === 'replace'}
+                              onChange={() => setPendingRestoreMode('replace')}
+                              className="accent-[#115E3B]"
+                            />
+                            <span>{t.backupImportModeReplace}</span>
+                          </label>
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-[11px] leading-relaxed">{t.backupImportConfirmText}</p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

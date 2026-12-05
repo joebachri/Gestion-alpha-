@@ -55,6 +55,10 @@ import type {
   SupplierPayload,
   SupplierPurchasePayload,
   SupplierSummary,
+  AppFullBackupPayload,
+  LanSyncServerStatus,
+  SyncDeletionTombstone,
+  SyncMergeStats,
   Warehouse,
   WarehousePayload,
 } from '../types';
@@ -160,6 +164,10 @@ import {
   localUpdateVendorConfig,
   localUpdateWarehouse,
   localVendorRecoverAdminPassword,
+  localApplyMergedSyncPayload,
+  localCollectSyncSnapshot,
+  localMergeFullBackupZip,
+  subscribeLocalDataMutated,
 } from './storage';
 import { getExchangeRates, setExchangeRates } from './currency';
 import { buildDigitalFileFromQrSnapshot } from './qr';
@@ -170,6 +178,29 @@ export const isLocalOfflineMode = (): boolean =>
   (typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname));
 
 const isNative = isLocalOfflineMode;
+
+const apiMutationListeners = new Set<() => void>();
+let suppressApiMutationBroadcast = false;
+
+export function subscribeAnyDataMutated(listener: () => void): () => void {
+  apiMutationListeners.add(listener);
+  const unsubLocal = subscribeLocalDataMutated(listener);
+  return () => {
+    apiMutationListeners.delete(listener);
+    unsubLocal();
+  };
+}
+
+function emitApiMutation(): void {
+  if (suppressApiMutationBroadcast) return;
+  for (const l of apiMutationListeners) {
+    try {
+      l();
+    } catch {
+      // ignore
+    }
+  }
+}
 
 // Session token held strictly in JS memory (never in localStorage or sessionStorage)
 let inMemoryAuthToken = '';
@@ -215,6 +246,17 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
       lastUnauthorizedNotifyAt = now;
       authUnauthorizedListener?.();
     }
+  }
+  const method = (init?.method || 'GET').toUpperCase();
+  if (
+    res.ok &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) &&
+    input.startsWith('/api/') &&
+    !input.startsWith('/api/sync/') &&
+    !input.startsWith('/api/auth/admin/lock') &&
+    !input.startsWith('/api/backup/restore-zip')
+  ) {
+    emitApiMutation();
   }
   return res;
 }
@@ -1934,4 +1976,140 @@ export async function clearSecurityEventsApi(): Promise<{ ok: true }> {
   await throwIfHttpError(res, 'SECURITY_CLEAR_EVENTS_FAILED');
   return (await res.json()) as { ok: true };
 }
+
+// --- Multi-Device Synchronization & Smart Merge ---
+
+export async function collectSyncSnapshotApi(): Promise<{
+  payload: AppFullBackupPayload;
+  tombstones: SyncDeletionTombstone[];
+}> {
+  if (isNative()) {
+    return localCollectSyncSnapshot();
+  }
+  try {
+    const res = await apiFetch('/api/sync/snapshot', { cache: 'no-store' });
+    if (isAuthStatusError(res)) throw new Error('AUTH_REQUIRED');
+    if (!res.ok) throw new Error('SYNC_SNAPSHOT_FAILED');
+    return (await res.json()) as {
+      payload: AppFullBackupPayload;
+      tombstones: SyncDeletionTombstone[];
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'AUTH_REQUIRED') throw err;
+    return localCollectSyncSnapshot();
+  }
+}
+
+export async function applyMergedSyncPayloadApi(
+  mergedPayload: AppFullBackupPayload,
+  mergedTombstones: SyncDeletionTombstone[]
+): Promise<ShopSettings> {
+  if (isNative()) {
+    return localApplyMergedSyncPayload(mergedPayload, mergedTombstones);
+  }
+  suppressApiMutationBroadcast = true;
+  try {
+    const res = await apiFetch('/api/sync/apply-merged', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        payload: mergedPayload,
+        tombstones: mergedTombstones,
+      }),
+    });
+    await throwIfHttpError(res, 'SYNC_APPLY_FAILED');
+    const data = (await res.json()) as { ok: true; settings: ShopSettings };
+    try {
+      await localApplyMergedSyncPayload(mergedPayload, mergedTombstones);
+    } catch {
+      // mirror best-effort
+    }
+    return data.settings;
+  } finally {
+    suppressApiMutationBroadcast = false;
+  }
+}
+
+export async function mergeFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
+  ok: true;
+  manifest: AppFullBackupManifest;
+  settings: ShopSettings;
+  stats: SyncMergeStats;
+}> {
+  if (isNative()) {
+    return localMergeFullBackupZip(fileBytes);
+  }
+  try {
+    const res = await apiFetch('/api/backup/merge-zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: fileBytes,
+    });
+    if (res.status === 400) throw new Error('INVALID_BACKUP_ARCHIVE');
+    if (res.status === 403 || res.status === 401) throw new Error('ADMIN_REQUIRED');
+    if (!res.ok) throw new Error('BACKUP_RESTORE_FAILED');
+    return (await res.json()) as {
+      ok: true;
+      manifest: AppFullBackupManifest;
+      settings: ShopSettings;
+      stats: SyncMergeStats;
+    };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message === 'INVALID_BACKUP_ARCHIVE' ||
+        err.message === 'ADMIN_REQUIRED' ||
+        err.message === 'BACKUP_RESTORE_FAILED')
+    ) {
+      throw err;
+    }
+    return localMergeFullBackupZip(fileBytes);
+  }
+}
+
+export async function fetchLanSyncStatusApi(): Promise<LanSyncServerStatus> {
+  if (isNative()) {
+    return {
+      supported: false,
+      enabled: false,
+      running: false,
+      port: 3845,
+      token: '',
+      ips: [],
+      urls: [],
+      pairUrls: [],
+    };
+  }
+  try {
+    const res = await apiFetch('/api/sync/lan-status', { cache: 'no-store' });
+    if (!res.ok) throw new Error('LAN_STATUS_FAILED');
+    return (await res.json()) as LanSyncServerStatus;
+  } catch {
+    return {
+      supported: false,
+      enabled: false,
+      running: false,
+      port: 3845,
+      token: '',
+      ips: [],
+      urls: [],
+      pairUrls: [],
+    };
+  }
+}
+
+export async function updateLanSyncConfigApi(payload: {
+  enabled?: boolean;
+  port?: number;
+  regenerateToken?: boolean;
+}): Promise<LanSyncServerStatus> {
+  const res = await apiFetch('/api/sync/lan-config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await throwIfHttpError(res, 'LAN_CONFIG_FAILED');
+  return (await res.json()) as LanSyncServerStatus;
+}
+
 

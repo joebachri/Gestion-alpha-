@@ -1,5 +1,5 @@
-import { Building2, Camera, Store, User } from 'lucide-react';
-import type { AuthSessionInfo, Language } from '../types';
+import { Building2, Camera, RefreshCw, Store, User } from 'lucide-react';
+import type { AuthSessionInfo, Language, SyncMode } from '../types';
 import { translations } from '../i18n';
 import { AppAntiqueLogo } from './AppLogo';
 import { PWAInstallButton } from './InstallAppModal';
@@ -9,10 +9,14 @@ interface HeaderProps {
   customLogo: string;
   storeName?: string;
   authInfo?: AuthSessionInfo | null;
+  syncMode?: SyncMode;
+  syncing?: boolean;
+  syncHasError?: boolean;
   onGoHome: () => void;
   onOpenLogoSettings: () => void;
   onOpenUserSwitcher?: () => void;
   onOpenInstallModal?: () => void;
+  onOpenSyncModal?: () => void;
 }
 
 export function Header({
@@ -20,10 +24,14 @@ export function Header({
   customLogo,
   storeName,
   authInfo,
+  syncMode = 'off',
+  syncing = false,
+  syncHasError = false,
   onGoHome,
   onOpenLogoSettings,
   onOpenUserSwitcher,
   onOpenInstallModal,
+  onOpenSyncModal,
 }: HeaderProps) {
   const t = translations[lang];
   const cleanStoreName = (storeName || '').trim();
@@ -57,6 +65,27 @@ export function Header({
         </button>
 
         <div className="flex min-w-0 items-center gap-2">
+          {onOpenSyncModal && (
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              title={t.syncModalTitle}
+              aria-label={t.syncModalTitle}
+              className="relative inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 py-1.5 text-xs font-bold text-[#115E3B] transition-colors hover:border-[#115E3B]/45 hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399] dark:hover:bg-[#162E23]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{t.syncButtonLabel}</span>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  syncHasError
+                    ? 'bg-red-500'
+                    : syncMode !== 'off'
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-400'
+                }`}
+              />
+            </button>
+          )}
           {onOpenInstallModal && (
             <PWAInstallButton lang={lang} onOpenInstallModal={onOpenInstallModal} />
           )}
