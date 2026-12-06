@@ -1458,20 +1458,31 @@ export default function App() {
         setDigitalFileData(null);
         setSettings(restored.settings);
 
-        await Promise.all([
-          refreshAuthStatus(),
-          fetchSettings(),
-          fetchProducts(searchQuery),
-          fetchCustomers(customerSearch, customerCategory),
-          fetchSuppliers(supplierSearch, supplierCategory),
-          fetchWarehouses(),
-          fetchPosSales(),
-          fetchExitSlips(),
-          fetchCashVouchers(),
-          fetchCreditSlips(),
-          fetchReturnSlips(),
-          fetchShipments(),
-        ]);
+        const nextAuth = await fetchAuthStatusApi();
+        setAuthInfo(nextAuth);
+
+        const needsAuthBeforeDataFetch =
+          !isLocalOfflineMode() &&
+          (nextAuth.multiUserActive || nextAuth.adminConfigured) &&
+          !nextAuth.authenticated;
+
+        if (needsAuthBeforeDataFetch) {
+          await fetchSettings();
+        } else {
+          await Promise.all([
+            fetchSettings(),
+            fetchProducts(searchQuery),
+            fetchCustomers(customerSearch, customerCategory),
+            fetchSuppliers(supplierSearch, supplierCategory),
+            fetchWarehouses(),
+            fetchPosSales(),
+            fetchExitSlips(),
+            fetchCashVouchers(),
+            fetchCreditSlips(),
+            fetchReturnSlips(),
+            fetchShipments(),
+          ]);
+        }
 
         showToast(t.backupRestoredToast);
       } finally {
@@ -1492,7 +1503,6 @@ export default function App() {
       fetchShipments,
       fetchSuppliers,
       fetchWarehouses,
-      refreshAuthStatus,
       searchQuery,
       showToast,
       supplierCategory,
@@ -1508,7 +1518,17 @@ export default function App() {
         const buffer = await file.arrayBuffer();
         const merged = await mergeFullBackupZipApi(buffer);
         setSettings(merged.settings);
-        await Promise.all([refreshAuthStatus(), refreshAllBusinessData()]);
+        const nextAuth = await fetchAuthStatusApi();
+        setAuthInfo(nextAuth);
+        const needsAuthBeforeDataFetch =
+          !isLocalOfflineMode() &&
+          (nextAuth.multiUserActive || nextAuth.adminConfigured) &&
+          !nextAuth.authenticated;
+        if (needsAuthBeforeDataFetch) {
+          await fetchSettings();
+        } else {
+          await refreshAllBusinessData();
+        }
         showToast(
           `${t.backupMergeSuccessToast} +${merged.stats.added} / ~${merged.stats.updated}`
         );
@@ -1516,7 +1536,7 @@ export default function App() {
         setRestoringBackupZip(false);
       }
     },
-    [refreshAllBusinessData, refreshAuthStatus, showToast, t.backupMergeSuccessToast]
+    [fetchSettings, refreshAllBusinessData, showToast, t.backupMergeSuccessToast]
   );
 
   const handleSyncNow = useCallback(

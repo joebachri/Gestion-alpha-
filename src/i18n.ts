@@ -978,6 +978,8 @@ export const translations = {
     backupImportConfirmAction: 'Confirmer la restauration',
     backupRestoredToast: 'Intégralité des données restaurée avec succès.',
     backupInvalidError: 'Ce fichier ZIP n’est pas une sauvegarde valide de l’application.',
+    backupAdminRequiredError:
+      'Droits administrateur requis : déverrouillez les Paramètres avec le mot de passe administrateur avant d’importer.',
     backupRestoreError: 'Impossible de restaurer les données depuis ce fichier.',
     achatsNavLabel: 'Achats',
     achatsSubtitle: 'Bons de commande (BC) & entrées',
@@ -2429,6 +2431,8 @@ export const translations = {
     backupImportConfirmAction: 'تأكيد الاستعادة',
     backupRestoredToast: 'تمت استعادة جميع البيانات بنجاح.',
     backupInvalidError: 'ملف ZIP هذا ليس نسخة احتياطية صالحة للتطبيق.',
+    backupAdminRequiredError:
+      'صلاحيات المدير مطلوبة: افتح الإعدادات بكلمة مرور المدير قبل استيراد النسخة الاحتياطية.',
     backupRestoreError: 'تعذر استعادة البيانات من هذا الملف.',
     achatsNavLabel: 'المشتريات',
     achatsSubtitle: 'أوامر الشراء (BC) والإدخالات',

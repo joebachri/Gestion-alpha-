@@ -362,7 +362,11 @@ export function LogoModal({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       setRestoreError(
-        msg === 'INVALID_BACKUP_ARCHIVE' ? t.backupInvalidError : t.backupRestoreError
+        msg === 'INVALID_BACKUP_ARCHIVE'
+          ? t.backupInvalidError
+          : msg === 'ADMIN_REQUIRED'
+            ? t.backupAdminRequiredError
+            : t.backupRestoreError
       );
     }
   };

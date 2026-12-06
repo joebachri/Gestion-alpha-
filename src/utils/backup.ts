@@ -310,7 +310,8 @@ const MAX_BACKUP_ZIP_ENTRIES = 100;
 const MAX_BACKUP_JSON_TEXT_BYTES = 180 * 1024 * 1024;
 
 async function readSafeBackupJsonEntry(entry: JSZip.JSZipObject): Promise<Record<string, unknown>> {
-  const text = await entry.async('string');
+  const rawText = await entry.async('string');
+  const text = rawText.replace(/^\uFEFF/, '');
   if (text.length > MAX_BACKUP_JSON_TEXT_BYTES) {
     throw new Error('INVALID_BACKUP_ARCHIVE');
   }
@@ -340,7 +341,8 @@ export async function parseBackupZip(
 
   if (canonicalEntry) {
     try {
-      const text = await canonicalEntry.async('string');
+      const rawText = await canonicalEntry.async('string');
+      const text = rawText.replace(/^\uFEFF/, '');
       if (text.length > MAX_BACKUP_JSON_TEXT_BYTES) {
         throw new Error('INVALID_BACKUP_ARCHIVE');
       }

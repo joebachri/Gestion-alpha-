@@ -9335,6 +9335,13 @@ Fichiers generes :
       db.prepare('SELECT key, value FROM shop_settings').all() as Array<{ key: string; value: string }>
     ).filter((r) => preservedSecuritySet.has(r.key));
 
+    const callerAudit = getCurrentAudit();
+    const callerSessionRow = callerAudit.token
+      ? (db.prepare('SELECT * FROM auth_sessions WHERE token = ?').get(callerAudit.token) as
+          | AuthSessionRow
+          | undefined)
+      : undefined;
+
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM auth_sessions').run();
       db.prepare('DELETE FROM app_users').run();
@@ -10197,6 +10204,78 @@ Fichiers generes :
       for (const sh of payload.shipments || []) {
         if (sh?.id) restoreAudit('shipments', safeStr(sh.id).trim(), sh);
       }
+
+      if (callerSessionRow) {
+        const reinsertSession = db.prepare(
+          `INSERT OR REPLACE INTO auth_sessions (
+            token, session_type, user_id, user_name, user_gender,
+            is_admin, admin_unlocked, active_branch_id, active_branch_name,
+            ip_address, user_agent, last_active_at, created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        if (callerSessionRow.session_type === 'admin') {
+          reinsertSession.run(
+            callerSessionRow.token,
+            'admin',
+            callerSessionRow.user_id || 'admin',
+            callerSessionRow.user_name || 'Administrateur',
+            callerSessionRow.user_gender === 'female' ? 'female' : 'male',
+            1,
+            callerSessionRow.admin_unlocked ? 1 : 0,
+            callerSessionRow.active_branch_id || '',
+            callerSessionRow.active_branch_name || '',
+            callerSessionRow.ip_address || '',
+            callerSessionRow.user_agent || '',
+            now,
+            callerSessionRow.created_at || now,
+            callerSessionRow.expires_at
+          );
+        } else if (callerSessionRow.session_type === 'user') {
+          const restoredUser = callerSessionRow.user_id
+            ? (db
+                .prepare('SELECT id, full_name, gender, is_admin, is_active FROM app_users WHERE id = ?')
+                .get(callerSessionRow.user_id) as
+                | { id: string; full_name: string; gender: string; is_admin: number; is_active: number }
+                | undefined)
+            : undefined;
+          if (restoredUser && restoredUser.is_active) {
+            reinsertSession.run(
+              callerSessionRow.token,
+              'user',
+              restoredUser.id,
+              restoredUser.full_name || callerSessionRow.user_name || '',
+              restoredUser.gender === 'female' ? 'female' : 'male',
+              restoredUser.is_admin ? 1 : 0,
+              callerSessionRow.admin_unlocked ? 1 : 0,
+              callerSessionRow.active_branch_id || '',
+              callerSessionRow.active_branch_name || '',
+              callerSessionRow.ip_address || '',
+              callerSessionRow.user_agent || '',
+              now,
+              callerSessionRow.created_at || now,
+              callerSessionRow.expires_at
+            );
+          } else if (callerSessionRow.admin_unlocked) {
+            // Preserve the unlocked admin session if the restored database replaced user IDs
+            reinsertSession.run(
+              callerSessionRow.token,
+              'admin',
+              'admin',
+              'Administrateur',
+              'male',
+              1,
+              1,
+              callerSessionRow.active_branch_id || '',
+              callerSessionRow.active_branch_name || '',
+              callerSessionRow.ip_address || '',
+              callerSessionRow.user_agent || '',
+              now,
+              callerSessionRow.created_at || now,
+              callerSessionRow.expires_at
+            );
+          }
+        }
+      }
     });
     tx();
     ensureDefaultWarehouse();
@@ -10305,6 +10384,7 @@ Fichiers generes :
 
   app.post('/api/backup/restore-zip-commit', async (req: Request, res: Response) => {
     const uploadId = sanitizeUploadId((req.body as { uploadId?: unknown })?.uploadId);
+    const mode = (req.body as { mode?: unknown })?.mode === 'merge' ? 'merge' : 'restore';
     if (!uploadId) {
       res.status(400).json({ error: 'Missing uploadId' });
       return;
@@ -10321,14 +10401,33 @@ Fichiers generes :
         res.status(400).json({ error: 'INVALID_BACKUP_ARCHIVE' });
         return;
       }
-      const payload = await parseBackupZip(new Uint8Array(fileBuf));
-      restoreFullBackupToSqlite(payload);
-      res.json({
-        ok: true,
-        manifest: payload.manifest,
-        settings: buildSettingsPayload(),
-        uiPreferences: payload.uiPreferences || null,
-      });
+      const parsedPayload = await parseBackupZip(new Uint8Array(fileBuf));
+      if (mode === 'merge') {
+        const localPayload = collectFullBackupPayload();
+        const localTombstones = getServerTombstones();
+        const { mergedPayload, mergedTombstones, stats } = mergeAppPayloadsBidirectional(
+          localPayload,
+          parsedPayload,
+          { localTombstones, remoteTombstones: [] }
+        );
+        restoreFullBackupToSqlite(mergedPayload);
+        saveServerTombstones(mergedTombstones);
+        notifySyncSubscribers();
+        res.json({
+          ok: true,
+          manifest: mergedPayload.manifest,
+          settings: buildSettingsPayload(),
+          stats,
+        });
+      } else {
+        restoreFullBackupToSqlite(parsedPayload);
+        res.json({
+          ok: true,
+          manifest: parsedPayload.manifest,
+          settings: buildSettingsPayload(),
+          uiPreferences: parsedPayload.uiPreferences || null,
+        });
+      }
     } catch (err) {
       try {
         if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);

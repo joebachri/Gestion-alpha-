@@ -1590,10 +1590,15 @@ export async function exportFullBackupZipApi(options?: {
   }
 }
 
-async function uploadBackupZipInChunks(fileBytes: ArrayBuffer): Promise<globalThis.Response> {
+async function uploadBackupZipInChunks(
+  fileBytes: ArrayBuffer,
+  mode: 'restore' | 'merge' = 'restore'
+): Promise<globalThis.Response> {
   const initRes = await apiFetch('/api/backup/restore-zip-init', { method: 'POST' });
   if (!initRes.ok) {
-    throw new Error(initRes.status === 403 ? 'ADMIN_REQUIRED' : 'BACKUP_RESTORE_FAILED');
+    throw new Error(
+      initRes.status === 401 || initRes.status === 403 ? 'ADMIN_REQUIRED' : 'BACKUP_RESTORE_FAILED'
+    );
   }
   const { uploadId } = (await initRes.json()) as { uploadId: string };
   const chunkSize = 3 * 1024 * 1024;
@@ -1609,13 +1614,17 @@ async function uploadBackupZipInChunks(fileBytes: ArrayBuffer): Promise<globalTh
       body: slice,
     });
     if (!chunkRes.ok) {
-      throw new Error('BACKUP_RESTORE_FAILED');
+      throw new Error(
+        chunkRes.status === 401 || chunkRes.status === 403
+          ? 'ADMIN_REQUIRED'
+          : 'BACKUP_RESTORE_FAILED'
+      );
     }
   }
   return apiFetch('/api/backup/restore-zip-commit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ uploadId }),
+    body: JSON.stringify({ uploadId, mode }),
   });
 }
 
@@ -1631,7 +1640,7 @@ export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
   let res: globalThis.Response;
   try {
     if (fileBytes.byteLength > 4 * 1024 * 1024) {
-      res = await uploadBackupZipInChunks(fileBytes);
+      res = await uploadBackupZipInChunks(fileBytes, 'restore');
     } else {
       res = await apiFetch('/api/backup/restore-zip', {
         method: 'POST',
@@ -1641,13 +1650,15 @@ export async function restoreFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
         body: fileBytes,
       });
       if (res.status === 413) {
-        res = await uploadBackupZipInChunks(fileBytes);
+        res = await uploadBackupZipInChunks(fileBytes, 'restore');
       }
     }
   } catch (err) {
     if (
       err instanceof Error &&
-      (err.message === 'BACKUP_RESTORE_FAILED' || err.message === 'ADMIN_REQUIRED')
+      (err.message === 'INVALID_BACKUP_ARCHIVE' ||
+        err.message === 'BACKUP_RESTORE_FAILED' ||
+        err.message === 'ADMIN_REQUIRED')
     ) {
       throw err;
     }
@@ -2146,21 +2157,20 @@ export async function mergeFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
   if (isNative()) {
     return localMergeFullBackupZip(fileBytes);
   }
+  let res: globalThis.Response;
   try {
-    const res = await apiFetch('/api/backup/merge-zip', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/zip' },
-      body: fileBytes,
-    });
-    if (res.status === 400) throw new Error('INVALID_BACKUP_ARCHIVE');
-    if (res.status === 403 || res.status === 401) throw new Error('ADMIN_REQUIRED');
-    if (!res.ok) throw new Error('BACKUP_RESTORE_FAILED');
-    return (await res.json()) as {
-      ok: true;
-      manifest: AppFullBackupManifest;
-      settings: ShopSettings;
-      stats: SyncMergeStats;
-    };
+    if (fileBytes.byteLength > 4 * 1024 * 1024) {
+      res = await uploadBackupZipInChunks(fileBytes, 'merge');
+    } else {
+      res = await apiFetch('/api/backup/merge-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: fileBytes,
+      });
+      if (res.status === 413) {
+        res = await uploadBackupZipInChunks(fileBytes, 'merge');
+      }
+    }
   } catch (err) {
     if (
       err instanceof Error &&
@@ -2172,6 +2182,15 @@ export async function mergeFullBackupZipApi(fileBytes: ArrayBuffer): Promise<{
     }
     return localMergeFullBackupZip(fileBytes);
   }
+  if (res.status === 400) throw new Error('INVALID_BACKUP_ARCHIVE');
+  if (res.status === 403 || res.status === 401) throw new Error('ADMIN_REQUIRED');
+  if (!res.ok) throw new Error('BACKUP_RESTORE_FAILED');
+  return (await res.json()) as {
+    ok: true;
+    manifest: AppFullBackupManifest;
+    settings: ShopSettings;
+    stats: SyncMergeStats;
+  };
 }
 
 export async function fetchLanSyncStatusApi(): Promise<LanSyncServerStatus> {
