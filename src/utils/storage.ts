@@ -94,6 +94,7 @@ import {
   getDefaultAppEdition,
   isSafeHttpLicenseUrl,
   normalizeVendorPublicKeyStorageString,
+  parseVendorUnlockCode,
   sanitizeEditionLabel,
   verifyVendorLicenseCodeWeb,
   verifyVendorUnlockCodeWeb,
@@ -5945,26 +5946,32 @@ export async function localVendorRecoverAdminPassword(payload: {
   );
 
   const nowUnix = Math.floor(Date.now() / 1000);
+  const parsedUnlock = parseVendorUnlockCode(payload.unlockCode || '');
+  if (!parsedUnlock) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'format_invalid' });
+  }
+  if (!storedHash || !storedExp) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'challenge_missing' });
+  }
+  if (nowUnix > storedExp) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'challenge_expired' });
+  }
+  if (parsedUnlock.exp !== storedExp) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'challenge_mismatch' });
+  }
+  const candidateNonceHash = await sha256HexLocal(parsedUnlock.nonce);
+  if (!safeEqualHexLocal(candidateNonceHash, storedHash)) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'challenge_mismatch' });
+  }
+
   const verification = await verifyVendorUnlockCodeWeb({
     publicKeyInput: vendorInfo.normalizedPublicKey,
     edition: storedEdition,
     installId: vendorInfo.installId,
     unlockCode: payload.unlockCode || '',
   });
-
-  if (
-    !verification.ok ||
-    !storedHash ||
-    !storedExp ||
-    verification.exp !== storedExp ||
-    nowUnix > storedExp
-  ) {
-    throw new Error('INVALID_VENDOR_UNLOCK_CODE');
-  }
-
-  const candidateNonceHash = await sha256HexLocal(verification.nonce);
-  if (!safeEqualHexLocal(candidateNonceHash, storedHash)) {
-    throw new Error('INVALID_VENDOR_UNLOCK_CODE');
+  if (!verification.ok) {
+    throw Object.assign(new Error('INVALID_VENDOR_UNLOCK_CODE'), { reason: 'signature_mismatch' });
   }
 
   const pwd = await hashLocalSecret(newPassword);

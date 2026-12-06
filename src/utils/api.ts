@@ -304,10 +304,12 @@ export async function apiFetch(input: string, init?: RequestInit): Promise<globa
 
 export class ApiError extends Error {
   retryAfterSeconds?: number;
-  constructor(message: string, retryAfterSeconds?: number) {
+  reason?: string;
+  constructor(message: string, retryAfterSeconds?: number, reason?: string) {
     super(message);
     this.name = 'ApiError';
     this.retryAfterSeconds = retryAfterSeconds;
+    this.reason = reason;
   }
 }
 
@@ -315,16 +317,24 @@ async function throwIfHttpError(res: globalThis.Response, defaultCode: string): 
   if (res.ok) return;
   let errCode = defaultCode;
   let retryAfterSeconds: number | undefined;
+  let reason: string | undefined;
   try {
-    const body = (await res.json()) as { error?: string; retryAfterSeconds?: number };
+    const body = (await res.json()) as {
+      error?: string;
+      retryAfterSeconds?: number;
+      reason?: string;
+    };
     if (body?.error) errCode = body.error;
     if (typeof body?.retryAfterSeconds === 'number') {
       retryAfterSeconds = body.retryAfterSeconds;
     }
+    if (typeof body?.reason === 'string' && body.reason) {
+      reason = body.reason;
+    }
   } catch {
     // ignore non-json
   }
-  throw new ApiError(errCode, retryAfterSeconds);
+  throw new ApiError(errCode, retryAfterSeconds, reason);
 }
 
 function isAuthStatusError(res: globalThis.Response): boolean {

@@ -76,8 +76,12 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function cleanInvisibleChars(raw: string): string {
+  return String(raw || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF\u00A0]/g, '');
+}
+
 export function parseVendorPublicKeySpkiBytes(rawInput: string): Uint8Array | null {
-  const trimmed = String(rawInput || '').trim();
+  const trimmed = cleanInvisibleChars(rawInput).trim();
   if (!trimmed) return null;
 
   try {
@@ -153,7 +157,11 @@ export function parseVendorUnlockCode(rawCode: string): {
   exp: number;
   signatureBase64Url: string;
 } | null {
-  const compact = String(rawCode || '').replace(/\s+/g, '').trim();
+  const cleaned = cleanInvisibleChars(rawCode);
+  const embeddedMatch = cleaned.match(
+    /OK1\.[A-Fa-f0-9]{12,32}\.\d+\.[A-Za-z0-9_-]{80,120}/i
+  );
+  const compact = (embeddedMatch ? embeddedMatch[0] : cleaned.replace(/\s+/g, '')).trim();
   const parts = compact.split('.');
   if (parts.length !== 4 || parts[0].toUpperCase() !== 'OK1') return null;
   const nonce = parts[1].toUpperCase();
@@ -232,7 +240,11 @@ export function buildLicenseCanonicalMessage(params: {
 }
 
 export function parseVendorLicenseCode(rawCode: string): ParsedLicenseToken | null {
-  const compact = String(rawCode || '').replace(/\s+/g, '').trim();
+  const cleaned = cleanInvisibleChars(rawCode);
+  const embeddedMatch = cleaned.match(
+    /LIC1\.[^.\s]+\.[^.\s]+\.[A-Za-z_]+\.\d+\.\d+\.[A-Fa-f0-9]{8,32}\.[A-Za-z0-9_-]{80,120}/i
+  );
+  const compact = (embeddedMatch ? embeddedMatch[0] : cleaned.replace(/\s+/g, '')).trim();
   const parts = compact.split('.');
   if (parts.length !== 8 || parts[0].toUpperCase() !== 'LIC1') return null;
 

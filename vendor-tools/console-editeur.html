@@ -339,6 +339,7 @@
       <div id="unlockOutputBox" class="output-box">
         <strong data-i18n="unlockReadyTitle">Code de déblocage unique prêt à transmettre au client :</strong>
         <div id="unlockCodeDisplay" class="code-display mono"></div>
+        <div id="unlockKeyFingerprint" class="pill-info mono" style="margin-top:6px; display:none;"></div>
         <div class="row-actions">
           <button type="button" id="btnCopyUnlock" class="btn-primary" data-i18n="btnCopyUnlock">Copier OK1...</button>
           <a id="waReplyLink" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;" data-i18n="btnSendWa">
@@ -776,8 +777,12 @@
         }
       }
 
+      function cleanInvisible(str) {
+        return String(str || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF\u00A0]/g, '');
+      }
+
       function extractPublicKeySpkiBytes(gapubOrPem) {
-        const clean = String(gapubOrPem || '').trim();
+        const clean = cleanInvisible(gapubOrPem).trim();
         if (!clean) return null;
         if (clean.includes('BEGIN PUBLIC KEY')) {
           const body = clean
@@ -791,7 +796,7 @@
       }
 
       async function computeFingerprint(gapub) {
-        const clean = String(gapub || '').trim();
+        const clean = cleanInvisible(gapub).trim();
         if (!clean || !window.crypto?.subtle) {
           el('pubFingerprint').textContent = 'SHA256: —';
           return '';
@@ -817,8 +822,8 @@
         }
       }
 
-      async function importPrivateKey(rawPriv) {
-        const trimmed = String(rawPriv || '').trim();
+      async function importPrivateKey(rawPriv, extractable = false) {
+        const trimmed = cleanInvisible(rawPriv).trim();
         if (!trimmed) throw new Error(I18N[lang].errPrivMissing);
         let pkcs8Bytes;
         try {
@@ -836,7 +841,7 @@
             'pkcs8',
             pkcs8Bytes.buffer,
             { name: 'ECDSA', namedCurve: 'P-256' },
-            false,
+            Boolean(extractable),
             ['sign']
           );
         } catch {
@@ -844,8 +849,25 @@
         }
       }
 
+      async function derivePublicKeyFromPrivate(rawPriv) {
+        const privExt = await importPrivateKey(rawPriv, true);
+        const jwk = await crypto.subtle.exportKey('jwk', privExt);
+        const pubJwk = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true };
+        const pubKey = await crypto.subtle.importKey(
+          'jwk',
+          pubJwk,
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          true,
+          ['verify']
+        );
+        const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pubKey));
+        const gapub = 'GAPUB1.' + bytesToB64Url(spki);
+        const fp = await computeFingerprint(gapub);
+        return { gapub, fp, spki };
+      }
+
       async function importPublicKey(rawPub) {
-        const trimmed = String(rawPub || '').trim();
+        const trimmed = cleanInvisible(rawPub).trim();
         if (!trimmed) return null;
         try {
           const spki = extractPublicKeySpkiBytes(trimmed);
@@ -863,7 +885,7 @@
       }
 
       function updateChallengeMeta() {
-        const expVal = Number(el('expInput').value.trim());
+        const expVal = Number(cleanInvisible(el('expInput').value).trim());
         const meta = el('challengeMeta');
         if (!Number.isInteger(expVal) || expVal <= 0) {
           meta.style.display = 'none';
@@ -884,7 +906,11 @@
       }
 
       function parseChallengeText() {
-        const raw = el('challengeInput').value.replace(/\s+/g, '').trim();
+        const cleaned = cleanInvisible(el('challengeInput').value);
+        const embedded = cleaned.match(
+          /CH1\.[A-Za-z0-9_-]+\.[A-Za-z0-9-]+\.[A-Fa-f0-9]{12,32}\.\d+/i
+        );
+        const raw = (embedded ? embedded[0] : cleaned.replace(/\s+/g, '')).trim();
         if (!raw) return;
         const parts = raw.split('.');
         if (parts.length === 5 && parts[0].toUpperCase() === 'CH1') {
@@ -903,6 +929,29 @@
       el('btnFr').addEventListener('click', () => applyLang('fr'));
       el('btnAr').addEventListener('click', () => applyLang('ar'));
       el('pubKeyField').addEventListener('input', () => void computeFingerprint(el('pubKeyField').value));
+      el('privKeyField').addEventListener('input', async () => {
+        const val = cleanInvisible(el('privKeyField').value).trim();
+        if (!val) return;
+        try {
+          const derived = await derivePublicKeyFromPrivate(val);
+          if (!el('pubKeyField').value.trim()) {
+            el('pubKeyField').value = derived.gapub;
+            el('pairStatus').className = 'status-ok';
+            el('pairStatus').textContent = I18N[lang].pairValid;
+          } else {
+            const existingFp = await computeFingerprint(el('pubKeyField').value);
+            if (existingFp && existingFp !== derived.fp) {
+              el('pairStatus').className = 'status-bad';
+              el('pairStatus').textContent = I18N[lang].pairInvalid + ' (' + derived.fp + ')';
+            } else if (existingFp) {
+              el('pairStatus').className = 'status-ok';
+              el('pairStatus').textContent = I18N[lang].pairValid;
+            }
+          }
+        } catch {
+          // ignore partial input while typing
+        }
+      });
       el('challengeInput').addEventListener('input', parseChallengeText);
       el('expInput').addEventListener('input', updateChallengeMeta);
       el('licPlanSelect').addEventListener('change', updateLicPlanVisibility);
@@ -1024,15 +1073,16 @@
       el('btnSignUnlock').addEventListener('click', async () => {
         setError('');
         el('unlockOutputBox').classList.remove('show');
+        el('unlockKeyFingerprint').style.display = 'none';
         if (!window.crypto?.subtle) {
           setError(I18N[lang].errWebCrypto);
           return;
         }
 
-        const edition = el('editionInput').value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-        const installId = el('installIdInput').value.trim().toUpperCase();
-        const nonce = el('nonceInput').value.trim().toUpperCase();
-        const exp = Number(el('expInput').value.trim());
+        const edition = cleanInvisible(el('editionInput').value).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const installId = cleanInvisible(el('installIdInput').value).replace(/\s+/g, '').trim().toUpperCase();
+        const nonce = cleanInvisible(el('nonceInput').value).replace(/\s+/g, '').trim().toUpperCase();
+        const exp = Number(cleanInvisible(el('expInput').value).replace(/\s+/g, '').trim());
 
         if (!edition || !installId || !/^[A-F0-9]{12,32}$/.test(nonce) || !Number.isInteger(exp) || exp <= 0) {
           setError(I18N[lang].errFields);
@@ -1047,6 +1097,18 @@
 
         try {
           const privKey = await importPrivateKey(el('privKeyField').value);
+          const derived = await derivePublicKeyFromPrivate(el('privKeyField').value);
+          const pubInput = cleanInvisible(el('pubKeyField').value).trim();
+          if (pubInput) {
+            const pubInputFp = await computeFingerprint(pubInput);
+            if (pubInputFp && pubInputFp !== derived.fp) {
+              setError(I18N[lang].pairInvalid + ' (' + pubInputFp + ' ≠ ' + derived.fp + ')');
+              return;
+            }
+          } else {
+            el('pubKeyField').value = derived.gapub;
+          }
+
           const canonicalMsg = 'GA-VENDOR-RECOVER-V1|' + edition + '|' + installId + '|' + nonce + '|' + exp;
           const sigBuf = await crypto.subtle.sign(
             { name: 'ECDSA', hash: 'SHA-256' },
@@ -1055,6 +1117,9 @@
           );
           const unlockCode = 'OK1.' + nonce + '.' + exp + '.' + bytesToB64Url(new Uint8Array(sigBuf));
           el('unlockCodeDisplay').textContent = unlockCode;
+          el('unlockKeyFingerprint').textContent =
+            'Clé signature : ' + derived.fp + ' · ' + edition + ' · ' + installId;
+          el('unlockKeyFingerprint').style.display = 'inline-block';
           el('unlockOutputBox').classList.add('show');
 
           const digits = el('clientWhatsappInput').value.replace(/\D+/g, '');

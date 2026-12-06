@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -90,16 +90,24 @@ export function AuthGateModal({
   const [vendorChallengeCopied, setVendorChallengeCopied] = useState(false);
   const [vendorUnlockCode, setVendorUnlockCode] = useState('');
 
+  const prevIsOpenRef = useRef(false);
+
   useEffect(() => {
+    const justOpened = isOpen && !prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
     if (!isOpen) return;
-    setErrorMsg('');
-    setPassword('');
-    setRecoverOpen(false);
-    setIssuedRecoveryKey('');
-    setPendingAuthAfterRecovery(null);
-    setVendorChallengeCode('');
-    setVendorUnlockCode('');
-    setVendorChallengeCopied(false);
+
+    if (justOpened) {
+      setErrorMsg('');
+      setPassword('');
+      setRecoverOpen(false);
+      setIssuedRecoveryKey('');
+      setPendingAuthAfterRecovery(null);
+      setVendorChallengeCode('');
+      setVendorUnlockCode('');
+      setVendorChallengeCopied(false);
+    }
+
     if (authInfo.usersSummary.length === 0) {
       setLoginKind('admin');
     } else if (!selectedUserId) {
@@ -112,7 +120,7 @@ export function AuthGateModal({
           authInfo.branches[0]?.id ||
           ''
       );
-    } else {
+    } else if (justOpened) {
       setBranchId(
         authInfo.activeBranchId ||
           authInfo.branches.find((b) => b.isDefault)?.id ||
@@ -137,6 +145,10 @@ export function AuthGateModal({
 
   const formatAuthError = (err: unknown, fallbackMessage: string): string => {
     const code = err instanceof Error ? err.message : '';
+    const reason =
+      err && typeof err === 'object' && 'reason' in err
+        ? String((err as { reason?: string }).reason || '')
+        : '';
     if (code === 'RATE_LIMITED_LOCKOUT') {
       const seconds = err instanceof ApiError && err.retryAfterSeconds ? err.retryAfterSeconds : 60;
       const mins = Math.max(1, Math.ceil(seconds / 60));
@@ -145,7 +157,18 @@ export function AuthGateModal({
     if (code === 'RATE_LIMITED') return t.securityRateLimitError;
     if (code === 'WEAK_PASSWORD') return t.securityWeakPasswordError;
     if (code === 'PASSWORD_TOO_SHORT') return t.adminPasswordMinError;
-    if (code === 'INVALID_VENDOR_UNLOCK_CODE') return t.vendorRecoverInvalidCodeError;
+    if (code === 'INVALID_VENDOR_UNLOCK_CODE') {
+      if (reason === 'format_invalid') return t.vendorRecoverErrFormat;
+      if (reason === 'challenge_missing') return t.vendorRecoverErrMissing;
+      if (reason === 'challenge_expired') return t.vendorRecoverErrExpired;
+      if (reason === 'challenge_mismatch') return t.vendorRecoverErrChallengeMismatch;
+      if (reason === 'signature_mismatch') {
+        return authInfo.vendorPublicKeyFingerprint
+          ? `${t.vendorRecoverErrSignatureMismatch} (${authInfo.vendorPublicKeyFingerprint})`
+          : t.vendorRecoverErrSignatureMismatch;
+      }
+      return t.vendorRecoverInvalidCodeError;
+    }
     if (code === 'VENDOR_RECOVERY_NOT_CONFIGURED') return t.vendorAdminStatusMissing;
     return fallbackMessage;
   };
@@ -555,7 +578,7 @@ export function AuthGateModal({
                   value={recoverAnswer}
                   onChange={(e) => setRecoverAnswer(e.target.value)}
                   placeholder={t.adminRecoveryAnswerPlaceholder}
-                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                 />
               </div>
             ) : recoverMethod === 'recovery_key' ? (
@@ -570,7 +593,7 @@ export function AuthGateModal({
                   value={recoverKey}
                   onChange={(e) => setRecoverKey(e.target.value)}
                   placeholder="GA-XXXX-XXXX-XXXX"
-                  className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm uppercase text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                  className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm uppercase text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                 />
               </div>
             ) : (
@@ -582,7 +605,7 @@ export function AuthGateModal({
                   <p className="text-[11px] leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
                     {t.vendorRecoverStep1Hint}
                   </p>
-                  <div className="flex flex-wrap gap-2 text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
                     <span>
                       {t.vendorRecoverEditionLabel}:{' '}
                       <strong className="font-mono-code">
@@ -594,6 +617,14 @@ export function AuthGateModal({
                         {t.vendorRecoverInstallIdLabel}:{' '}
                         <strong className="font-mono-code">
                           {vendorChallengeInstallId || authInfo.vendorInstallId}
+                        </strong>
+                      </span>
+                    )}
+                    {authInfo.vendorPublicKeyFingerprint && (
+                      <span>
+                        {t.vendorRecoverFingerprintLabel}:{' '}
+                        <strong dir="ltr" className="font-mono-code">
+                          {authInfo.vendorPublicKeyFingerprint}
                         </strong>
                       </span>
                     )}
@@ -668,7 +699,7 @@ export function AuthGateModal({
                     value={vendorUnlockCode}
                     onChange={(e) => setVendorUnlockCode(e.target.value)}
                     placeholder={t.vendorRecoverUnlockCodePlaceholder}
-                    className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                    className="font-mono-code min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                   />
                 </div>
               </div>
@@ -684,7 +715,7 @@ export function AuthGateModal({
                 value={recoverNewPassword}
                 onChange={(e) => setRecoverNewPassword(e.target.value)}
                 placeholder={t.adminPasswordPlaceholder}
-                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
               />
             </div>
 
@@ -698,7 +729,7 @@ export function AuthGateModal({
                 value={recoverConfirmPassword}
                 onChange={(e) => setRecoverConfirmPassword(e.target.value)}
                 placeholder={t.adminPasswordPlaceholder}
-                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
               />
             </div>
 
@@ -766,7 +797,7 @@ export function AuthGateModal({
                     <select
                       value={selectedUserId}
                       onChange={(e) => handleSelectUser(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] pl-9 pr-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                      className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] pl-9 pr-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                     >
                       {authInfo.usersSummary.map((u) => (
                         <option key={u.id} value={u.id}>
@@ -783,7 +814,7 @@ export function AuthGateModal({
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
                     placeholder={t.loginUsernamePlaceholder}
-                    className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                    className="min-h-[40px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                   />
                 </div>
               </>
@@ -797,7 +828,7 @@ export function AuthGateModal({
                 <select
                   value={branchId}
                   onChange={(e) => setBranchId(e.target.value)}
-                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-sm font-semibold text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                 >
                   {activeBranches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -820,7 +851,7 @@ export function AuthGateModal({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={t.adminPasswordPlaceholder}
-                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] pl-9 pr-11 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+                  className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] pl-9 pr-11 text-sm text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:bg-white focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
                 />
                 <button
                   type="button"

@@ -37,41 +37,49 @@
   html.dark {
     color-scheme: dark;
   }
+}
 
-  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-  html.dark textarea,
-  html.dark select {
-    color: #F2F9F5;
-    caret-color: #34D399;
-  }
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+html.dark textarea,
+html.dark select {
+  color: #F2F9F5;
+  caret-color: #34D399;
+}
 
-  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
-  html.dark textarea:focus,
-  html.dark select:focus {
-    background-color: #0D1E16;
-    color: #F2F9F5;
-  }
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus-visible,
+html.dark textarea:focus,
+html.dark textarea:focus-visible,
+html.dark select:focus,
+html.dark select:focus-visible {
+  background-color: #0D1E16 !important;
+  color: #F2F9F5 !important;
+  caret-color: #34D399;
+}
 
-  html.dark input::placeholder,
-  html.dark textarea::placeholder {
-    color: #8FB39E;
-    opacity: 1;
-  }
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #8FB39E;
+  opacity: 1;
+}
 
-  html.dark select option {
-    background-color: #0F2119;
-    color: #F2F9F5;
-  }
+html.dark select option {
+  background-color: #0F2119;
+  color: #F2F9F5;
+}
 
-  html.dark input:-webkit-autofill,
-  html.dark input:-webkit-autofill:hover,
-  html.dark input:-webkit-autofill:focus,
-  html.dark textarea:-webkit-autofill,
-  html.dark select:-webkit-autofill {
-    -webkit-text-fill-color: #F2F9F5;
-    -webkit-box-shadow: 0 0 0 1000px #0D1E16 inset;
-    transition: background-color 5000s ease-in-out 0s;
-  }
+html.dark input:-webkit-autofill,
+html.dark input:-webkit-autofill:hover,
+html.dark input:-webkit-autofill:focus,
+html.dark textarea:-webkit-autofill,
+html.dark textarea:-webkit-autofill:focus,
+html.dark select:-webkit-autofill,
+html.dark select:-webkit-autofill:focus {
+  -webkit-text-fill-color: #F2F9F5 !important;
+  -webkit-box-shadow: 0 0 0 1000px #0D1E16 inset !important;
+  box-shadow: 0 0 0 1000px #0D1E16 inset !important;
+  caret-color: #34D399 !important;
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 .font-display {

@@ -1500,7 +1500,14 @@ function parseVendorUnlockCodeNode(rawCode: string): {
   exp: number;
   sigBuf: Buffer;
 } | null {
-  const compact = String(rawCode || '').replace(/\s+/g, '').trim();
+  const cleaned = String(rawCode || '').replace(
+    /[\u200B-\u200F\u202A-\u202E\uFEFF\u00A0]/g,
+    ''
+  );
+  const embeddedMatch = cleaned.match(
+    /OK1\.[A-Fa-f0-9]{12,32}\.\d+\.[A-Za-z0-9_-]{80,120}/i
+  );
+  const compact = (embeddedMatch ? embeddedMatch[0] : cleaned.replace(/\s+/g, '')).trim();
   const parts = compact.split('.');
   if (parts.length !== 4 || parts[0].toUpperCase() !== 'OK1') return null;
   const nonce = parts[1].toUpperCase();
@@ -6349,18 +6356,29 @@ Fichiers generes :
     const nowUnix = Math.floor(Date.now() / 1000);
 
     let verified = false;
-    if (
-      parsedUnlock &&
-      storedChallengeHash &&
-      storedChallengeExp > 0 &&
-      parsedUnlock.exp === storedChallengeExp &&
-      nowUnix <= storedChallengeExp
-    ) {
+    let failureReason:
+      | 'format_invalid'
+      | 'challenge_missing'
+      | 'challenge_expired'
+      | 'challenge_mismatch'
+      | 'signature_mismatch' = 'signature_mismatch';
+
+    if (!parsedUnlock) {
+      failureReason = 'format_invalid';
+    } else if (!storedChallengeHash || storedChallengeExp <= 0) {
+      failureReason = 'challenge_missing';
+    } else if (nowUnix > storedChallengeExp) {
+      failureReason = 'challenge_expired';
+    } else if (parsedUnlock.exp !== storedChallengeExp) {
+      failureReason = 'challenge_mismatch';
+    } else {
       const candidateNonceHash = crypto
         .createHash('sha256')
         .update(parsedUnlock.nonce)
         .digest('hex');
-      if (safeEqualStrings(candidateNonceHash, storedChallengeHash)) {
+      if (!safeEqualStrings(candidateNonceHash, storedChallengeHash)) {
+        failureReason = 'challenge_mismatch';
+      } else {
         const canonicalMsg = `GA-VENDOR-RECOVER-V1|${storedEdition}|${installId}|${parsedUnlock.nonce}|${parsedUnlock.exp}`;
         try {
           verified = crypto.verify(
@@ -6371,6 +6389,9 @@ Fichiers generes :
           );
         } catch {
           verified = false;
+        }
+        if (!verified) {
+          failureReason = 'signature_mismatch';
         }
       }
     }
@@ -6384,10 +6405,10 @@ Fichiers generes :
         userAgent: String(req.headers['user-agent'] || ''),
         routePath: req.path,
         username: 'Administrateur',
-        message: 'Tentative de récupération Éditeur rejetée (code invalide ou expiré).',
+        message: `Tentative de récupération Éditeur rejetée (${failureReason}).`,
         blocked: true,
       });
-      res.status(401).json({ error: 'INVALID_VENDOR_UNLOCK_CODE' });
+      res.status(401).json({ error: 'INVALID_VENDOR_UNLOCK_CODE', reason: failureReason });
       return;
     }
 
