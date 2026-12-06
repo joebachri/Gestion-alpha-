@@ -808,7 +808,9 @@ export function LogoModal({
                 </div>
               )}
 
-              {activeTab !== 'general' && authInfo && authInfo.adminConfigured ? (
+              {activeTab !== 'general' &&
+              authInfo &&
+              (authInfo.adminConfigured || activeTab === 'security') ? (
                 <AdminManagementPanel
                   lang={lang}
                   activeTab={activeTab}

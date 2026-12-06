@@ -1289,124 +1289,126 @@ export function AdminManagementPanel({
   // --- Security tab ---
   return (
     <div className="space-y-4">
-      <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
-        <h3 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-          <Shield className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
-          <span>{t.adminChangePasswordTitle}</span>
-        </h3>
+      {authInfo.adminConfigured && (
+        <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+            <Shield className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+            <span>{t.adminChangePasswordTitle}</span>
+          </h3>
 
-        {secError && (
-          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{secError}</span>
+          {secError && (
+            <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{secError}</span>
+            </div>
+          )}
+
+          {secIssuedKey && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 dark:border-amber-700/60 dark:bg-amber-950/30">
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                {t.adminRecoveryKeyBannerTitle}
+              </p>
+              <p className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
+                {t.adminRecoveryKeyBannerHint}
+              </p>
+              <p
+                dir="ltr"
+                className="font-mono-code mt-2 select-all rounded-lg border border-amber-300 bg-white px-3 py-2 text-center text-sm font-bold tracking-wider text-[#0B1F16] dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+              >
+                {secIssuedKey}
+              </p>
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.adminCurrentPasswordLabel}
+            </label>
+            <input
+              type="password"
+              value={secCurrentPassword}
+              onChange={(e) => setSecCurrentPassword(e.target.value)}
+              placeholder={t.adminPasswordPlaceholder}
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
           </div>
-        )}
 
-        {secIssuedKey && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 dark:border-amber-700/60 dark:bg-amber-950/30">
-            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-              {t.adminRecoveryKeyBannerTitle}
-            </p>
-            <p className="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
-              {t.adminRecoveryKeyBannerHint}
-            </p>
-            <p
-              dir="ltr"
-              className="font-mono-code mt-2 select-all rounded-lg border border-amber-300 bg-white px-3 py-2 text-center text-sm font-bold tracking-wider text-[#0B1F16] dark:border-amber-700/60 dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                {t.adminNewPasswordLabel}
+              </label>
+              <input
+                type="password"
+                value={secNewPassword}
+                onChange={(e) => setSecNewPassword(e.target.value)}
+                placeholder={t.adminPasswordPlaceholder}
+                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                {t.adminPasswordConfirmLabel}
+              </label>
+              <input
+                type="password"
+                value={secConfirmPassword}
+                onChange={(e) => setSecConfirmPassword(e.target.value)}
+                placeholder={t.adminPasswordPlaceholder}
+                className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.adminRecoveryQuestionLabel}
+            </label>
+            <input
+              type="text"
+              value={secQuestion}
+              onChange={(e) => setSecQuestion(e.target.value)}
+              placeholder={t.adminRecoveryQuestionPlaceholder}
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+              {t.adminRecoveryAnswerLabel}
+            </label>
+            <input
+              type="text"
+              value={secAnswer}
+              onChange={(e) => setSecAnswer(e.target.value)}
+              placeholder={t.adminRecoveryAnswerPlaceholder}
+              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+            <button
+              type="button"
+              disabled={secSaving}
+              onClick={() => void handleUpdateSecurity(false)}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
             >
-              {secIssuedKey}
-            </p>
-          </div>
-        )}
+              <KeyRound className="h-4 w-4" />
+              <span>{t.adminUpdateSecurityButton}</span>
+            </button>
 
-        <div>
-          <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-            {t.adminCurrentPasswordLabel}
-          </label>
-          <input
-            type="password"
-            value={secCurrentPassword}
-            onChange={(e) => setSecCurrentPassword(e.target.value)}
-            placeholder={t.adminPasswordPlaceholder}
-            className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-          />
-        </div>
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-              {t.adminNewPasswordLabel}
-            </label>
-            <input
-              type="password"
-              value={secNewPassword}
-              onChange={(e) => setSecNewPassword(e.target.value)}
-              placeholder={t.adminPasswordPlaceholder}
-              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-              {t.adminPasswordConfirmLabel}
-            </label>
-            <input
-              type="password"
-              value={secConfirmPassword}
-              onChange={(e) => setSecConfirmPassword(e.target.value)}
-              placeholder={t.adminPasswordPlaceholder}
-              className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-            />
+            <button
+              type="button"
+              disabled={secSaving}
+              onClick={() => void handleUpdateSecurity(true)}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#115E3B]/35 bg-white px-4 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#34D399]/35 dark:bg-[#0F2119] dark:text-[#34D399]"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>{t.adminRegenerateKeyButton}</span>
+            </button>
           </div>
         </div>
-
-        <div>
-          <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-            {t.adminRecoveryQuestionLabel}
-          </label>
-          <input
-            type="text"
-            value={secQuestion}
-            onChange={(e) => setSecQuestion(e.target.value)}
-            placeholder={t.adminRecoveryQuestionPlaceholder}
-            className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
-            {t.adminRecoveryAnswerLabel}
-          </label>
-          <input
-            type="text"
-            value={secAnswer}
-            onChange={(e) => setSecAnswer(e.target.value)}
-            placeholder={t.adminRecoveryAnswerPlaceholder}
-            className="min-h-[44px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-sm text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
-          />
-        </div>
-
-        <div className="flex flex-col gap-2 pt-1 sm:flex-row">
-          <button
-            type="button"
-            disabled={secSaving}
-            onClick={() => void handleUpdateSecurity(false)}
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-semibold text-white hover:bg-[#0D4A2E] disabled:opacity-60 dark:bg-[#10B981] dark:text-[#052E1C]"
-          >
-            <KeyRound className="h-4 w-4" />
-            <span>{t.adminUpdateSecurityButton}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={secSaving}
-            onClick={() => void handleUpdateSecurity(true)}
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#115E3B]/35 bg-white px-4 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#34D399]/35 dark:bg-[#0F2119] dark:text-[#34D399]"
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span>{t.adminRegenerateKeyButton}</span>
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Assistance Éditeur (Récupération Vendeur par signature ECDSA P-256) */}
       <div className="space-y-3 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">

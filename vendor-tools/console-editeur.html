@@ -693,6 +693,35 @@
         return out;
       }
 
+      async function copyTextSafe(text) {
+        const value = String(text || '');
+        if (!value) return false;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(value);
+            return true;
+          }
+        } catch {
+          // Fallback below for file:// Chrome contexts
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = value;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      }
+
       function setError(msg) {
         const box = el('errorBox');
         if (!msg) {
@@ -747,6 +776,20 @@
         }
       }
 
+      function extractPublicKeySpkiBytes(gapubOrPem) {
+        const clean = String(gapubOrPem || '').trim();
+        if (!clean) return null;
+        if (clean.includes('BEGIN PUBLIC KEY')) {
+          const body = clean
+            .replace(/-----BEGIN PUBLIC KEY-----/g, '')
+            .replace(/-----END PUBLIC KEY-----/g, '')
+            .replace(/\s+/g, '');
+          return b64UrlToBytes(body);
+        }
+        const raw = clean.startsWith('GAPUB1.') ? clean.slice(7).trim() : clean;
+        return b64UrlToBytes(raw);
+      }
+
       async function computeFingerprint(gapub) {
         const clean = String(gapub || '').trim();
         if (!clean || !window.crypto?.subtle) {
@@ -754,8 +797,11 @@
           return '';
         }
         try {
-          const raw = clean.startsWith('GAPUB1.') ? clean.slice(7) : clean;
-          const bytes = b64UrlToBytes(raw);
+          const bytes = extractPublicKeySpkiBytes(clean);
+          if (!bytes || bytes.length < 40) {
+            el('pubFingerprint').textContent = 'SHA256: —';
+            return '';
+          }
           const digest = await crypto.subtle.digest('SHA-256', bytes);
           const hex = Array.from(new Uint8Array(digest))
             .slice(0, 6)
@@ -802,8 +848,8 @@
         const trimmed = String(rawPub || '').trim();
         if (!trimmed) return null;
         try {
-          const body = trimmed.startsWith('GAPUB1.') ? trimmed.slice(7).trim() : trimmed;
-          const spki = b64UrlToBytes(body);
+          const spki = extractPublicKeySpkiBytes(trimmed);
+          if (!spki) return null;
           return await crypto.subtle.importKey(
             'spki',
             spki.buffer,
@@ -899,11 +945,11 @@
       el('btnCopyPub').addEventListener('click', async () => {
         const val = el('pubKeyField').value.trim();
         if (!val) return;
-        try {
-          await navigator.clipboard.writeText(val);
+        const ok = await copyTextSafe(val);
+        if (ok) {
           el('btnCopyPub').textContent = I18N[lang].copied;
           setTimeout(() => { el('btnCopyPub').textContent = I18N[lang].btnCopyPub; }, 1800);
-        } catch {}
+        }
       });
 
       el('btnVerifyPair').addEventListener('click', async () => {
@@ -939,6 +985,7 @@
         const fp = await computeFingerprint(pub);
         const payload = {
           version: 1,
+          algorithm: 'ECDSA-P256-SHA256',
           curve: 'P-256',
           publicKey: pub,
           privateKey: priv,
@@ -1027,11 +1074,11 @@
       el('btnCopyUnlock').addEventListener('click', async () => {
         const txt = el('unlockCodeDisplay').textContent.trim();
         if (!txt) return;
-        try {
-          await navigator.clipboard.writeText(txt);
+        const ok = await copyTextSafe(txt);
+        if (ok) {
           el('btnCopyUnlock').textContent = I18N[lang].copied;
           setTimeout(() => { el('btnCopyUnlock').textContent = I18N[lang].btnCopyUnlock; }, 1800);
-        } catch {}
+        }
       });
 
       el('btnGenLicense').addEventListener('click', async () => {
@@ -1131,11 +1178,11 @@
       el('btnCopyLicense').addEventListener('click', async () => {
         const txt = el('licCodeDisplay').textContent.trim();
         if (!txt) return;
-        try {
-          await navigator.clipboard.writeText(txt);
+        const ok = await copyTextSafe(txt);
+        if (ok) {
           el('btnCopyLicense').textContent = I18N[lang].copied;
           setTimeout(() => { el('btnCopyLicense').textContent = I18N[lang].btnCopyLicense; }, 1800);
-        } catch {}
+        }
       });
 
       function applyEntryToRegistry() {
@@ -1178,11 +1225,11 @@
         applyEntryToRegistry();
         const txt = el('registryJsonOutput').value.trim();
         if (!txt) return;
-        try {
-          await navigator.clipboard.writeText(txt);
+        const ok = await copyTextSafe(txt);
+        if (ok) {
           el('btnCopyRegistryJson').textContent = I18N[lang].copied;
           setTimeout(() => { el('btnCopyRegistryJson').textContent = I18N[lang].btnCopyRegistryJson; }, 1800);
-        } catch {}
+        }
       });
 
       el('btnPushRemoteServer').addEventListener('click', async () => {
