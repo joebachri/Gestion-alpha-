@@ -115,6 +115,7 @@ import {
 import { extractPrefixLetter } from './image';
 import { createFullPermissions, normalizeUserPermissions } from './permissions';
 import { populateBilingualProductFields } from './productTranslation';
+import { deriveScryptHex } from './scrypt';
 import lanternImg from '../assets/images/antique_copper_lantern_1794787509666.jpg';
 import chestImg from '../assets/images/antique_berber_chest_1794787509355.jpg';
 import ceramicImg from '../assets/images/antique_fez_ceramic_1794787509914.jpg';
@@ -3227,7 +3228,11 @@ export async function localRestoreFullBackupZip(
 
     const usersStore = tx.objectStore(STORE_USERS);
     for (const u of payload.users || []) {
-      usersStore.put(u);
+      usersStore.put({
+        ...u,
+        passwordHash: String(u.passwordHash || '').trim().toLowerCase(),
+        passwordSalt: String(u.passwordSalt || '').trim().toLowerCase(),
+      });
     }
 
     const suppliersStore = tx.objectStore(STORE_SUPPLIERS);
@@ -4312,19 +4317,43 @@ async function hashLocalSecret(
   return { hash, salt };
 }
 
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  const lowerA = a.toLowerCase();
+  const lowerB = b.toLowerCase();
+  let diff = 0;
+  for (let i = 0; i < lowerA.length; i += 1) {
+    diff |= lowerA.charCodeAt(i) ^ lowerB.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 async function verifyLocalSecret(
   plain: string,
   expectedHash: string,
   salt: string
 ): Promise<boolean> {
-  if (!plain || !expectedHash || !salt) return false;
-  const derived = await hashLocalSecret(plain, salt);
-  if (derived.hash.length !== expectedHash.length) return false;
-  let diff = 0;
-  for (let i = 0; i < derived.hash.length; i += 1) {
-    diff |= derived.hash.charCodeAt(i) ^ expectedHash.charCodeAt(i);
+  const normalizedHash = String(expectedHash || '').trim().toLowerCase();
+  const normalizedSalt = String(salt || '').trim().toLowerCase();
+  if (!plain || !normalizedHash || !normalizedSalt) return false;
+  try {
+    // 64 hex chars (32 bytes): PBKDF2-SHA256 (standard portable user/local hash)
+    if (/^[a-f0-9]{64}$/.test(normalizedHash)) {
+      if (!/^[a-f0-9]+$/.test(normalizedSalt) || normalizedSalt.length % 2 !== 0) {
+        return false;
+      }
+      const derived = await hashLocalSecret(plain, normalizedSalt);
+      return constantTimeHexEqual(derived.hash, normalizedHash);
+    }
+    // 128 hex chars (64 bytes): legacy Node scrypt hash exported from older desktop builds
+    if (/^[a-f0-9]{128}$/.test(normalizedHash)) {
+      const derivedScrypt = await deriveScryptHex(plain, normalizedSalt);
+      return constantTimeHexEqual(derivedScrypt, normalizedHash);
+    }
+    return false;
+  } catch {
+    return false;
   }
-  return diff === 0;
 }
 
 function generateLocalRecoveryKey(): string {
@@ -5211,6 +5240,19 @@ export async function localLoginUser(payload: {
   ) {
     throw new Error('INVALID_CREDENTIALS');
   }
+  if (String(matched.passwordHash || '').trim().length !== 64) {
+    try {
+      const portable = await hashLocalSecret(payload.password);
+      await putInStore(db, STORE_USERS, {
+        ...matched,
+        passwordHash: portable.hash,
+        passwordSalt: portable.salt,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Non-fatal: login still succeeds
+    }
+  }
   const defBranch = await ensureDefaultLocalBranch(db);
   const branches = await getAllFromStore<Branch>(db, STORE_BRANCHES);
   const targetBranch =
@@ -5449,7 +5491,13 @@ export async function localApplyMergedSyncPayload(
       const branchesStore = tx.objectStore(STORE_BRANCHES);
       for (const b of mergedPayload.branches || []) branchesStore.put(b);
       const usersStore = tx.objectStore(STORE_USERS);
-      for (const u of mergedPayload.users || []) usersStore.put(u);
+      for (const u of mergedPayload.users || []) {
+        usersStore.put({
+          ...u,
+          passwordHash: String(u.passwordHash || '').trim().toLowerCase(),
+          passwordSalt: String(u.passwordSalt || '').trim().toLowerCase(),
+        });
+      }
       const suppliersStore = tx.objectStore(STORE_SUPPLIERS);
       for (const sup of mergedPayload.suppliers || []) suppliersStore.put(sup);
       const customersStore = tx.objectStore(STORE_CUSTOMERS);

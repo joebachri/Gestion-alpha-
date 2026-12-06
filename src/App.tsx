@@ -1459,6 +1459,7 @@ export default function App() {
         setSettings(restored.settings);
 
         await Promise.all([
+          refreshAuthStatus(),
           fetchSettings(),
           fetchProducts(searchQuery),
           fetchCustomers(customerSearch, customerCategory),
@@ -1491,6 +1492,7 @@ export default function App() {
       fetchShipments,
       fetchSuppliers,
       fetchWarehouses,
+      refreshAuthStatus,
       searchQuery,
       showToast,
       supplierCategory,
@@ -1506,7 +1508,7 @@ export default function App() {
         const buffer = await file.arrayBuffer();
         const merged = await mergeFullBackupZipApi(buffer);
         setSettings(merged.settings);
-        await refreshAllBusinessData();
+        await Promise.all([refreshAuthStatus(), refreshAllBusinessData()]);
         showToast(
           `${t.backupMergeSuccessToast} +${merged.stats.added} / ~${merged.stats.updated}`
         );
@@ -1514,7 +1516,7 @@ export default function App() {
         setRestoringBackupZip(false);
       }
     },
-    [refreshAllBusinessData, showToast, t.backupMergeSuccessToast]
+    [refreshAllBusinessData, refreshAuthStatus, showToast, t.backupMergeSuccessToast]
   );
 
   const handleSyncNow = useCallback(
