@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-android-apk:
-    name: Build Debug APK & Publish Release
+    name: Build & Publish Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -42,6 +42,32 @@ jobs:
           yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
           "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "platform-tools"
 
+      - name: Configure Android version & persistent signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release-keystore.jks"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "HAS_PERSISTENT_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Persistent release signing enabled (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)."
+          else
+            echo "HAS_PERSISTENT_SIGNING=false" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — building ephemeral debug APK. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to allow direct in-place Android updates without uninstalling."
+          fi
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
@@ -65,20 +91,30 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
-      - name: Build Debug APK with Gradle
+      - name: Build Android APK with Gradle
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          if [ "${HAS_PERSISTENT_SIGNING}" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace
+          else
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Prepare release APK artifacts
         run: |
           mkdir -p release
-          cp android/app/build/outputs/apk/debug/app-debug.apk release/gestion-antiquites-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release/app-debug.apk
+          if [ "${HAS_PERSISTENT_SIGNING}" = "true" ]; then
+            APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          cp "$APK_SRC" release/gestion-antiquites.apk
+          cp "$APK_SRC" release/gestion-antiquites-debug.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gestion-antiquites-debug-apk
+          name: gestion-antiquites-android-apk
           path: release/*.apk
 
       - name: Publish APK to GitHub Releases
@@ -87,11 +123,12 @@ jobs:
           tag_name: latest
           name: Gestion Antiquités — Android APK
           body: |
-            Installation directe sur Android :
-            - Téléchargez `gestion-antiquites-debug.apk` ci-dessous et ouvrez-le sur votre téléphone Android.
+            Installation et mise à jour directe sur Android (Version ${{ env.ANDROID_VERSION_NAME }}, build #${{ env.ANDROID_VERSION_CODE }}) :
+            - Téléchargez `gestion-antiquites.apk` ci-dessous et ouvrez-le sur votre téléphone Android.
+            - Signature persistante active : ${{ env.HAS_PERSISTENT_SIGNING == 'true' && 'Oui (mise à jour directe sans désinstallation)' || 'Non configurée (ajoutez ANDROID_KEYSTORE_BASE64 dans GitHub Secrets)' }}
           make_latest: true
           files: |
+            release/gestion-antiquites.apk
             release/gestion-antiquites-debug.apk
-            release/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

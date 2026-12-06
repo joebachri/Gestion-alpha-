@@ -1770,21 +1770,27 @@ export default function App() {
     }
   };
 
-  const availableCategories = useMemo(
-    () =>
-      Array.from(
-        new Set(localizedProducts.map((p) => (p.category || '').trim()).filter(Boolean))
-      ).sort(),
-    [localizedProducts]
-  );
+  const availableCategories = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const p of localizedProducts) {
+      const val = (p.category || '').trim();
+      if (!val) continue;
+      const key = val.toLocaleLowerCase();
+      if (!byKey.has(key)) byKey.set(key, val);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b));
+  }, [localizedProducts]);
 
-  const availableColors = useMemo(
-    () =>
-      Array.from(
-        new Set(localizedProducts.map((p) => (p.color || '').trim()).filter(Boolean))
-      ).sort(),
-    [localizedProducts]
-  );
+  const availableColors = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const p of localizedProducts) {
+      const val = (p.color || '').trim();
+      if (!val) continue;
+      const key = val.toLocaleLowerCase();
+      if (!byKey.has(key)) byKey.set(key, val);
+    }
+    return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b));
+  }, [localizedProducts]);
 
   const inStockCount = localizedProducts.filter((p) => (Number(p.quantity) || 0) > 0).length;
   const soldCount = localizedProducts.filter((p) => (Number(p.quantity) || 0) <= 0).length;
@@ -1795,8 +1801,18 @@ export default function App() {
     if (inventoryFilter === 'in_stock' && (Number(p.quantity) || 0) <= 0) return false;
     if (inventoryFilter === 'sold' && (Number(p.quantity) || 0) > 0) return false;
     if (selectedWarehouseId !== 'all' && (p.warehouseId || '') !== selectedWarehouseId) return false;
-    if (selectedCategory !== 'all' && (p.category || '').trim() !== selectedCategory) return false;
-    if (selectedColor !== 'all' && (p.color || '').trim() !== selectedColor) return false;
+    if (
+      selectedCategory !== 'all' &&
+      (p.category || '').trim().toLocaleLowerCase() !== selectedCategory.trim().toLocaleLowerCase()
+    ) {
+      return false;
+    }
+    if (
+      selectedColor !== 'all' &&
+      (p.color || '').trim().toLocaleLowerCase() !== selectedColor.trim().toLocaleLowerCase()
+    ) {
+      return false;
+    }
     return true;
   });
 
@@ -2310,72 +2326,64 @@ export default function App() {
           </div>
 
           {/* Warehouse / Category / Color Attribute Filters */}
-          {(localizedWarehouses.length > 0 || availableCategories.length > 0 || availableColors.length > 0) && (
-            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#DCE7E0] bg-white p-2.5 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
-              {localizedWarehouses.length > 0 && (
-                <select
-                  value={selectedWarehouseId}
-                  onChange={(e) => setSelectedWarehouseId(e.target.value)}
-                  aria-label={t.productWarehouseLabel}
-                  className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
-                >
-                  <option value="all">{t.productAllWarehouses}</option>
-                  {localizedWarehouses.map((wh) => (
-                    <option key={wh.id} value={wh.id}>
-                      {wh.code} — {wh.name}
-                    </option>
-                  ))}
-                </select>
-              )}
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#DCE7E0] bg-white p-2.5 dark:border-[#1E3A2D] dark:bg-[#0F2119]">
+            <select
+              value={selectedWarehouseId}
+              onChange={(e) => setSelectedWarehouseId(e.target.value)}
+              aria-label={t.productWarehouseLabel}
+              className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+            >
+              <option value="all">{t.productAllWarehouses}</option>
+              {localizedWarehouses.map((wh) => (
+                <option key={wh.id} value={wh.id}>
+                  {wh.code} — {wh.name}
+                </option>
+              ))}
+            </select>
 
-              {availableCategories.length > 0 && (
-                <select
-                  value={selectedCategory}
-                  onChange={(e) => setSelectedCategory(e.target.value)}
-                  aria-label={t.productCategoryLabel}
-                  className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
-                >
-                  <option value="all">{t.productAllCategories}</option>
-                  {availableCategories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              )}
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              aria-label={t.productCategoryLabel}
+              className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+            >
+              <option value="all">{t.productAllCategories}</option>
+              {availableCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
 
-              {availableColors.length > 0 && (
-                <select
-                  value={selectedColor}
-                  onChange={(e) => setSelectedColor(e.target.value)}
-                  aria-label={t.productColorLabel}
-                  className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
-                >
-                  <option value="all">{t.productAllColors}</option>
-                  {availableColors.map((col) => (
-                    <option key={col} value={col}>
-                      {col}
-                    </option>
-                  ))}
-                </select>
-              )}
+            <select
+              value={selectedColor}
+              onChange={(e) => setSelectedColor(e.target.value)}
+              aria-label={t.productColorLabel}
+              className="min-h-[38px] rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] px-3 text-xs font-medium text-[#0B1F16] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5]"
+            >
+              <option value="all">{t.productAllColors}</option>
+              {availableColors.map((col) => (
+                <option key={col} value={col}>
+                  {col}
+                </option>
+              ))}
+            </select>
 
-              {hasAttributeFilters && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedWarehouseId('all');
-                    setSelectedCategory('all');
-                    setSelectedColor('all');
-                  }}
-                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:text-[#34D399]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{t.purchasesFilterReset}</span>
-                </button>
-              )}
-            </div>
-          )}
+            {hasAttributeFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedWarehouseId('all');
+                  setSelectedCategory('all');
+                  setSelectedColor('all');
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:text-[#34D399]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{t.purchasesFilterReset}</span>
+              </button>
+            )}
+          </div>
         </section>
 
         {/* States */}
@@ -2810,6 +2818,7 @@ export default function App() {
         warehouses={localizedWarehouses}
         suppliers={suppliers}
         existingCategories={availableCategories}
+        existingColors={availableColors}
         onClose={() => {
           setFormOpen(false);
           setEditingProduct(null);

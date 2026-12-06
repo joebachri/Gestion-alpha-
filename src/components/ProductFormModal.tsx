@@ -21,6 +21,7 @@ interface ProductFormModalProps {
   warehouses: Warehouse[];
   suppliers: Supplier[];
   existingCategories?: string[];
+  existingColors?: string[];
   onClose: () => void;
   onSubmit: (payload: ProductPayload, editingId?: string) => Promise<void>;
 }
@@ -38,6 +39,7 @@ export function ProductFormModal({
   warehouses,
   suppliers,
   existingCategories = [],
+  existingColors = [],
   onClose,
   onSubmit,
 }: ProductFormModalProps) {
@@ -594,11 +596,19 @@ export function ProductFormModal({
                 <input
                   id="product-color"
                   type="text"
+                  list="product-colors-list"
                   value={color}
                   onChange={(e) => setActiveColor(e.target.value)}
                   placeholder={t.productColorPlaceholder}
                   className={inputClass}
                 />
+                {existingColors.length > 0 && (
+                  <datalist id="product-colors-list">
+                    {existingColors.map((col) => (
+                      <option key={col} value={col} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               <div>
