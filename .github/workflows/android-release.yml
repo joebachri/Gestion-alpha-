@@ -54,18 +54,32 @@ jobs:
           echo "ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+          EFFECTIVE_ALIAS="${KEY_ALIAS:-gestion-antiquites}"
+          EFFECTIVE_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
             KEYSTORE_FILE="$RUNNER_TEMP/release-keystore.jks"
             printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$EFFECTIVE_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
             echo "HAS_PERSISTENT_SIGNING=true" >> "$GITHUB_ENV"
-            echo "Persistent release signing enabled (versionCode=$VERSION_CODE, versionName=$VERSION_NAME)."
+            echo "Persistent release signing enabled (versionCode=$VERSION_CODE, versionName=$VERSION_NAME, alias=$EFFECTIVE_ALIAS)."
+            {
+              echo "### ✅ Android APK — Signature persistante active"
+              echo "- **Version** : \`$VERSION_NAME\` (build \`#$VERSION_CODE\`)"
+              echo "- **Alias** : \`$EFFECTIVE_ALIAS\`"
+              echo "- Cet APK mettra à jour directement toute version précédente signée avec le même keystore."
+            } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "HAS_PERSISTENT_SIGNING=false" >> "$GITHUB_ENV"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — building ephemeral debug APK. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD to allow direct in-place Android updates without uninstalling."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 ou ANDROID_KEYSTORE_PASSWORD manquant — APK signé avec une clé temporaire."
+            {
+              echo "### ⚠️ Signature Android temporaire (mise à jour directe bloquée)"
+              echo "Les secrets \`ANDROID_KEYSTORE_BASE64\` et \`ANDROID_KEYSTORE_PASSWORD\` ne sont pas encore configurés dans **Settings → Secrets and variables → Actions**."
+              echo "Sans ces secrets, chaque build crée une signature différente et Android affiche *« le package est en conflit avec un package déjà présent »*."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Install dependencies

@@ -7,19 +7,32 @@ def resolvedVersionName = (envVersionName != null && !envVersionName.trim().isEm
 
 def envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
 def envKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-def envKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
-def envKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+def envKeyAlias = (System.getenv("ANDROID_KEY_ALIAS") ?: "gestion-antiquites").trim()
+def rawKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+def envKeyPassword = (rawKeyPassword != null && !rawKeyPassword.isEmpty()) ? rawKeyPassword : envKeystorePassword
+def keystoreFileObj = (envKeystorePath != null && !envKeystorePath.trim().isEmpty()) ? file(envKeystorePath.trim()) : null
 def hasPersistentSigning = (
-    envKeystorePath != null &&
-    !envKeystorePath.trim().isEmpty() &&
-    file(envKeystorePath).exists() &&
+    keystoreFileObj != null &&
+    keystoreFileObj.exists() &&
     envKeystorePassword != null &&
     !envKeystorePassword.isEmpty() &&
-    envKeyAlias != null &&
-    !envKeyAlias.trim().isEmpty() &&
+    !envKeyAlias.isEmpty() &&
     envKeyPassword != null &&
     !envKeyPassword.isEmpty()
 )
+
+def resolvedStoreType = "PKCS12"
+if (hasPersistentSigning) {
+    def envStoreType = System.getenv("ANDROID_KEYSTORE_TYPE")
+    if (envStoreType != null && !envStoreType.trim().isEmpty()) {
+        resolvedStoreType = envStoreType.trim()
+    } else {
+        byte[] headerBytes = new byte[4]
+        keystoreFileObj.withInputStream { ins -> ins.read(headerBytes) }
+        int magic = ((headerBytes[0] & 0xFF) << 24) | ((headerBytes[1] & 0xFF) << 16) | ((headerBytes[2] & 0xFF) << 8) | (headerBytes[3] & 0xFF)
+        resolvedStoreType = (magic == (int) 0xFEEDFEED) ? "JKS" : "PKCS12"
+    }
+}
 
 android {
     namespace = "com.gestionantiquites.app"
@@ -27,7 +40,8 @@ android {
     signingConfigs {
         if (hasPersistentSigning) {
             release {
-                storeFile file(envKeystorePath)
+                storeFile keystoreFileObj
+                storeType resolvedStoreType
                 storePassword envKeystorePassword
                 keyAlias envKeyAlias
                 keyPassword envKeyPassword
