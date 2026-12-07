@@ -1,5 +1,7 @@
 import type {
   AppFullBackupPayload,
+  AppUserBackupRecord,
+  BackupAdminSecurity,
   Customer,
   ShopSettings,
   Supplier,
@@ -336,13 +338,60 @@ export function mergeAppPayloadsBidirectional(
     tombstoneMap,
     stats
   );
-  const users = mergeByIdWithTimestamps(
+  const rawMergedUsers = mergeByIdWithTimestamps(
     localPayload.users,
     remotePayload.users,
     'users',
     tombstoneMap,
     stats
   );
+  // Prevent username collisions when two devices independently created the same username with different IDs
+  const usersByUsername = new Map<string, AppUserBackupRecord>();
+  const users: AppUserBackupRecord[] = [];
+  for (const u of rawMergedUsers) {
+    if (!u || typeof u !== 'object') continue;
+    const normUsername = String(u.username || '').trim().toLowerCase();
+    if (!normUsername) {
+      users.push(u);
+      continue;
+    }
+    const existing = usersByUsername.get(normUsername);
+    if (!existing) {
+      usersByUsername.set(normUsername, u);
+      users.push(u);
+    } else {
+      const hasUsableCreds = (rec: AppUserBackupRecord) => {
+        const h = String(rec.passwordHash || '').trim();
+        const s = String(rec.passwordSalt || '').trim();
+        return (
+          rec.isActive !== false &&
+          /^[a-f0-9]{64,}$/i.test(h) &&
+          !/^0+$/i.test(h) &&
+          /^[a-f0-9]{16,}$/i.test(s) &&
+          !/^0+$/i.test(s)
+        );
+      };
+      const existingHasCreds = hasUsableCreds(existing);
+      const candidateHasCreds = hasUsableCreds(u);
+      const candidateTs = getRecordTimestampMs(u);
+      const existingTs = getRecordTimestampMs(existing);
+      const remoteExportMsTie = parseTimeMs(remotePayload.manifest?.exportedAt);
+      const localExportMsTie = parseTimeMs(localPayload.manifest?.exportedAt);
+      const candidateFromRemote = (remotePayload.users || []).some((ru) => ru?.id === u.id);
+      const replaceWithCandidate =
+        (candidateHasCreds && !existingHasCreds) ||
+        (candidateHasCreds === existingHasCreds &&
+          (candidateTs > existingTs ||
+            (candidateTs === existingTs &&
+              candidateFromRemote &&
+              remoteExportMsTie > localExportMsTie)));
+      if (replaceWithCandidate) {
+        const idx = users.indexOf(existing);
+        if (idx >= 0) users[idx] = u;
+        usersByUsername.set(normUsername, u);
+      }
+    }
+  }
   const suppliers = mergeByIdWithTimestamps(
     localPayload.suppliers,
     remotePayload.suppliers,
@@ -455,12 +504,34 @@ export function mergeAppPayloadsBidirectional(
     preferRemoteSettings
   );
 
+  const isValidAdminSecurity = (sec?: BackupAdminSecurity): sec is BackupAdminSecurity =>
+    Boolean(
+      sec &&
+        /^[a-f0-9]{64,}$/i.test(String(sec.passwordHash || '').trim()) &&
+        /^[a-f0-9]{16,}$/i.test(String(sec.passwordSalt || '').trim())
+    );
+  const localAdminSec = isValidAdminSecurity(localPayload.adminSecurity)
+    ? localPayload.adminSecurity
+    : undefined;
+  const remoteAdminSec = isValidAdminSecurity(remotePayload.adminSecurity)
+    ? remotePayload.adminSecurity
+    : undefined;
+  let adminSecurity: BackupAdminSecurity | undefined;
+  if (localAdminSec && remoteAdminSec) {
+    const localSecTs = parseTimeMs(localAdminSec.updatedAt) || localExportMs;
+    const remoteSecTs = parseTimeMs(remoteAdminSec.updatedAt) || remoteExportMs;
+    adminSecurity = remoteSecTs > localSecTs ? remoteAdminSec : localAdminSec;
+  } else {
+    adminSecurity = localAdminSec || remoteAdminSec;
+  }
+
   const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
     products,
     productHistory,
     warehouses,
     branches,
     users,
+    ...(adminSecurity ? { adminSecurity } : {}),
     suppliers,
     customers,
     salesInvoices,

@@ -6,6 +6,7 @@ import type {
   AppUserBackupRecord,
   AppUserPayload,
   AuthSessionInfo,
+  BackupAdminSecurity,
   Branch,
   BranchPayload,
   CashVoucher,
@@ -3087,6 +3088,26 @@ export async function localExportFullBackupZip(options?: {
   const rawShopSettings = rawShopSettingsAll.filter(
     (entry) => !LOCAL_SENSITIVE_SETTING_KEYS.has(entry.key)
   );
+  const settingsMap = new Map(rawShopSettingsAll.map((entry) => [entry.key, entry.value || '']));
+  const adminHash = (settingsMap.get('admin_password_hash') || '').trim().toLowerCase();
+  const adminSalt = (settingsMap.get('admin_password_salt') || '').trim().toLowerCase();
+  const adminSecurity: BackupAdminSecurity | undefined =
+    /^[a-f0-9]{64,}$/i.test(adminHash) && /^[a-f0-9]{16,}$/i.test(adminSalt)
+      ? {
+          passwordHash: adminHash,
+          passwordSalt: adminSalt,
+          recoveryQuestion: (settingsMap.get('admin_recovery_question') || '').trim(),
+          recoveryAnswerHash: (settingsMap.get('admin_recovery_answer_hash') || '')
+            .trim()
+            .toLowerCase(),
+          recoveryAnswerSalt: (settingsMap.get('admin_recovery_answer_salt') || '')
+            .trim()
+            .toLowerCase(),
+          recoveryKeyHash: (settingsMap.get('admin_recovery_key_hash') || '').trim().toLowerCase(),
+          recoveryKeySalt: (settingsMap.get('admin_recovery_key_salt') || '').trim().toLowerCase(),
+          updatedAt: new Date().toISOString(),
+        }
+      : undefined;
 
   const normalizedProducts = products.map(normalizeProductRecord);
   const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
@@ -3095,6 +3116,7 @@ export async function localExportFullBackupZip(options?: {
     warehouses,
     branches,
     users,
+    ...(adminSecurity ? { adminSecurity } : {}),
     suppliers,
     customers,
     salesInvoices,
@@ -3337,6 +3359,41 @@ export async function localRestoreFullBackupZip(
     }
     for (const preserved of preservedSecurityEntries) {
       settingsStore.put({ key: preserved.key, value: preserved.value ?? '' });
+    }
+    const adminSec = payload.adminSecurity;
+    if (
+      adminSec &&
+      /^[a-f0-9]{64,}$/i.test(String(adminSec.passwordHash || '').trim()) &&
+      /^[a-f0-9]{16,}$/i.test(String(adminSec.passwordSalt || '').trim())
+    ) {
+      settingsStore.put({
+        key: 'admin_password_hash',
+        value: String(adminSec.passwordHash).trim().toLowerCase(),
+      });
+      settingsStore.put({
+        key: 'admin_password_salt',
+        value: String(adminSec.passwordSalt).trim().toLowerCase(),
+      });
+      settingsStore.put({
+        key: 'admin_recovery_question',
+        value: String(adminSec.recoveryQuestion || '').trim(),
+      });
+      settingsStore.put({
+        key: 'admin_recovery_answer_hash',
+        value: String(adminSec.recoveryAnswerHash || '').trim().toLowerCase(),
+      });
+      settingsStore.put({
+        key: 'admin_recovery_answer_salt',
+        value: String(adminSec.recoveryAnswerSalt || '').trim().toLowerCase(),
+      });
+      settingsStore.put({
+        key: 'admin_recovery_key_hash',
+        value: String(adminSec.recoveryKeyHash || '').trim().toLowerCase(),
+      });
+      settingsStore.put({
+        key: 'admin_recovery_key_salt',
+        value: String(adminSec.recoveryKeySalt || '').trim().toLowerCase(),
+      });
     }
     settingsStore.put({ key: 'seeded', value: '1' });
 
@@ -5232,7 +5289,7 @@ export async function localLoginUser(payload: {
     : users.find(
         (u) =>
           u.isActive &&
-          (u.username.toLowerCase() === needle || u.fullName.toLowerCase() === needle)
+          (u.username.trim().toLowerCase() === needle || u.fullName.trim().toLowerCase() === needle)
       );
   if (
     !matched ||
@@ -5375,6 +5432,32 @@ export async function localCollectSyncSnapshot(): Promise<{
   const rawShopSettings = rawShopSettingsAll.filter(
     (entry) => !LOCAL_SENSITIVE_SETTING_KEYS.has(entry.key)
   );
+  const localSettingsMap = new Map(
+    rawShopSettingsAll.map((entry) => [entry.key, entry.value || ''])
+  );
+  const localAdminHash = (localSettingsMap.get('admin_password_hash') || '').trim().toLowerCase();
+  const localAdminSalt = (localSettingsMap.get('admin_password_salt') || '').trim().toLowerCase();
+  const adminSecurity: BackupAdminSecurity | undefined =
+    /^[a-f0-9]{64,}$/i.test(localAdminHash) && /^[a-f0-9]{16,}$/i.test(localAdminSalt)
+      ? {
+          passwordHash: localAdminHash,
+          passwordSalt: localAdminSalt,
+          recoveryQuestion: (localSettingsMap.get('admin_recovery_question') || '').trim(),
+          recoveryAnswerHash: (localSettingsMap.get('admin_recovery_answer_hash') || '')
+            .trim()
+            .toLowerCase(),
+          recoveryAnswerSalt: (localSettingsMap.get('admin_recovery_answer_salt') || '')
+            .trim()
+            .toLowerCase(),
+          recoveryKeyHash: (localSettingsMap.get('admin_recovery_key_hash') || '')
+            .trim()
+            .toLowerCase(),
+          recoveryKeySalt: (localSettingsMap.get('admin_recovery_key_salt') || '')
+            .trim()
+            .toLowerCase(),
+          updatedAt: new Date().toISOString(),
+        }
+      : undefined;
 
   const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
     products: products.map(normalizeProductRecord),
@@ -5382,6 +5465,7 @@ export async function localCollectSyncSnapshot(): Promise<{
     warehouses,
     branches,
     users,
+    ...(adminSecurity ? { adminSecurity } : {}),
     suppliers,
     customers,
     salesInvoices,
@@ -5559,6 +5643,45 @@ export async function localApplyMergedSyncPayload(
       }
       for (const preserved of preservedEntries) {
         settingsStore.put({ key: preserved.key, value: preserved.value ?? '' });
+      }
+      const existingAdminHash = preservedEntries.find((e) => e.key === 'admin_password_hash')?.value || '';
+      const existingAdminSalt = preservedEntries.find((e) => e.key === 'admin_password_salt')?.value || '';
+      const localAdminAlreadyConfigured = Boolean(existingAdminHash && existingAdminSalt);
+      const mergedAdminSec = mergedPayload.adminSecurity;
+      if (
+        !localAdminAlreadyConfigured &&
+        mergedAdminSec &&
+        /^[a-f0-9]{64,}$/i.test(String(mergedAdminSec.passwordHash || '').trim()) &&
+        /^[a-f0-9]{16,}$/i.test(String(mergedAdminSec.passwordSalt || '').trim())
+      ) {
+        settingsStore.put({
+          key: 'admin_password_hash',
+          value: String(mergedAdminSec.passwordHash).trim().toLowerCase(),
+        });
+        settingsStore.put({
+          key: 'admin_password_salt',
+          value: String(mergedAdminSec.passwordSalt).trim().toLowerCase(),
+        });
+        settingsStore.put({
+          key: 'admin_recovery_question',
+          value: String(mergedAdminSec.recoveryQuestion || '').trim(),
+        });
+        settingsStore.put({
+          key: 'admin_recovery_answer_hash',
+          value: String(mergedAdminSec.recoveryAnswerHash || '').trim().toLowerCase(),
+        });
+        settingsStore.put({
+          key: 'admin_recovery_answer_salt',
+          value: String(mergedAdminSec.recoveryAnswerSalt || '').trim().toLowerCase(),
+        });
+        settingsStore.put({
+          key: 'admin_recovery_key_hash',
+          value: String(mergedAdminSec.recoveryKeyHash || '').trim().toLowerCase(),
+        });
+        settingsStore.put({
+          key: 'admin_recovery_key_salt',
+          value: String(mergedAdminSec.recoveryKeySalt || '').trim().toLowerCase(),
+        });
       }
       settingsStore.put({
         key: 'sync_tombstones_json',

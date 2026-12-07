@@ -100,7 +100,9 @@ export function AuthGateModal({
     if (justOpened) {
       setErrorMsg('');
       setPassword('');
+      setUsernameInput('');
       setRecoverOpen(false);
+      setRecoverMethod(authInfo.adminRecoveryQuestion ? 'security_question' : 'recovery_key');
       setIssuedRecoveryKey('');
       setPendingAuthAfterRecovery(null);
       setVendorChallengeCode('');
@@ -110,25 +112,42 @@ export function AuthGateModal({
 
     if (authInfo.usersSummary.length === 0) {
       setLoginKind('admin');
-    } else if (!selectedUserId) {
-      const firstUser = authInfo.usersSummary[0];
-      setSelectedUserId(firstUser.id);
-      setBranchId(
-        firstUser.defaultBranchId ||
-          authInfo.activeBranchId ||
-          authInfo.branches.find((b) => b.isDefault)?.id ||
-          authInfo.branches[0]?.id ||
-          ''
-      );
-    } else if (justOpened) {
-      setBranchId(
-        authInfo.activeBranchId ||
-          authInfo.branches.find((b) => b.isDefault)?.id ||
-          authInfo.branches[0]?.id ||
-          ''
-      );
+      if (selectedUserId) setSelectedUserId('');
+      if (usernameInput) setUsernameInput('');
+    } else {
+      const selectedExists = authInfo.usersSummary.some((u) => u.id === selectedUserId);
+      if (!selectedUserId || !selectedExists) {
+        const firstUser = authInfo.usersSummary[0];
+        setSelectedUserId(firstUser.id);
+        setUsernameInput('');
+        setLoginKind('user');
+        setBranchId(
+          firstUser.defaultBranchId ||
+            authInfo.activeBranchId ||
+            authInfo.branches.find((b) => b.isDefault)?.id ||
+            authInfo.branches[0]?.id ||
+            ''
+        );
+      } else if (justOpened) {
+        const selectedUser = authInfo.usersSummary.find((u) => u.id === selectedUserId);
+        setBranchId(
+          selectedUser?.defaultBranchId ||
+            authInfo.activeBranchId ||
+            authInfo.branches.find((b) => b.isDefault)?.id ||
+            authInfo.branches[0]?.id ||
+            ''
+        );
+      }
     }
-  }, [isOpen, authInfo.activeBranchId, authInfo.branches, authInfo.usersSummary, selectedUserId]);
+  }, [
+    isOpen,
+    authInfo.activeBranchId,
+    authInfo.adminRecoveryQuestion,
+    authInfo.branches,
+    authInfo.usersSummary,
+    selectedUserId,
+    usernameInput,
+  ]);
 
   if (!isOpen) return null;
 
@@ -136,6 +155,7 @@ export function AuthGateModal({
 
   const handleSelectUser = (uid: string) => {
     setSelectedUserId(uid);
+    setUsernameInput('');
     const found = authInfo.usersSummary.find((u) => u.id === uid);
     if (found?.defaultBranchId) {
       setBranchId(found.defaultBranchId);
@@ -179,9 +199,13 @@ export function AuthGateModal({
     setSubmitting(true);
     try {
       if (loginKind === 'user') {
+        const effectiveUserId = authInfo.usersSummary.some((u) => u.id === selectedUserId)
+          ? selectedUserId
+          : authInfo.usersSummary[0]?.id || '';
+        const trimmedUsername = usernameInput.trim();
         const res = await loginUserApi({
-          userId: usernameInput.trim() ? undefined : selectedUserId || undefined,
-          username: usernameInput.trim() || undefined,
+          userId: trimmedUsername ? undefined : effectiveUserId || undefined,
+          username: trimmedUsername || undefined,
           password,
           branchId: branchId || undefined,
         });

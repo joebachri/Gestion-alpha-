@@ -15,6 +15,7 @@ import { localizeProduct, populateBilingualProductFields } from './src/utils/pro
 import type {
   AppFullBackupPayload,
   AppUserBackupRecord,
+  BackupAdminSecurity,
   Branch,
   LanSyncServerStatus,
   LicenseInfo,
@@ -5835,10 +5836,10 @@ Fichiers generes :
       return;
     }
 
-    const pwdHashed = hashSecret(password);
-    const ansHashed = hashSecret(recoveryAnswer);
+    const pwdHashed = hashPortableUserSecret(password);
+    const ansHashed = hashPortableUserSecret(recoveryAnswer);
     const recoveryKey = generateRecoveryKeyCode();
-    const keyHashed = hashSecret(recoveryKey.toUpperCase());
+    const keyHashed = hashPortableUserSecret(recoveryKey.toUpperCase());
 
     const tx = db.transaction(() => {
       setShopSetting('admin_password_hash', pwdHashed.hash);
@@ -6151,9 +6152,9 @@ Fichiers generes :
     }
 
     clearFailedAuthAttempts(lockKeys);
-    const pwdHashed = hashSecret(newPassword);
+    const pwdHashed = hashPortableUserSecret(newPassword);
     const newRecoveryKey = generateRecoveryKeyCode();
-    const keyHashed = hashSecret(newRecoveryKey.toUpperCase());
+    const keyHashed = hashPortableUserSecret(newRecoveryKey.toUpperCase());
 
     const tx = db.transaction(() => {
       setShopSetting('admin_password_hash', pwdHashed.hash);
@@ -6259,7 +6260,7 @@ Fichiers generes :
         res.status(400).json({ error: 'WEAK_PASSWORD' });
         return;
       }
-      const hashed = hashSecret(body.newPassword);
+      const hashed = hashPortableUserSecret(body.newPassword);
       setShopSetting('admin_password_hash', hashed.hash);
       setShopSetting('admin_password_salt', hashed.salt);
       credentialsRotated = true;
@@ -6273,7 +6274,7 @@ Fichiers generes :
         res.status(400).json({ error: 'PASSWORD_TOO_LONG' });
         return;
       }
-      const ansHashed = hashSecret(normalizedAns);
+      const ansHashed = hashPortableUserSecret(normalizedAns);
       setShopSetting('admin_recovery_answer_hash', ansHashed.hash);
       setShopSetting('admin_recovery_answer_salt', ansHashed.salt);
       credentialsRotated = true;
@@ -6281,7 +6282,7 @@ Fichiers generes :
     let recoveryKey: string | undefined;
     if (body?.regenerateRecoveryKey) {
       recoveryKey = generateRecoveryKeyCode();
-      const keyHashed = hashSecret(recoveryKey.toUpperCase());
+      const keyHashed = hashPortableUserSecret(recoveryKey.toUpperCase());
       setShopSetting('admin_recovery_key_hash', keyHashed.hash);
       setShopSetting('admin_recovery_key_salt', keyHashed.salt);
       credentialsRotated = true;
@@ -6448,9 +6449,9 @@ Fichiers generes :
     }
 
     clearFailedAuthAttempts(lockKeys);
-    const pwdHashed = hashSecret(newPassword);
+    const pwdHashed = hashPortableUserSecret(newPassword);
     const newRecoveryKey = generateRecoveryKeyCode();
-    const keyHashed = hashSecret(newRecoveryKey.toUpperCase());
+    const keyHashed = hashPortableUserSecret(newRecoveryKey.toUpperCase());
 
     const tx = db.transaction(() => {
       setShopSetting('admin_password_hash', pwdHashed.hash);
@@ -6901,7 +6902,7 @@ Fichiers generes :
       : username
         ? (db
             .prepare(
-              'SELECT * FROM app_users WHERE (LOWER(username) = LOWER(?) OR LOWER(full_name) = LOWER(?)) AND is_active = 1 LIMIT 1'
+              'SELECT * FROM app_users WHERE (LOWER(TRIM(username)) = LOWER(?) OR LOWER(TRIM(full_name)) = LOWER(?)) AND is_active = 1 LIMIT 1'
             )
             .get(username, username) as AppUserRow | undefined)
         : undefined;
@@ -9210,12 +9211,29 @@ Fichiers generes :
       passwordSalt: u.password_salt,
     }));
 
+    const adminPwdHash = getShopSetting('admin_password_hash').trim().toLowerCase();
+    const adminPwdSalt = getShopSetting('admin_password_salt').trim().toLowerCase();
+    const adminSecurity: BackupAdminSecurity | undefined =
+      /^[a-f0-9]{64,}$/i.test(adminPwdHash) && /^[a-f0-9]{16,}$/i.test(adminPwdSalt)
+        ? {
+            passwordHash: adminPwdHash,
+            passwordSalt: adminPwdSalt,
+            recoveryQuestion: getShopSetting('admin_recovery_question').trim(),
+            recoveryAnswerHash: getShopSetting('admin_recovery_answer_hash').trim().toLowerCase(),
+            recoveryAnswerSalt: getShopSetting('admin_recovery_answer_salt').trim().toLowerCase(),
+            recoveryKeyHash: getShopSetting('admin_recovery_key_hash').trim().toLowerCase(),
+            recoveryKeySalt: getShopSetting('admin_recovery_key_salt').trim().toLowerCase(),
+            updatedAt: new Date().toISOString(),
+          }
+        : undefined;
+
     const baseData: Omit<AppFullBackupPayload, 'manifest'> = {
       products,
       productHistory,
       warehouses,
       branches,
       users,
+      ...(adminSecurity ? { adminSecurity } : {}),
       suppliers,
       customers,
       salesInvoices,
@@ -9241,7 +9259,11 @@ Fichiers generes :
     };
   };
 
-  const restoreFullBackupToSqlite = (payload: AppFullBackupPayload) => {
+  const restoreFullBackupToSqlite = (
+    payload: AppFullBackupPayload,
+    options?: { restoreAdminSecurity?: boolean }
+  ) => {
+    const hadAdminConfiguredBeforeRestore = isAdminConfigured();
     const now = new Date().toISOString();
     const safeStr = (v: unknown, fallback = ''): string => {
       if (typeof v === 'string') return v;
@@ -10050,6 +10072,45 @@ Fichiers generes :
       for (const preserved of preservedSecurityEntries) {
         insertSetting.run(preserved.key, preserved.value);
       }
+      const incomingAdminSec = payload.adminSecurity;
+      const hasValidIncomingAdminSec = Boolean(
+        incomingAdminSec &&
+          /^[a-f0-9]{64,}$/i.test(safeStr(incomingAdminSec.passwordHash).trim()) &&
+          /^[a-f0-9]{16,}$/i.test(safeStr(incomingAdminSec.passwordSalt).trim())
+      );
+      const shouldRestoreAdminSec =
+        hasValidIncomingAdminSec &&
+        (options?.restoreAdminSecurity === true || !hadAdminConfiguredBeforeRestore);
+      if (shouldRestoreAdminSec && incomingAdminSec) {
+        insertSetting.run(
+          'admin_password_hash',
+          safeStr(incomingAdminSec.passwordHash).trim().toLowerCase()
+        );
+        insertSetting.run(
+          'admin_password_salt',
+          safeStr(incomingAdminSec.passwordSalt).trim().toLowerCase()
+        );
+        insertSetting.run(
+          'admin_recovery_question',
+          safeStr(incomingAdminSec.recoveryQuestion).trim().slice(0, 160)
+        );
+        insertSetting.run(
+          'admin_recovery_answer_hash',
+          safeStr(incomingAdminSec.recoveryAnswerHash).trim().toLowerCase()
+        );
+        insertSetting.run(
+          'admin_recovery_answer_salt',
+          safeStr(incomingAdminSec.recoveryAnswerSalt).trim().toLowerCase()
+        );
+        insertSetting.run(
+          'admin_recovery_key_hash',
+          safeStr(incomingAdminSec.recoveryKeyHash).trim().toLowerCase()
+        );
+        insertSetting.run(
+          'admin_recovery_key_salt',
+          safeStr(incomingAdminSec.recoveryKeySalt).trim().toLowerCase()
+        );
+      }
       const s = payload.settings;
       if (s && typeof s === 'object') {
         insertSetting.run('custom_logo', safeStr(s.customLogo));
@@ -10130,7 +10191,18 @@ Fichiers generes :
       }
 
       const usedUserIds = new Set<string>();
-      const usedUsernames = new Set<string>();
+      const usedUsernamesLower = new Set<string>();
+      const ensureUniqueUsername = (candidate: unknown, fallbackId: string): string => {
+        const base = safeStr(candidate).trim() || fallbackId;
+        let next = base;
+        let idx = 2;
+        while (usedUsernamesLower.has(next.toLowerCase())) {
+          next = `${base}-${idx}`;
+          idx += 1;
+        }
+        usedUsernamesLower.add(next.toLowerCase());
+        return next;
+      };
       const insertUser = db.prepare(
         `INSERT INTO app_users (
           id, username, full_name, gender, password_hash, password_salt,
@@ -10140,7 +10212,10 @@ Fichiers generes :
       for (const u of payload.users || []) {
         if (!u || typeof u !== 'object') continue;
         const uId = ensureUnique(usedUserIds, u.id, 'usr');
-        const uName = ensureUnique(usedUsernames, u.username || u.fullName || uId, 'user');
+        const trimmedUsername = safeStr(u.username).trim();
+        const trimmedFullName = safeStr(u.fullName).trim();
+        const uName = ensureUniqueUsername(trimmedUsername || trimmedFullName || uId, uId);
+        const displayFullName = trimmedFullName || uName;
         const isAdmin = Boolean(u.isAdmin);
         const perms = normalizeUserPermissions(u.permissions, isAdmin);
         const pHash = safeStr(u.passwordHash).trim().toLowerCase();
@@ -10149,7 +10224,7 @@ Fichiers generes :
         insertUser.run(
           uId,
           uName,
-          safeStr(u.fullName, uName) || uName,
+          displayFullName,
           u.gender === 'female' ? 'female' : 'male',
           validCreds ? pHash : '',
           validCreds ? pSalt : '',
@@ -10410,7 +10485,7 @@ Fichiers generes :
           parsedPayload,
           { localTombstones, remoteTombstones: [] }
         );
-        restoreFullBackupToSqlite(mergedPayload);
+        restoreFullBackupToSqlite(mergedPayload, { restoreAdminSecurity: false });
         saveServerTombstones(mergedTombstones);
         notifySyncSubscribers();
         res.json({
@@ -10420,7 +10495,7 @@ Fichiers generes :
           stats,
         });
       } else {
-        restoreFullBackupToSqlite(parsedPayload);
+        restoreFullBackupToSqlite(parsedPayload, { restoreAdminSecurity: true });
         res.json({
           ok: true,
           manifest: parsedPayload.manifest,
@@ -10469,7 +10544,7 @@ Fichiers generes :
           return;
         }
         const payload = await parseBackupZip(zipBytes);
-        restoreFullBackupToSqlite(payload);
+        restoreFullBackupToSqlite(payload, { restoreAdminSecurity: true });
         res.json({
           ok: true,
           manifest: payload.manifest,
@@ -10512,7 +10587,7 @@ Fichiers generes :
           remotePayload,
           { localTombstones, remoteTombstones: [] }
         );
-        restoreFullBackupToSqlite(mergedPayload);
+        restoreFullBackupToSqlite(mergedPayload, { restoreAdminSecurity: false });
         saveServerTombstones(mergedTombstones);
         notifySyncSubscribers();
         res.json({
@@ -10665,7 +10740,7 @@ Fichiers generes :
         res.status(400).json({ error: 'INVALID_SYNC_PAYLOAD' });
         return;
       }
-      restoreFullBackupToSqlite(body.payload);
+      restoreFullBackupToSqlite(body.payload, { restoreAdminSecurity: false });
       saveServerTombstones(Array.isArray(body.tombstones) ? body.tombstones : []);
       notifySyncSubscribers();
       res.json({
@@ -10711,7 +10786,7 @@ Fichiers generes :
         serverDiff.stats.updated > 0 ||
         serverDiff.stats.deleted > 0
       ) {
-        restoreFullBackupToSqlite(mergedPayload);
+        restoreFullBackupToSqlite(mergedPayload, { restoreAdminSecurity: false });
         saveServerTombstones(mergedTombstones);
         notifySyncSubscribers();
       }

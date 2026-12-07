@@ -3,6 +3,7 @@ import type {
   AppFullBackupManifest,
   AppFullBackupPayload,
   AppUserBackupRecord,
+  BackupAdminSecurity,
   Branch,
   CashVoucher,
   CreditSlip,
@@ -210,6 +211,7 @@ export function buildBackupZip(payload: AppFullBackupPayload): JSZip {
       {
         branches: payload.branches || [],
         users: payload.users || [],
+        ...(payload.adminSecurity ? { adminSecurity: payload.adminSecurity } : {}),
       },
       null,
       2
@@ -402,6 +404,7 @@ export async function parseBackupZip(
           paymentInstruments: portefeuille.paymentInstruments || [],
           branches: administration.branches || [],
           users: administration.users || [],
+          adminSecurity: administration.adminSecurity,
           settings: parametres.settings || { customLogo: '', currency: 'MAD' },
           rawShopSettings: parametres.rawShopSettings || [],
           metaConnections: parametres.metaConnections || [],
@@ -543,6 +546,45 @@ export async function parseBackupZip(
       }
     : undefined;
 
+  const rawAdminSec = isObjectRecord(rawData.adminSecurity) ? rawData.adminSecurity : null;
+  const adminSecHash =
+    rawAdminSec && typeof rawAdminSec.passwordHash === 'string'
+      ? rawAdminSec.passwordHash.trim().toLowerCase()
+      : '';
+  const adminSecSalt =
+    rawAdminSec && typeof rawAdminSec.passwordSalt === 'string'
+      ? rawAdminSec.passwordSalt.trim().toLowerCase()
+      : '';
+  const adminSecurity: BackupAdminSecurity | undefined =
+    /^[a-f0-9]{64,}$/i.test(adminSecHash) && /^[a-f0-9]{16,}$/i.test(adminSecSalt)
+      ? {
+          passwordHash: adminSecHash,
+          passwordSalt: adminSecSalt,
+          recoveryQuestion:
+            typeof rawAdminSec?.recoveryQuestion === 'string'
+              ? rawAdminSec.recoveryQuestion.trim()
+              : '',
+          recoveryAnswerHash:
+            typeof rawAdminSec?.recoveryAnswerHash === 'string'
+              ? rawAdminSec.recoveryAnswerHash.trim().toLowerCase()
+              : '',
+          recoveryAnswerSalt:
+            typeof rawAdminSec?.recoveryAnswerSalt === 'string'
+              ? rawAdminSec.recoveryAnswerSalt.trim().toLowerCase()
+              : '',
+          recoveryKeyHash:
+            typeof rawAdminSec?.recoveryKeyHash === 'string'
+              ? rawAdminSec.recoveryKeyHash.trim().toLowerCase()
+              : '',
+          recoveryKeySalt:
+            typeof rawAdminSec?.recoveryKeySalt === 'string'
+              ? rawAdminSec.recoveryKeySalt.trim().toLowerCase()
+              : '',
+          updatedAt:
+            typeof rawAdminSec?.updatedAt === 'string' ? rawAdminSec.updatedAt : '',
+        }
+      : undefined;
+
   const basePayload = {
     products,
     productHistory,
@@ -562,6 +604,7 @@ export async function parseBackupZip(
     shipments,
     branches,
     users,
+    ...(adminSecurity ? { adminSecurity } : {}),
     settings,
     rawShopSettings,
     metaConnections,

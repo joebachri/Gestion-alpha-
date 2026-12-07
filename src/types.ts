@@ -1324,6 +1324,17 @@ export interface AuthSessionInfo {
   license?: LicenseInfo;
 }
 
+export interface BackupAdminSecurity {
+  passwordHash: string;
+  passwordSalt: string;
+  recoveryQuestion?: string;
+  recoveryAnswerHash?: string;
+  recoveryAnswerSalt?: string;
+  recoveryKeyHash?: string;
+  recoveryKeySalt?: string;
+  updatedAt?: string;
+}
+
 export interface AppFullBackupPayload {
   manifest: AppFullBackupManifest;
   products: Product[];
@@ -1344,6 +1355,7 @@ export interface AppFullBackupPayload {
   shipments?: Shipment[];
   branches?: Branch[];
   users?: AppUserBackupRecord[];
+  adminSecurity?: BackupAdminSecurity;
   settings: ShopSettings;
   rawShopSettings: Array<{ key: string; value: string }>;
   metaConnections?: BackupMetaConnectionRecord[];
