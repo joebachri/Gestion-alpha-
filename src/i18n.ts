@@ -1463,6 +1463,36 @@ export const translations = {
     backupImportModeMerge: 'Fusionner (garder les nouveautés des 2 appareils)',
     backupImportModeReplace: 'Remplacer tout (Restauration complète)',
     backupMergeSuccessToast: 'Fusion réussie sans perte :',
+    updateModalTitle: 'Nouvelle mise à jour disponible',
+    updateNotesLabel: 'Nouveautés de cette version',
+    updateDataSafeNote:
+      'Toutes vos données (produits, clients, factures et mots de passe) sont conservées lors de la mise à jour.',
+    updateModalWindowsHint:
+      'Une version plus récente est prête en ligne. Téléchargez l’installateur ci-dessous, fermez l’application puis lancez-le pour mettre à jour.',
+    updateModalMacHint:
+      'Une version plus récente est disponible pour Mac. Téléchargez le fichier .dmg puis remplacez l’application dans Applications.',
+    updateModalAndroidHint:
+      'Une version plus récente de l’application Android est disponible. Téléchargez le fichier .apk et ouvrez-le pour mettre à jour directement.',
+    updateModalWebHint:
+      'Une mise à jour vient d’être publiée. Appuyez sur « Actualiser maintenant » pour charger la nouvelle version.',
+    updateDownloadWinBtn: 'Télécharger la mise à jour (.exe)',
+    updateDownloadWinPortableBtn: 'Télécharger version portable (.exe)',
+    updateDownloadMacBtn: 'Télécharger pour Mac Apple Silicon (.dmg)',
+    updateDownloadMacIntelBtn: 'Télécharger pour Mac Intel (.dmg)',
+    updateDownloadAndroidBtn: 'Télécharger la mise à jour (.apk)',
+    updateReloadNowBtn: 'Actualiser maintenant',
+    updateReloadingLabel: 'Mise à jour en cours…',
+    updateOpenReleasesPageBtn: 'Voir toutes les versions sur GitHub',
+    updateLaterBtn: 'Plus tard',
+    updateSettingsCardTitle: 'Mises à jour en ligne',
+    updateSettingsVersionPrefix: 'Version actuelle :',
+    updateSettingsCheckBtn: 'Vérifier les mises à jour',
+    updateSettingsCheckingBtn: 'Vérification…',
+    updateSettingsUpToDate: 'Vous utilisez déjà la dernière version.',
+    updateSettingsOffline: 'Connexion Internet requise pour vérifier les mises à jour.',
+    updateSettingsNotConfigured: 'Source de mise à jour en ligne non configurée sur cet aperçu.',
+    updateSettingsError: 'Impossible de vérifier les mises à jour pour le moment.',
+    updateSettingsAvailableToast: 'Nouvelle mise à jour disponible :',
   },
   ar: {
     brandName: 'إدارة التحف',
@@ -2915,6 +2945,36 @@ export const translations = {
     backupImportModeMerge: 'دمج الذكي (الاحتفاظ بجديد الجهازين معاً)',
     backupImportModeReplace: 'استبدال الكل (استعادة كاملة)',
     backupMergeSuccessToast: 'تم الدمج بنجاح دون فقدان:',
+    updateModalTitle: 'تحديث جديد متوفر',
+    updateNotesLabel: 'ما الجديد في هذا الإصدار',
+    updateDataSafeNote:
+      'جميع بياناتك (المنتجات، العملاء، الفواتير وكلمات المرور) تبقى محفوظة بالكامل عند التحديث.',
+    updateModalWindowsHint:
+      'يتوفر إصدار أحدث أونلاين. قم بتحميل المثبت أدناه، ثم أغلق التطبيق وشغّله لإتمام التحديث.',
+    updateModalMacHint:
+      'يتوفر إصدار أحدث لنظام Mac. قم بتحميل ملف .dmg ثم استبدل التطبيق في مجلد التطبيقات.',
+    updateModalAndroidHint:
+      'يتوفر إصدار أحدث لتطبيق أندرويد. قم بتحميل ملف .apk وافتحه لتحديث التطبيق مباشرة.',
+    updateModalWebHint:
+      'تم نشر تحديث جديد للتطبيق. اضغط على « تحديث الآن » لتشغيل النسخة الجديدة فوراً.',
+    updateDownloadWinBtn: 'تحميل التحديث (.exe)',
+    updateDownloadWinPortableBtn: 'تحميل النسخة المحمولة (.exe)',
+    updateDownloadMacBtn: 'تحميل لنظام Mac Apple Silicon (.dmg)',
+    updateDownloadMacIntelBtn: 'تحميل لنظام Mac Intel (.dmg)',
+    updateDownloadAndroidBtn: 'تحميل التحديث (.apk)',
+    updateReloadNowBtn: 'تحديث الآن',
+    updateReloadingLabel: 'جارٍ التحديث…',
+    updateOpenReleasesPageBtn: 'عرض كل الإصدارات على GitHub',
+    updateLaterBtn: 'لاحقاً',
+    updateSettingsCardTitle: 'التحديثات عبر الإنترنت',
+    updateSettingsVersionPrefix: 'الإصدار الحالي:',
+    updateSettingsCheckBtn: 'البحث عن تحديثات',
+    updateSettingsCheckingBtn: 'جارٍ الفحص…',
+    updateSettingsUpToDate: 'أنت تستخدم أحدث إصدار بالفعل.',
+    updateSettingsOffline: 'يلزم اتصال بالإنترنت للتحقق من التحديثات.',
+    updateSettingsNotConfigured: 'مصدر التحديث أونلاين غير مُعدّ في هذه المعاينة.',
+    updateSettingsError: 'تعذر التحقق من التحديثات حالياً.',
+    updateSettingsAvailableToast: 'يتوفر تحديث جديد:',
   },
 } as const;
 

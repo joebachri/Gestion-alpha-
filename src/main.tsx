@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { notifyPwaUpdateReady, setPwaUpdateRunner } from './utils/appUpdater';
 
 const isDesktopElectron = Boolean(
   typeof window !== 'undefined' &&
@@ -10,8 +11,11 @@ const isDesktopElectron = Boolean(
 );
 
 if (!Capacitor.isNativePlatform() && !isDesktopElectron) {
-  registerSW({
+  const updateSW = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      notifyPwaUpdateReady();
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       const checkUpdate = () => {
@@ -27,6 +31,7 @@ if (!Capacitor.isNativePlatform() && !isDesktopElectron) {
       window.addEventListener('online', checkUpdate);
     },
   });
+  setPwaUpdateRunner(updateSW);
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

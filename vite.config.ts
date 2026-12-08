@@ -1,10 +1,15 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rootPkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+    version?: string;
+  };
+  const resolvedAppVersion = (process.env.APP_VERSION || rootPkg.version || '1.0.0').trim();
   const rawAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   const defaultPublicAppUrl = rawAppUrl
     ? rawAppUrl.replace(/^(https?:\/\/)ais-dev-/i, '$1ais-pre-')
@@ -19,7 +24,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'app-icon.svg',
           'app-icon-192.png',
@@ -115,6 +120,13 @@ export default defineConfig(() => {
       ),
       __DEFAULT_LICENSE_REMOTE_URL__: JSON.stringify(
         (process.env.LICENSE_REMOTE_URL || '').trim()
+      ),
+      __APP_VERSION__: JSON.stringify(resolvedAppVersion),
+      __ANDROID_VERSION_CODE__: JSON.stringify(
+        (process.env.ANDROID_VERSION_CODE || '0').trim()
+      ),
+      __UPDATE_MANIFEST_URL__: JSON.stringify(
+        (process.env.UPDATE_MANIFEST_URL || '').trim()
       ),
     },
     resolve: {

@@ -176,6 +176,15 @@ import { ShipmentModal, type ShipmentInitialLinkContext } from './components/Shi
 import { InstallAppModal, OfflineIndicator } from './components/InstallAppModal';
 import { SyncCenterModal } from './components/SyncCenterModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
+import { AppUpdateModal } from './components/AppUpdateModal';
+import {
+  applyPwaUpdateNow,
+  checkForAppUpdate,
+  dismissUpdateVersionForSession,
+  isPwaUpdateWaiting,
+  isUpdateVersionDismissed,
+  type AppUpdateCheckResult,
+} from './utils/appUpdater';
 
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
@@ -277,6 +286,10 @@ export default function App() {
   const [logoModalOpen, setLogoModalOpen] = useState(false);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const lastRemoteLicenseSyncRef = useRef(0);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [applyingPwaUpdate, setApplyingPwaUpdate] = useState(false);
+  const startupUpdateCheckedRef = useRef(false);
   const [authInfo, setAuthInfo] = useState<AuthSessionInfo | null>(null);
   const [userSwitcherOpen, setUserSwitcherOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -694,6 +707,48 @@ export default function App() {
       setActiveTab('home');
     }
   }, [activeTab, effectivePermissions.visibleSections]);
+
+  useEffect(() => {
+    if (clientPortalMode || !settingsLoaded || startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+    const timer = setTimeout(() => {
+      void checkForAppUpdate({
+        lang,
+        publicAppUrl: settings.publicAppUrl,
+        pwaWaiting: isPwaUpdateWaiting(),
+      }).then((res) => {
+        if (
+          res.status === 'available' &&
+          !isUpdateVersionDismissed(res.remoteVersion || 'pwa')
+        ) {
+          setAppUpdateInfo(res);
+          setUpdateModalOpen(true);
+        }
+      });
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [clientPortalMode, lang, settings.publicAppUrl, settingsLoaded]);
+
+  useEffect(() => {
+    if (clientPortalMode) return;
+    const onPwaUpdateReady = () => {
+      void checkForAppUpdate({
+        lang,
+        publicAppUrl: settings.publicAppUrl,
+        pwaWaiting: true,
+      }).then((res) => {
+        if (
+          res.status === 'available' &&
+          !isUpdateVersionDismissed(res.remoteVersion || 'pwa')
+        ) {
+          setAppUpdateInfo(res);
+          setUpdateModalOpen(true);
+        }
+      });
+    };
+    window.addEventListener('app-pwa-update-ready', onPwaUpdateReady);
+    return () => window.removeEventListener('app-pwa-update-ready', onPwaUpdateReady);
+  }, [clientPortalMode, lang, settings.publicAppUrl]);
 
   const handleSaveWarehouse = async (payload: WarehousePayload, editingId?: string) => {
     await saveWarehouseApi(payload, editingId);
@@ -3003,6 +3058,10 @@ export default function App() {
         onMergeBackupZip={handleMergeBackupZip}
         onOpenSyncModal={() => setSyncModalOpen(true)}
         onOpenLicenseModal={() => setLicenseModalOpen(true)}
+        onOpenUpdateModal={(info) => {
+          setAppUpdateInfo(info);
+          setUpdateModalOpen(true);
+        }}
         onClose={() => setLogoModalOpen(false)}
         onSave={handleSaveSettings}
       />
@@ -3030,6 +3089,27 @@ export default function App() {
         publicAppUrl={settings.publicAppUrl}
         storeName={settings.storeName}
         onClose={() => setInstallModalOpen(false)}
+      />
+
+      <AppUpdateModal
+        isOpen={updateModalOpen}
+        lang={lang}
+        updateInfo={appUpdateInfo}
+        applyingPwa={applyingPwaUpdate}
+        onApplyPwaUpdate={async () => {
+          setApplyingPwaUpdate(true);
+          try {
+            await applyPwaUpdateNow();
+          } finally {
+            setApplyingPwaUpdate(false);
+          }
+        }}
+        onDismiss={() => {
+          if (appUpdateInfo) {
+            dismissUpdateVersionForSession(appUpdateInfo.remoteVersion || 'pwa');
+          }
+          setUpdateModalOpen(false);
+        }}
       />
 
       <OfflineIndicator lang={lang} />

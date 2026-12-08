@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  Sparkles,
   Store,
   Sun,
   Upload,
@@ -49,6 +50,12 @@ import {
   setupAdminPasswordApi,
   unlockAdminApi,
 } from '../utils/api';
+import {
+  checkForAppUpdate,
+  getLocalAppVersion,
+  isPwaUpdateWaiting,
+  type AppUpdateCheckResult,
+} from '../utils/appUpdater';
 import { AdminManagementPanel } from './AdminManagementPanel';
 import { CameraModal } from './CameraModal';
 import { MetaAccountCard } from './MetaAccountCard';
@@ -98,6 +105,7 @@ interface LogoModalProps {
   onMergeBackupZip?: (file: File) => Promise<void>;
   onOpenSyncModal?: () => void;
   onOpenLicenseModal?: () => void;
+  onOpenUpdateModal?: (info: AppUpdateCheckResult) => void;
   onClose: () => void;
   onSave: (settings: ShopSettings) => Promise<void>;
 }
@@ -148,6 +156,7 @@ export function LogoModal({
   onMergeBackupZip,
   onOpenSyncModal,
   onOpenLicenseModal,
+  onOpenUpdateModal,
   onClose,
   onSave,
 }: LogoModalProps) {
@@ -205,6 +214,9 @@ export function LogoModal({
     fullPath?: string;
   }>({ custom: false, name: '' });
   const [backupFolderWarning, setBackupFolderWarning] = useState('');
+  const [localAppVersion, setLocalAppVersion] = useState('1.0.0');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
 
@@ -221,7 +233,9 @@ export function LogoModal({
       setRecoverConfirmPassword('');
       setSetupOpen(false);
       setBackupFolderWarning('');
+      setUpdateCheckMessage('');
       void getBackupFolderDisplay().then((info) => setBackupFolderInfo(info));
+      void getLocalAppVersion().then((v) => setLocalAppVersion(v.version));
       setSetupPassword('');
       setSetupConfirm('');
       setSetupQuestion('');
@@ -930,6 +944,68 @@ export function LogoModal({
               </button>
             </div>
           )}
+
+          {/* Online Update Checker Card */}
+          <div className="mb-4 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-4 dark:border-[#1E3A2D] dark:bg-[#091611]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-2 text-xs font-bold text-[#115E3B] dark:text-[#34D399]">
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <span>{t.updateSettingsCardTitle}</span>
+                </h3>
+                <p className="mt-0.5 tabular-nums text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                  {t.updateSettingsVersionPrefix}{' '}
+                  <span className="font-mono font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                    v{localAppVersion}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={async () => {
+                  setCheckingUpdates(true);
+                  setUpdateCheckMessage('');
+                  try {
+                    const res = await checkForAppUpdate({
+                      lang,
+                      publicAppUrl: draftPublicAppUrl || publicAppUrl,
+                      pwaWaiting: isPwaUpdateWaiting(),
+                    });
+                    if (res.status === 'available') {
+                      if (onOpenUpdateModal) {
+                        onClose();
+                        onOpenUpdateModal(res);
+                      } else {
+                        setUpdateCheckMessage(
+                          `${t.updateSettingsAvailableToast} v${res.remoteVersion}`
+                        );
+                      }
+                    } else if (res.status === 'up_to_date') {
+                      setUpdateCheckMessage(t.updateSettingsUpToDate);
+                    } else if (res.status === 'offline') {
+                      setUpdateCheckMessage(t.updateSettingsOffline);
+                    } else if (res.status === 'not_configured') {
+                      setUpdateCheckMessage(t.updateSettingsNotConfigured);
+                    } else {
+                      setUpdateCheckMessage(t.updateSettingsError);
+                    }
+                  } finally {
+                    setCheckingUpdates(false);
+                  }
+                }}
+                className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[#115E3B]/30 bg-white px-3.5 text-xs font-bold text-[#115E3B] transition-colors hover:bg-[#ECF7F1] disabled:opacity-60 dark:border-[#10B981]/35 dark:bg-[#0F2119] dark:text-[#34D399]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${checkingUpdates ? 'animate-spin' : ''}`} />
+                <span>{checkingUpdates ? t.updateSettingsCheckingBtn : t.updateSettingsCheckBtn}</span>
+              </button>
+            </div>
+            {updateCheckMessage && (
+              <p className="mt-2 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                {updateCheckMessage}
+              </p>
+            )}
+          </div>
 
           {/* 24h Automatic ZIP Backup & Manual Download / Restore (replaces Excel actions in Settings) */}
           {(onDownloadBackupZip || onRestoreBackupZip) && (

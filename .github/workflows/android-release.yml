@@ -48,9 +48,38 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          CUSTOM_PUBLIC_URL: ${{ vars.PUBLIC_APP_URL || '' }}
+          RAW_GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          PKG_VERSION=$(node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            let ver = String(pkg.version || "1.0.0").trim().replace(/^v/i, "");
+            if (String(process.env.GITHUB_REF || "").startsWith("refs/tags/v")) {
+              const tagVer = String(process.env.GITHUB_REF_NAME || "").replace(/^v/i, "").trim();
+              if (tagVer) ver = tagVer;
+            }
+            console.log(ver);
+          ')
+          VERSION_NAME="$PKG_VERSION"
+          node -e '
+            const fs = require("node:fs");
+            const fullRepo = process.env.RAW_GITHUB_REPOSITORY || `${process.env.REPO_OWNER}/${process.env.REPO_NAME}`;
+            const [owner, repo] = fullRepo.split("/");
+            const defaultPublicUrl = `https://${owner.toLowerCase()}.github.io/${repo}`;
+            const rawCustom = String(process.env.CUSTOM_PUBLIC_URL || "").trim().replace(/\/+$/, "");
+            const publicUrl = /^https:\/\//i.test(rawCustom) ? rawCustom : defaultPublicUrl;
+            fs.appendFileSync(process.env.GITHUB_ENV, [
+              `RESOLVED_PUBLIC_URL=${publicUrl}`,
+              `UPDATE_MANIFEST_URL=${publicUrl}/version.json`,
+            ].join("\n") + "\n");
+          '
+          echo "APP_VERSION=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
@@ -91,7 +120,10 @@ jobs:
           APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
           LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
           LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
-          APP_URL: ${{ vars.PUBLIC_APP_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          APP_URL: ${{ env.RESOLVED_PUBLIC_URL }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+          ANDROID_VERSION_CODE: ${{ env.ANDROID_VERSION_CODE }}
+          UPDATE_MANIFEST_URL: ${{ env.UPDATE_MANIFEST_URL }}
         run: npm run build
 
       - name: Sync Capacitor Android project

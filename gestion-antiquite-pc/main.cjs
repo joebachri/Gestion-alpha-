@@ -384,6 +384,23 @@ if (!gotSingleInstanceLock) {
       }
     });
 
+    ipcMain.handle('get-app-version', () => app.getVersion());
+
+    ipcMain.handle('open-external-url', async (_event, rawUrl) => {
+      try {
+        const candidate = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+        if (!candidate) return { ok: false, error: 'INVALID_URL' };
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'https:') {
+          return { ok: false, error: 'UNSUPPORTED_PROTOCOL' };
+        }
+        await shell.openExternal(parsed.toString());
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'OPEN_FAILED' };
+      }
+    });
+
     try {
       localBaseUrl = await startLocalBackend();
       configureSessionSecurity(localBaseUrl);
