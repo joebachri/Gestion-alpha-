@@ -1,0 +1,106 @@
+name: Build & Publish macOS (.dmg)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'pc-v*'
+  workflow_dispatch:
+
+concurrency:
+  group: pc-macos-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-pc:
+    name: Build macOS DMG & ZIP (gestion antiquite PC)
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install root dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Resolve version and update manifest URL
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          CUSTOM_PUBLIC_URL: ${{ vars.PUBLIC_APP_URL || '' }}
+          RAW_GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          TAG_PREFIX: 'pc-v'
+        run: node .github/scripts/resolve-release-env.cjs --sync-pc
+
+      - name: Build web assets
+        env:
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
+          APP_URL: ${{ env.RESOLVED_PUBLIC_URL }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+          UPDATE_MANIFEST_URL: ${{ env.UPDATE_MANIFEST_URL }}
+        run: npm run build
+
+      - name: Install PC desktop dependencies
+        working-directory: gestion-antiquite-pc
+        run: npm install --legacy-peer-deps
+
+      - name: Package macOS DMG & ZIP (Apple Silicon + Intel)
+        working-directory: gestion-antiquite-pc
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MACOS_CERTIFICATE != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+          UPDATE_MANIFEST_URL: ${{ env.UPDATE_MANIFEST_URL }}
+        run: npm run pack:mac:ci
+
+      - name: Upload macOS workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gestion-antiquite-pc-macos
+          path: |
+            gestion-antiquite-pc/release/*.dmg
+            gestion-antiquite-pc/release/*mac*.zip
+
+  publish-macos:
+    name: Publish macOS Installers to Release
+    needs: [build-macos-pc]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: gestion-antiquite-pc-macos
+          path: release-artifacts
+
+      - name: Append macOS Installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/pc-v') && github.ref_name || 'pc-latest' }}
+          name: gestion antiquite PC — Windows (.exe) & macOS (.dmg)
+          make_latest: false
+          files: |
+            release-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
