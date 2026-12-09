@@ -2048,6 +2048,7 @@ export default function App() {
             onOpenReports={() => openReportsHub({ reportType: 'inventory' })}
             onOpenCalculator={() => setCalculatorOpen(true)}
             onOpenSettings={() => setLogoModalOpen(true)}
+            onOpenGuide={() => setGuideOpen(true)}
           />
         ) : (
           <>
@@ -3151,6 +3152,11 @@ export default function App() {
             setQrScannerInitialMode('view');
             setQrScannerClientOnly(false);
             setQrScannerOpen(true);
+          } else if (action === 'open-caisse') {
+            setPosModalInitialView('caisse');
+            setPosModalOpen(true);
+          } else if (action === 'open-reports') {
+            openReportsHub({ reportType: 'inventory' });
           }
         }}
       />

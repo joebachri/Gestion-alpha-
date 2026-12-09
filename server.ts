@@ -4432,7 +4432,10 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), usb=()');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-    res.setHeader('Content-Security-Policy', cspHeader);
+    const effectiveCsp = req.path.startsWith('/guide-utilisateur')
+      ? cspHeader.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'")
+      : cspHeader;
+    res.setHeader('Content-Security-Policy', effectiveCsp);
     if (expectedDesktopSecret) {
       res.setHeader('X-Frame-Options', 'DENY');
     }
@@ -14352,6 +14355,14 @@ Fichiers generes :
     db.prepare('DELETE FROM shipments WHERE id = ?').run(req.params.id);
     res.json({ ok: true });
   });
+
+  const guideRoot = process.env.APP_ROOT?.trim()
+    ? path.resolve(process.env.APP_ROOT.trim())
+    : process.cwd();
+  const guideDir = path.join(guideRoot, 'docs', 'guide-utilisateur');
+  if (fs.existsSync(guideDir)) {
+    app.use('/guide-utilisateur', express.static(guideDir));
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

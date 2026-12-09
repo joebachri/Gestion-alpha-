@@ -1,5 +1,6 @@
 import {
   Banknote,
+  BookOpen,
   Calculator,
   Package,
   PlusSquare,
@@ -34,11 +35,12 @@ interface LauncherHomeProps {
   onOpenReports: () => void;
   onOpenCalculator: () => void;
   onOpenSettings: () => void;
+  onOpenGuide?: () => void;
 }
 
 interface LauncherAppItem {
   id: string;
-  sectionKey: AppSectionKey;
+  sectionKey?: AppSectionKey;
   label: string;
   subtitle?: string;
   icon: LucideIcon;
@@ -66,6 +68,7 @@ export function LauncherHome({
   onOpenReports,
   onOpenCalculator,
   onOpenSettings,
+  onOpenGuide,
 }: LauncherHomeProps) {
   const t = translations[lang];
 
@@ -182,10 +185,23 @@ export function LauncherHome({
         'border-[#DCE7E0] bg-white text-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]',
       onClick: onOpenSettings,
     },
+    ...(onOpenGuide
+      ? [
+          {
+            id: 'guide',
+            label: t.guideButtonLabel,
+            subtitle: lang === 'ar' ? '11 فصلاً · مصوّر + نقاش' : '11 ch. · FR / العربية',
+            icon: BookOpen,
+            toneClass:
+              'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0F766E] dark:border-[#2DD4BF]/30 dark:bg-[#0B2926] dark:text-[#5EEAD4]',
+            onClick: onOpenGuide,
+          },
+        ]
+      : []),
   ];
 
   const filteredItems = visibleSections
-    ? items.filter((item) => visibleSections[item.sectionKey] !== false)
+    ? items.filter((item) => !item.sectionKey || visibleSections[item.sectionKey] !== false)
     : items;
 
   return (
