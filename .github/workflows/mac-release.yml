@@ -8,6 +8,16 @@ on:
     tags:
       - 'pc-v*'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner macOS (macos-15-intel évite la saturation arm64)'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 concurrency:
   group: pc-macos-release-${{ github.ref }}
@@ -19,7 +29,7 @@ permissions:
 jobs:
   build-macos-pc:
     name: Build macOS DMG & ZIP (gestion antiquite PC)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 30
 
     steps:
@@ -60,8 +70,9 @@ jobs:
         working-directory: gestion-antiquite-pc
         run: npm install --legacy-peer-deps
 
-      - name: Package macOS DMG & ZIP (Apple Silicon + Intel)
+      - name: Package macOS Intel DMG & ZIP (x64)
         working-directory: gestion-antiquite-pc
+        continue-on-error: ${{ runner.arch != 'X64' }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MACOS_CERTIFICATE != '' && 'true' || 'false' }}
           CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
@@ -72,7 +83,24 @@ jobs:
           LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
           APP_VERSION: ${{ env.APP_VERSION }}
           UPDATE_MANIFEST_URL: ${{ env.UPDATE_MANIFEST_URL }}
-        run: npm run pack:mac:ci
+        run: npm run pack:mac:x64:ci
+
+      - name: Package macOS Apple Silicon DMG & ZIP (arm64)
+        working-directory: gestion-antiquite-pc
+        continue-on-error: ${{ runner.arch != 'ARM64' }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MACOS_CERTIFICATE != '' && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.MACOS_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          VENDOR_RECOVERY_PUBLIC_KEY: ${{ secrets.VENDOR_RECOVERY_PUBLIC_KEY }}
+          APP_EDITION_LABEL: ${{ vars.APP_EDITION_LABEL || 'ALPHA' }}
+          LICENSE_TRIAL_DAYS: ${{ vars.LICENSE_TRIAL_DAYS || '7' }}
+          LICENSE_REMOTE_URL: ${{ vars.LICENSE_REMOTE_URL || '' }}
+          APP_VERSION: ${{ env.APP_VERSION }}
+          UPDATE_MANIFEST_URL: ${{ env.UPDATE_MANIFEST_URL }}
+        run: |
+          node -e "require('node:fs').rmSync('node_modules/better-sqlite3/build', { recursive: true, force: true })"
+          npm run pack:mac:arm64:ci
 
       - name: Upload macOS workflow artifacts
         uses: actions/upload-artifact@v4
