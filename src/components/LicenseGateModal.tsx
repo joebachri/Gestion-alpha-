@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthSessionInfo, Language } from '../types';
-import { formatNumber, translations } from '../i18n';
+import { formatNumber, getIntlLocale, translations } from '../i18n';
 import {
   activateLicenseCodeApi,
   ApiError,
@@ -151,7 +151,7 @@ export function LicenseGateModal({
     if (!license.expiresAt) return '—';
     const d = new Date(license.expiresAt);
     if (Number.isNaN(d.getTime())) return license.expiresAt;
-    return d.toLocaleDateString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+    return d.toLocaleDateString(getIntlLocale(lang), {
       dateStyle: 'medium',
     });
   })();
@@ -162,7 +162,7 @@ export function LicenseGateModal({
       t.licenseWhatsappTemplate,
       `ID: ${license.installId}`,
       `Edition: ${license.edition}`,
-      storeName ? `Magasin: ${storeName}` : '',
+      storeName ? `${lang === 'en' ? 'Store' : lang === 'ar' ? 'المتجر' : 'Magasin'}: ${storeName}` : '',
     ]
       .filter(Boolean)
       .join('\n')

@@ -33,7 +33,7 @@ import type {
   UserPermissions,
   Warehouse,
 } from '../types';
-import { formatNumber, translations } from '../i18n';
+import { formatNumber, getIntlLocale, translations } from '../i18n';
 import {
   ALL_APP_SECTIONS,
   createFullPermissions,
@@ -108,6 +108,7 @@ export function AdminManagementPanel({
   onOpenLicenseModal,
 }: AdminManagementPanelProps) {
   const t = translations[lang];
+  const genericErrorLabel = lang === 'en' ? 'Error' : lang === 'ar' ? 'خطأ' : 'Erreur';
 
   // --- Branches state ---
   const [branchEditingId, setBranchEditingId] = useState<string | null>(null);
@@ -217,11 +218,11 @@ export function AdminManagementPanel({
       const res = await fetchUsersApi();
       setUsersList(res.users || []);
     } catch (err) {
-      setUsersError(err instanceof Error ? err.message : 'Erreur');
+      setUsersError(err instanceof Error ? err.message : genericErrorLabel);
     } finally {
       setUsersLoading(false);
     }
-  }, [authInfo.adminUnlocked]);
+  }, [authInfo.adminUnlocked, genericErrorLabel]);
 
   const loadSecurityOverview = useCallback(async () => {
     if (!authInfo.adminUnlocked) return;
@@ -234,11 +235,11 @@ export function AdminManagementPanel({
         setSecPolicyDraft(data.policy);
       }
     } catch (err) {
-      setSecShieldError(err instanceof Error ? err.message : 'Erreur');
+      setSecShieldError(err instanceof Error ? err.message : genericErrorLabel);
     } finally {
       setSecOverviewLoading(false);
     }
-  }, [authInfo.adminUnlocked]);
+  }, [authInfo.adminUnlocked, genericErrorLabel]);
 
   useEffect(() => {
     if (activeTab === 'users' && authInfo.adminUnlocked) {
@@ -310,7 +311,7 @@ export function AdminManagementPanel({
       resetBranchForm();
       onNotify?.(t.branchSavedToast);
     } catch (err) {
-      setBranchError(err instanceof Error ? err.message : 'Erreur');
+      setBranchError(err instanceof Error ? err.message : genericErrorLabel);
     } finally {
       setBranchSaving(false);
     }
@@ -325,7 +326,7 @@ export function AdminManagementPanel({
       await onRefreshAuth();
       onNotify?.(t.branchDeletedToast);
     } catch (err) {
-      setBranchError(err instanceof Error ? err.message : 'Erreur');
+      setBranchError(err instanceof Error ? err.message : genericErrorLabel);
     } finally {
       setBranchSaving(false);
     }
@@ -402,10 +403,14 @@ export function AdminManagementPanel({
       resetUserForm();
       onNotify?.(t.userSavedToast);
     } catch (err) {
-      const code = err instanceof Error ? err.message : 'Erreur';
+      const code = err instanceof Error ? err.message : genericErrorLabel;
       setUserFormError(
         code === 'USERNAME_EXISTS'
-          ? 'Identifiant déjà utilisé.'
+          ? lang === 'en'
+            ? 'Username already in use.'
+            : lang === 'ar'
+              ? 'اسم المستخدم مستعمل مسبقاً.'
+              : 'Identifiant déjà utilisé.'
           : code === 'WEAK_PASSWORD'
             ? t.securityWeakPasswordError
             : code === 'PASSWORD_TOO_SHORT'
@@ -429,7 +434,7 @@ export function AdminManagementPanel({
       await onRefreshAuth();
       onNotify?.(t.userDeletedToast);
     } catch (err) {
-      setUsersError(err instanceof Error ? err.message : 'Erreur');
+      setUsersError(err instanceof Error ? err.message : genericErrorLabel);
     } finally {
       setUserSaving(false);
     }
@@ -465,7 +470,7 @@ export function AdminManagementPanel({
     if (code === 'INVALID_ADMIN_PASSWORD') return t.adminWrongPasswordError;
     if (code === 'INVALID_VENDOR_PUBLIC_KEY') return t.vendorAdminInvalidPublicKeyError;
     if (code === 'INVALID_LICENSE_REMOTE_URL') return t.licenseAdminInvalidRemoteUrlError;
-    return code || 'Erreur';
+    return code || genericErrorLabel;
   };
 
   const handleSaveVendorConfig = async () => {
@@ -653,7 +658,7 @@ export function AdminManagementPanel({
     if (!iso) return '—';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+    return d.toLocaleString(getIntlLocale(lang), {
       dateStyle: 'short',
       timeStyle: 'short',
     });

@@ -33,7 +33,7 @@ import type {
   ShopSettings,
   Warehouse,
 } from '../types';
-import { formatNumber, translations } from '../i18n';
+import { formatNumber, getIntlLocale, translations } from '../i18n';
 import { compressImageBlob } from '../utils/image';
 import { convertFromMad, SUPPORTED_CURRENCIES } from '../utils/currency';
 import { normalizeBackupTime } from '../utils/backup';
@@ -96,6 +96,7 @@ interface LogoModalProps {
   onRefreshMetaStatus: () => Promise<void>;
   onNotify?: (message: string) => void;
   onOpenGuide?: () => void;
+  onChangeLang?: (lang: Language) => void;
   onToggleLanguage?: () => void;
   onToggleTheme?: () => void;
   exportingBackupZip?: boolean;
@@ -147,6 +148,7 @@ export function LogoModal({
   onRefreshMetaStatus,
   onNotify,
   onOpenGuide,
+  onChangeLang,
   onToggleLanguage,
   onToggleTheme,
   exportingBackupZip = false,
@@ -389,7 +391,7 @@ export function LogoModal({
     if (!lastAutoBackupAt) return t.backupNeverRun;
     const d = new Date(lastAutoBackupAt);
     if (Number.isNaN(d.getTime())) return t.backupNeverRun;
-    return d.toLocaleString(lang === 'ar' ? 'ar-MA' : 'fr-FR', {
+    return d.toLocaleString(getIntlLocale(lang), {
       dateStyle: 'short',
       timeStyle: 'short',
     });
@@ -492,7 +494,16 @@ export function LogoModal({
       onNotify?.(t.adminSecurityUpdatedToast);
     } catch (err) {
       setUnlockError(
-        formatSecurityAuthError(err, err instanceof Error ? err.message : 'Erreur')
+        formatSecurityAuthError(
+          err,
+          err instanceof Error
+            ? err.message
+            : lang === 'en'
+              ? 'Error'
+              : lang === 'ar'
+                ? 'خطأ'
+                : 'Erreur'
+        )
       );
     } finally {
       setUnlockSubmitting(false);
@@ -879,23 +890,49 @@ export function LogoModal({
                   <span className="text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
                     {t.guideButtonLabel}
                   </span>
+                  <span className="text-[11px] font-medium text-[#115E59] dark:text-[#5EEAD4]">
+                    {lang === 'ar'
+                      ? '11 فصلاً · مصوّر + نقاش'
+                      : lang === 'en'
+                        ? '11 ch. · Illustrated'
+                        : '11 ch. · FR / العربية'}
+                  </span>
                 </button>
               )}
 
-              {onToggleLanguage && (
-                <button
-                  type="button"
-                  onClick={onToggleLanguage}
-                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] px-2.5 py-3 text-center transition-colors hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#091611] dark:hover:bg-[#162E23]"
-                >
+              {(onChangeLang || onToggleLanguage) && (
+                <div className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] px-2 py-2.5 text-center dark:border-[#1E3A2D] dark:bg-[#091611]">
                   <Languages className="h-5 w-5 text-[#115E3B] dark:text-[#34D399]" />
                   <span className="text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
                     {t.launcherLanguageLabel}
                   </span>
-                  <span className="text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
-                    {t.launcherLanguageValue}
-                  </span>
-                </button>
+                  {onChangeLang ? (
+                    <div className="flex items-center gap-1">
+                      {(['fr', 'en', 'ar'] as const).map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => onChangeLang(code)}
+                          className={`min-h-[26px] rounded-lg px-2 text-[10px] font-bold transition-colors ${
+                            lang === code
+                              ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
+                              : 'border border-[#DCE7E0] bg-white text-[#335947] hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]'
+                          }`}
+                        >
+                          {code === 'ar' ? 'AR' : code.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onToggleLanguage}
+                      className="text-[11px] font-medium text-[#335947] underline dark:text-[#9EC0AE]"
+                    >
+                      {t.launcherLanguageValue}
+                    </button>
+                  )}
+                </div>
               )}
 
               {onToggleTheme && (

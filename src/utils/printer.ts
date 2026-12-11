@@ -286,6 +286,7 @@ export async function printThermalTicketBluetooth(
   }
 
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const widthPx = paperFormat === 'roll_80' ? 512 : 384;
   const items =
     invoice.items && invoice.items.length > 0
@@ -315,7 +316,9 @@ export async function printThermalTicketBluetooth(
     const taxIf = (companySettings.companyIf || '').trim();
     const cnss = (companySettings.companyCnss || '').trim();
     if (addr) ticketCompanyLines.push(addr);
-    const phones = [mob && `Mob:${mob}`, wa && `WA:${wa}`, fix && `Tél:${fix}`].filter(Boolean).join(' ');
+    const phones = [mob && `Mob:${mob}`, wa && `WA:${wa}`, fix && `${isEn ? 'Tel' : 'Tél'}:${fix}`]
+      .filter(Boolean)
+      .join(' ');
     if (phones) ticketCompanyLines.push(phones);
     if (web) ticketCompanyLines.push(web);
     const legal = [rc && `RC:${rc}`, ice && `ICE:${ice}`, taxIf && `IF:${taxIf}`, cnss && `CNSS:${cnss}`]
@@ -354,14 +357,22 @@ export async function printThermalTicketBluetooth(
   const docNum = invoice.blNumber || invoice.invoiceNumber;
   ctx.font = 'bold 18px monospace';
   ctx.fillText(
-    `${isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON'} ${docNum}${isCopy ? (isAr ? ' [نسخة]' : ' [COPIE]') : ''}`,
+    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : 'BON DE LIVRAISON'} ${docNum}${
+      isCopy ? (isAr ? ' [نسخة]' : isEn ? ' [COPY]' : ' [COPIE]') : ''
+    }`,
     widthPx / 2,
     y
   );
   y += 24;
 
   ctx.font = '15px sans-serif';
-  ctx.fillText(`${invoice.saleDate} · ${invoice.customerName || (isAr ? 'زبون عابر' : 'Client de passage')}`, widthPx / 2, y);
+  ctx.fillText(
+    `${invoice.saleDate} · ${
+      invoice.customerName || (isAr ? 'زبون عابر' : isEn ? 'Walk-in customer' : 'Client de passage')
+    }`,
+    widthPx / 2,
+    y
+  );
   y += 18;
 
   ctx.strokeStyle = '#000000';
@@ -393,7 +404,7 @@ export async function printThermalTicketBluetooth(
 
   ctx.textAlign = 'left';
   ctx.font = 'bold 22px sans-serif';
-  ctx.fillText(`TOTAL (${invoice.quantity} art.)`, 10, y);
+  ctx.fillText(`TOTAL (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : 'art.'})`, 10, y);
   ctx.textAlign = 'right';
   ctx.fillText(formatCurrency(invoice.totalPrice, currency, lang), widthPx - 10, y);
   y += 24;
@@ -413,6 +424,21 @@ export async function printThermalTicketBluetooth(
         transfer: 'تحويل',
         other: 'أخرى',
       }
+    : isEn
+    ? {
+        cash: 'Cash',
+        wafacash: 'Wafacash',
+        cashplus: 'Cashplus',
+        chaabicash: 'Chaabicash',
+        baridcash: 'Baridcash',
+        damancash: 'Damancash',
+        check: 'Check',
+        bill_of_exchange: 'Bill of exchange',
+        card: 'Bank card',
+        credit: 'Credit',
+        transfer: 'Bank transfer',
+        other: 'Other',
+      }
     : {
         cash: 'Espèces',
         wafacash: 'Wafacash',
@@ -428,8 +454,9 @@ export async function printThermalTicketBluetooth(
         other: 'Autre',
       };
   const payLines: string[] = [];
+  const payTitle = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : 'MODE DE PAIEMENT';
   if (splits.length > 1) {
-    payLines.push(`${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`);
+    payLines.push(`${payTitle} :`);
     for (const s of splits) {
       payLines.push(`${payNames[s.method] || s.method} .... ${formatCurrency(s.amount, currency, lang)}`);
       if (s.transferDetails) {
@@ -438,7 +465,7 @@ export async function printThermalTicketBluetooth(
     }
   } else {
     payLines.push(
-      `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
+      `${payTitle} : ${
         payNames[splits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
       } .... ${formatCurrency(invoice.totalPrice, currency, lang)}`
     );
@@ -457,7 +484,11 @@ export async function printThermalTicketBluetooth(
 
   ctx.textAlign = 'center';
   ctx.font = '14px sans-serif';
-  ctx.fillText(isAr ? 'شكراً لزيارتكم' : 'Merci pour votre visite', widthPx / 2, y);
+  ctx.fillText(
+    isAr ? 'شكراً لزيارتكم' : isEn ? 'Thank you for your visit' : 'Merci pour votre visite',
+    widthPx / 2,
+    y
+  );
   y += 22;
 
   for (const cLine of ticketCompanyLines) {
@@ -660,7 +691,7 @@ async function tryIsolatedIframePrint(
     .join('');
 
   const html = `<!doctype html>
-  <html dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
+  <html dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}">
     <head>
       <meta charset="utf-8" />
       <title>QR ${prodCode}</title>

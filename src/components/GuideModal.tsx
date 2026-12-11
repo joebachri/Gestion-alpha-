@@ -18,6 +18,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { Language } from '../types';
+import { getIntlLocale } from '../i18n';
 import {
   GUIDE_CHAPTERS,
   GUIDE_COLORS,
@@ -89,15 +90,15 @@ const DISCUSSION_STORAGE_KEY = 'ga_guide_discussion_notes_v1';
 
 const CATEGORY_LABELS: Record<
   'all' | GuideFaqItem['category'],
-  { fr: string; ar: string }
+  { fr: string; en: string; ar: string }
 > = {
-  all: { fr: 'Tout afficher', ar: 'جميع المواضيع' },
-  qr: { fr: 'Codes QR & Liens', ar: 'رموز QR والروابط' },
-  inventory: { fr: 'Inventaire & Produits', ar: 'المخزون والمنتجات' },
-  caisse: { fr: 'Caisse (POS) & BL', ar: 'الصندوق (POS) و BL' },
-  sync: { fr: 'Synchronisation', ar: 'مزامنة الأجهزة' },
-  security: { fr: 'Sécurité & Licence', ar: 'الأمان والترخيص' },
-  general: { fr: 'Rapports & Astuces', ar: 'التقارير والنصائح' },
+  all: { fr: 'Tout afficher', en: 'Show all', ar: 'جميع المواضيع' },
+  qr: { fr: 'Codes QR & Liens', en: 'QR Codes & Links', ar: 'رموز QR والروابط' },
+  inventory: { fr: 'Inventaire & Produits', en: 'Inventory & Items', ar: 'المخزون والمنتجات' },
+  caisse: { fr: 'Caisse (POS) & BL', en: 'Cash (POS) & BL', ar: 'الصندوق (POS) و BL' },
+  sync: { fr: 'Synchronisation', en: 'Synchronization', ar: 'مزامنة الأجهزة' },
+  security: { fr: 'Sécurité & Licence', en: 'Security & License', ar: 'الأمان والترخيص' },
+  general: { fr: 'Rapports & Astuces', en: 'Reports & Tips', ar: 'التقارير والنصائح' },
 };
 
 function resolveChapterId(section?: GuideSectionId): string {
@@ -220,6 +221,7 @@ export function GuideModal({
   }, [isOpen, lang, initialSection, initialTab]);
 
   const isAr = guideLang === 'ar';
+  const isEn = guideLang === 'en';
 
   const currentChapter: GuideChapter = useMemo(() => {
     return GUIDE_CHAPTERS.find((c) => c.id === selectedChapterId) || GUIDE_CHAPTERS[0];
@@ -360,10 +362,13 @@ export function GuideModal({
       if (!q) return true;
       const haystack = [
         item.questionFr,
+        item.questionEn,
         item.questionAr,
         item.answerFr,
+        item.answerEn,
         item.answerAr,
         ...item.bulletsFr,
+        ...item.bulletsEn,
         ...item.bulletsAr,
       ]
         .join(' ')
@@ -380,8 +385,10 @@ export function GuideModal({
     return GUIDE_FAQ_ITEMS.filter((item) => {
       const haystack = [
         item.questionFr,
+        item.questionEn,
         item.questionAr,
         item.answerFr,
+        item.answerEn,
         item.answerAr,
       ]
         .join(' ')
@@ -395,7 +402,7 @@ export function GuideModal({
     if (!clean) return;
     const entry: LocalDiscussionNote = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      author: noteAuthor.trim() || (isAr ? 'مستخدم المتجر' : 'Équipe boutique'),
+      author: noteAuthor.trim() || (isAr ? 'مستخدم المتجر' : isEn ? 'Store Team' : 'Équipe boutique'),
       topic: noteTopic,
       message: clean,
       createdAt: new Date().toISOString(),
@@ -423,7 +430,7 @@ export function GuideModal({
 
   const PrevIcon = isAr ? ChevronRight : ChevronLeft;
   const NextIcon = isAr ? ChevronLeft : ChevronRight;
-  const screenSrc = `/guide-utilisateur/screens/${guideLang}/${currentPlate.screenId}.webp`;
+  const screenSrc = `/guide-utilisateur/screens/${isAr ? 'ar' : 'fr'}/${currentPlate.screenId}.webp`;
 
   const zoomSteps = currentPlate.steps.filter((s) =>
     isAr ? Boolean(s.zoomAr || s.zoom) : Boolean(s.zoom)
@@ -449,21 +456,25 @@ export function GuideModal({
               <h2 className="truncate font-display text-base font-bold text-[#0B1F16] sm:text-xl dark:text-[#F2F9F5]">
                 {isAr
                   ? 'دليل الاستخدام الشامل — Gestion-Antiquités'
-                  : 'Guide d’utilisation illustré — Gestion-Antiquités'}
+                  : isEn
+                    ? 'Illustrated User Guide — Gestion-Antiquités'
+                    : 'Guide d’utilisation illustré — Gestion-Antiquités'}
               </h2>
               <p className="hidden truncate text-xs text-[#335947] sm:block dark:text-[#9EC0AE]">
                 {isAr
                   ? '11 فصلاً · 36 شاشة حقيقية مشروحة بالأسهم + فضاء الأسئلة والنقاش بالعربية'
-                  : '11 chapitres · 36 écrans réels annotés + Espace Questions & Discussion (AR / FR)'}
+                  : isEn
+                    ? '11 chapters · 36 real annotated screens + Q&A & Discussion Space (FR / EN / AR)'
+                    : '11 chapitres · 36 écrans réels annotés + Espace Questions & Discussion (AR / FR / EN)'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Guide Language Switcher (FR / AR) */}
+            {/* Guide Language Switcher (FR / EN / AR) */}
             <div
               role="group"
-              aria-label={isAr ? 'لغة الدليل' : 'Langue du guide'}
+              aria-label={isAr ? 'لغة الدليل' : isEn ? 'Guide language' : 'Langue du guide'}
               className="flex items-center rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-1 dark:border-[#1E3A2D] dark:bg-[#091611]"
             >
               <button
@@ -476,6 +487,17 @@ export function GuideModal({
                 }`}
               >
                 Français
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideLang('en')}
+                className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  guideLang === 'en'
+                    ? 'bg-[#115E3B] text-white dark:bg-[#10B981] dark:text-[#052E1C]'
+                    : 'text-[#335947] hover:text-[#0B1F16] dark:text-[#9EC0AE]'
+                }`}
+              >
+                English
               </button>
               <button
                 type="button"
@@ -493,7 +515,7 @@ export function GuideModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label={isAr ? 'إغلاق' : 'Fermer'}
+              aria-label={isAr ? 'إغلاق' : isEn ? 'Close' : 'Fermer'}
               className="flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl text-[#335947] hover:bg-[#ECF7F1] dark:text-[#9EC0AE] dark:hover:bg-[#162E23]"
             >
               <X className="h-5 w-5" />
@@ -501,7 +523,7 @@ export function GuideModal({
           </div>
         </div>
 
-        {/* Sub-Bar: Manual vs Arabic/French Discussion Space + Official PDF/HTML Downloads */}
+        {/* Sub-Bar: Manual vs Arabic/French/English Discussion Space + Official PDF/HTML Downloads */}
         <div className="flex items-center gap-2 overflow-x-auto border-b border-[#DCE7E0] bg-[#F7FAF8] px-4 py-2 sm:flex-wrap sm:justify-between sm:px-6 dark:border-[#1E3A2D] dark:bg-[#0A1812]">
           <div className="flex shrink-0 items-center gap-2">
             <button
@@ -517,7 +539,9 @@ export function GuideModal({
               <span>
                 {isAr
                   ? 'الدليل المصوّر (36 شاشة)'
-                  : 'Manuel illustré (36 écrans)'}
+                  : isEn
+                    ? 'Illustrated Guide (36 screens)'
+                    : 'Manuel illustré (36 écrans)'}
               </span>
             </button>
 
@@ -534,7 +558,9 @@ export function GuideModal({
               <span>
                 {isAr
                   ? 'فضاء الأسئلة والنقاش بالعربية'
-                  : 'Espace Discussion & Questions (العربية / FR)'}
+                  : isEn
+                    ? 'Q&A & Discussion Space'
+                    : 'Espace Discussion & Questions (العربية / FR)'}
               </span>
               <span className="tabular-nums rounded-md bg-black/10 px-1.5 py-0.5 text-[10px] font-bold dark:bg-white/15">
                 {GUIDE_FAQ_ITEMS.length + notes.length}
@@ -558,7 +584,9 @@ export function GuideModal({
               className="flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE7E0] bg-white px-2.5 text-[11px] font-semibold text-[#115E3B] hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
-              <span>{isAr ? 'تحميل PDF (عربي)' : 'Télécharger PDF (FR)'}</span>
+              <span>
+                {isAr ? 'تحميل PDF (عربي)' : isEn ? 'Download PDF (FR)' : 'Télécharger PDF (FR)'}
+              </span>
             </a>
             <a
               href={
@@ -571,7 +599,9 @@ export function GuideModal({
               className="flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE7E0] bg-white px-2.5 text-[11px] font-semibold text-[#335947] hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              <span>{isAr ? 'فتح النسخة التفاعلية HTML' : 'Ouvrir HTML complet'}</span>
+              <span>
+                {isAr ? 'فتح النسخة التفاعلية HTML' : isEn ? 'Open Full HTML' : 'Ouvrir HTML complet'}
+              </span>
             </a>
             <a
               href={
@@ -587,7 +617,7 @@ export function GuideModal({
               className="hidden sm:flex min-h-[34px] items-center gap-1 rounded-lg border border-[#DCE7E0] bg-white px-2.5 text-[11px] font-semibold text-[#335947] hover:bg-[#ECF7F1] whitespace-nowrap dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
-              <span>{isAr ? 'PDF Français' : 'PDF العربية'}</span>
+              <span>{isAr ? 'PDF Français' : isEn ? 'PDF Arabic' : 'PDF العربية'}</span>
             </a>
           </div>
         </div>
@@ -597,7 +627,7 @@ export function GuideModal({
           <>
             {/* Mobile Chapter Selector Strip */}
             <nav
-              aria-label={isAr ? 'فصول الدليل' : 'Chapitres du guide'}
+              aria-label={isAr ? 'فصول الدليل' : isEn ? 'Guide chapters' : 'Chapitres du guide'}
               className="flex gap-2 overflow-x-auto border-b border-[#DCE7E0] bg-[#F7FAF8] px-4 py-2 md:hidden dark:border-[#1E3A2D] dark:bg-[#0A1812]"
             >
               {GUIDE_CHAPTERS.map((chapter) => {
@@ -614,7 +644,9 @@ export function GuideModal({
                     }`}
                   >
                     <span className="tabular-nums font-bold">{chapter.num}.</span>
-                    <span>{isAr ? chapter.navLabelAr : chapter.navLabelFr}</span>
+                    <span>
+                      {isAr ? chapter.navLabelAr : isEn ? chapter.navLabelEn : chapter.navLabelFr}
+                    </span>
                   </button>
                 );
               })}
@@ -624,11 +656,15 @@ export function GuideModal({
             <div className="flex min-h-0 flex-1 overflow-hidden">
               {/* Desktop Chapters Sidebar */}
               <aside
-                aria-label={isAr ? 'فهرس الفصول' : 'Index des chapitres'}
+                aria-label={isAr ? 'فهرس الفصول' : isEn ? 'Chapters index' : 'Index des chapitres'}
                 className="hidden w-64 shrink-0 overflow-y-auto border-e border-[#DCE7E0] bg-[#F7FAF8] p-3 md:block dark:border-[#1E3A2D] dark:bg-[#0A1812]"
               >
                 <div className="mb-2 px-2 text-[11px] font-bold uppercase tracking-wider text-[#335947] dark:text-[#9EC0AE]">
-                  {isAr ? 'فصول الدليل (11)' : 'Sommaire (11 chapitres)'}
+                  {isAr
+                    ? 'فصول الدليل (11)'
+                    : isEn
+                      ? 'Contents (11 chapters)'
+                      : 'Sommaire (11 chapitres)'}
                 </div>
                 <div className="space-y-1.5">
                   {GUIDE_CHAPTERS.map((chapter) => {
@@ -655,7 +691,11 @@ export function GuideModal({
                             {chapter.num}
                           </span>
                           <span className="truncate">
-                            {isAr ? chapter.navLabelAr : chapter.navLabelFr}
+                            {isAr
+                              ? chapter.navLabelAr
+                              : isEn
+                                ? chapter.navLabelEn
+                                : chapter.navLabelFr}
                           </span>
                         </div>
                         <span
@@ -682,10 +722,16 @@ export function GuideModal({
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#115E3B] dark:text-[#34D399]">
                         {isAr
                           ? `الفصل ${currentChapter.num} من ${GUIDE_CHAPTERS.length}`
-                          : `Chapitre ${currentChapter.num} sur ${GUIDE_CHAPTERS.length}`}
+                          : isEn
+                            ? `Chapter ${currentChapter.num} of ${GUIDE_CHAPTERS.length}`
+                            : `Chapitre ${currentChapter.num} sur ${GUIDE_CHAPTERS.length}`}
                       </span>
                       <h3 className="mt-0.5 font-display text-lg font-bold text-[#0B1F16] sm:text-xl dark:text-[#F2F9F5]">
-                        {isAr ? currentChapter.titleAr : currentChapter.titleFr}
+                        {isAr
+                          ? currentChapter.titleAr
+                          : isEn
+                            ? currentChapter.titleEn
+                            : currentChapter.titleFr}
                       </h3>
                     </div>
                     <span className="tabular-nums rounded-xl border border-[#DCE7E0] bg-white px-2.5 py-1 text-xs font-bold text-[#335947] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]">
@@ -694,13 +740,19 @@ export function GuideModal({
                   </div>
 
                   <p className="mt-1.5 text-xs leading-relaxed text-[#335947] sm:text-sm dark:text-[#9EC0AE]">
-                    {isAr ? currentChapter.introAr : currentChapter.introFr}
+                    {isAr
+                      ? currentChapter.introAr
+                      : isEn
+                        ? currentChapter.introEn
+                        : currentChapter.introFr}
                   </p>
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     {(isAr
                       ? currentChapter.highlightsAr
-                      : currentChapter.highlightsFr
+                      : isEn
+                        ? currentChapter.highlightsEn
+                        : currentChapter.highlightsFr
                     ).map((h, i) => (
                       <span
                         key={i}
@@ -721,13 +773,17 @@ export function GuideModal({
                       <h4 className="text-sm font-bold">
                         {isAr
                           ? currentChapter.qrWarningBox.titleAr
-                          : currentChapter.qrWarningBox.titleFr}
+                          : isEn
+                            ? currentChapter.qrWarningBox.titleEn
+                            : currentChapter.qrWarningBox.titleFr}
                       </h4>
                     </div>
                     <ul className="mt-2 space-y-1.5 text-xs text-amber-950 dark:text-amber-100">
                       {(isAr
                         ? currentChapter.qrWarningBox.itemsAr
-                        : currentChapter.qrWarningBox.itemsFr
+                        : isEn
+                          ? currentChapter.qrWarningBox.itemsEn
+                          : currentChapter.qrWarningBox.itemsFr
                       ).map((item, idx) => (
                         <li key={idx} className="flex items-start gap-2 leading-relaxed">
                           <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-600 dark:bg-amber-400" />
@@ -743,7 +799,11 @@ export function GuideModal({
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {currentChapter.plates.map((plate) => {
                       const active = plate.screenId === currentPlate.screenId;
-                      const label = isAr ? plate.titleAr : plate.titleFr;
+                      const label = isAr
+                        ? plate.titleAr
+                        : isEn
+                          ? plate.titleEn
+                          : plate.titleFr;
                       return (
                         <button
                           key={plate.screenId}
@@ -766,16 +826,26 @@ export function GuideModal({
                 <div className="mt-5 mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-[#DCE7E0] pb-2.5 dark:border-[#1E3A2D]">
                   <div>
                     <h4 className="font-display text-base font-bold text-[#0B1F16] sm:text-lg dark:text-[#F2F9F5]">
-                      {isAr ? currentPlate.titleAr : currentPlate.titleFr}
+                      {isAr
+                        ? currentPlate.titleAr
+                        : isEn
+                          ? currentPlate.titleEn
+                          : currentPlate.titleFr}
                     </h4>
                     <p className="text-xs text-[#335947] dark:text-[#9EC0AE]">
-                      {isAr ? currentPlate.subtitleAr : currentPlate.subtitleFr}
+                      {isAr
+                        ? currentPlate.subtitleAr
+                        : isEn
+                          ? currentPlate.subtitleEn
+                          : currentPlate.subtitleFr}
                     </p>
                   </div>
                   <span className="text-[11px] font-medium text-[#335947] dark:text-[#9EC0AE]">
                     {isAr
                       ? 'اضغط على أي خطوة أو مربع لتمييزه'
-                      : 'Touchez une étape ou un cadre pour le cibler'}
+                      : isEn
+                        ? 'Tap any step or box to highlight it'
+                        : 'Touchez une étape ou un cadre pour le cibler'}
                   </span>
                 </div>
 
@@ -865,10 +935,10 @@ export function GuideModal({
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-bold text-[#0B1F16] sm:text-sm dark:text-[#F2F9F5]">
-                              {isAr ? step.titleAr : step.titleFr}
+                              {isAr ? step.titleAr : isEn ? step.titleEn : step.titleFr}
                             </div>
                             <p className="mt-1 text-xs leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
-                              {isAr ? step.textAr : step.textFr}
+                              {isAr ? step.textAr : isEn ? step.textEn : step.textFr}
                             </p>
                           </div>
                         </button>
@@ -883,7 +953,9 @@ export function GuideModal({
                           <span>
                             {isAr
                               ? 'تكبير التفاصيل الدقيقة'
-                              : 'Agrandissements (détails de l’écran)'}
+                              : isEn
+                                ? 'Zoomed Details (UI callouts)'
+                                : 'Agrandissements (détails de l’écran)'}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -910,7 +982,7 @@ export function GuideModal({
                                     {step.num}
                                   </span>
                                   <span className="truncate text-[11px] font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                                    {isAr ? zoom.captionAr : zoom.captionFr}
+                                    {isAr ? zoom.captionAr : isEn ? zoom.captionEn : zoom.captionFr}
                                   </span>
                                 </div>
                                 <svg
@@ -950,7 +1022,13 @@ export function GuideModal({
                       <div className="relative aspect-[390/844] w-full overflow-hidden rounded-[22px] bg-white">
                         <img
                           src={screenSrc}
-                          alt={isAr ? currentPlate.titleAr : currentPlate.titleFr}
+                          alt={
+                            isAr
+                              ? currentPlate.titleAr
+                              : isEn
+                                ? currentPlate.titleEn
+                                : currentPlate.titleFr
+                          }
                           onLoad={() => setImageTick((n) => n + 1)}
                           className="block h-full w-full select-none object-cover"
                           draggable={false}
@@ -1043,17 +1121,21 @@ export function GuideModal({
                     <h3 className="font-display text-base font-bold sm:text-lg">
                       {isAr
                         ? 'فضاء الأسئلة والنقاش بالعربية — إرشادات تفاعلية خطوة بخطوة'
-                        : 'Espace Discussion & Entraide (العربية / Français)'}
+                        : isEn
+                          ? 'Q&A & Help Space — Step-by-Step Interactive Answers'
+                          : 'Espace Discussion & Entraide (العربية / Français)'}
                     </h3>
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-[#115E59] sm:text-sm dark:text-[#99F6E4]">
                     {isAr
                       ? 'ابحث عن أي مشكلة أو تساؤل بالعربية، وانتقل بضغطة واحدة إلى الشاشة الحقيقية المشروحة بالأسهم، أو احفظ أسئلة وملاحظات فريق المتجر هنا.'
-                      : 'Recherchez n’importe quelle question pratique (QR, Stock, Caisse POS, Synchronisation, Licence…), ouvrez l’écran réel annoté correspondant ou notez les questions de votre équipe.'}
+                      : isEn
+                        ? 'Search any practical question (QR, Inventory, POS, Sync, License...), jump straight to the matching annotated screen, or save notes for your store team.'
+                        : 'Recherchez n’importe quelle question pratique (QR, Stock, Caisse POS, Synchronisation, Licence…), ouvrez l’écran réel annoté correspondant ou notez les questions de votre équipe.'}
                   </p>
                 </div>
 
-                {guideLang === 'fr' && (
+                {guideLang !== 'ar' && (
                   <button
                     type="button"
                     onClick={() => setGuideLang('ar')}
@@ -1075,7 +1157,9 @@ export function GuideModal({
                     placeholder={
                       isAr
                         ? 'ابحث هنا مثلاً: رمز QR، إضافة صورة، المزامنة، الصندوق POS، كلمة المرور...'
-                        : 'Rechercher un sujet : QR code, photo, sync, caisse POS, mot de passe, العنوان...'
+                        : isEn
+                          ? 'Search topics: QR code, photo, sync, POS register, password...'
+                          : 'Rechercher un sujet : QR code, photo, sync, caisse POS, mot de passe, العنوان...'
                     }
                     className="min-h-[44px] w-full rounded-xl border border-[#0D9488]/30 bg-white ps-10 pe-4 text-xs font-medium text-[#0B1F16] outline-none focus:border-[#0F766E] sm:text-sm dark:border-[#2DD4BF]/30 dark:bg-[#091611] dark:text-[#F2F9F5]"
                   />
@@ -1096,7 +1180,11 @@ export function GuideModal({
                               : 'border-[#0D9488]/25 bg-white text-[#115E59] hover:bg-[#CCFBF1]/60 dark:border-[#2DD4BF]/25 dark:bg-[#091611] dark:text-[#99F6E4]'
                           }`}
                         >
-                          {isAr ? CATEGORY_LABELS[catKey].ar : CATEGORY_LABELS[catKey].fr}
+                          {isAr
+                            ? CATEGORY_LABELS[catKey].ar
+                            : isEn
+                              ? CATEGORY_LABELS[catKey].en
+                              : CATEGORY_LABELS[catKey].fr}
                         </button>
                       );
                     }
@@ -1111,13 +1199,17 @@ export function GuideModal({
                 <div className="col-span-full rounded-2xl border border-dashed border-[#DCE7E0] bg-[#F7FAF8] p-6 text-center text-xs text-[#335947] dark:border-[#1E3A2D] dark:bg-[#0A1812] dark:text-[#9EC0AE]">
                   {isAr
                     ? 'لم يتم العثور على سؤال مطابق لهذا البحث. جرّب كلمة أخرى أو أضف ملاحظة لفريقك بالأسفل.'
-                    : 'Aucune question ne correspond à cette recherche. Essayez un autre mot-clé ou ajoutez une note ci-dessous.'}
+                    : isEn
+                      ? 'No matching question found. Try another keyword or leave a team note below.'
+                      : 'Aucune question ne correspond à cette recherche. Essayez un autre mot-clé ou ajoutez une note ci-dessous.'}
                 </div>
               ) : (
                 filteredFaqs.map((faq) => {
                   const catLabel = isAr
                     ? CATEGORY_LABELS[faq.category].ar
-                    : CATEGORY_LABELS[faq.category].fr;
+                    : isEn
+                      ? CATEGORY_LABELS[faq.category].en
+                      : CATEGORY_LABELS[faq.category].fr;
                   return (
                     <article
                       key={faq.id}
@@ -1132,14 +1224,19 @@ export function GuideModal({
                         </div>
 
                         <h4 className="text-sm font-bold leading-snug text-[#0B1F16] dark:text-[#F2F9F5]">
-                          {isAr ? faq.questionAr : faq.questionFr}
+                          {isAr ? faq.questionAr : isEn ? faq.questionEn : faq.questionFr}
                         </h4>
                         <p className="mt-1.5 text-xs leading-relaxed text-[#335947] dark:text-[#9EC0AE]">
-                          {isAr ? faq.answerAr : faq.answerFr}
+                          {isAr ? faq.answerAr : isEn ? faq.answerEn : faq.answerFr}
                         </p>
 
                         <ul className="mt-2.5 space-y-1.5 rounded-xl bg-[#F7FAF8] p-3 text-xs text-[#0B1F16] dark:bg-[#0F2119] dark:text-[#E2F3EA]">
-                          {(isAr ? faq.bulletsAr : faq.bulletsFr).map((b, i) => (
+                          {(isAr
+                            ? faq.bulletsAr
+                            : isEn
+                              ? faq.bulletsEn
+                              : faq.bulletsFr
+                          ).map((b, i) => (
                             <li key={i} className="flex items-start gap-2">
                               <span className="tabular-nums flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#115E3B] text-[10px] font-bold text-white dark:bg-[#10B981] dark:text-[#052E1C]">
                                 {i + 1}
@@ -1163,7 +1260,9 @@ export function GuideModal({
                           <span>
                             {isAr
                               ? 'عرض الشاشة التوضيحية'
-                              : 'Voir l’écran illustré'}
+                              : isEn
+                                ? 'View illustrated screen'
+                                : 'Voir l’écran illustré'}
                           </span>
                         </button>
 
@@ -1177,7 +1276,7 @@ export function GuideModal({
                             className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-3 text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
                           >
                             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-                            <span>{isAr ? 'افتح في التطبيق' : 'Essayer'}</span>
+                            <span>{isAr ? 'افتح في التطبيق' : isEn ? 'Try in app' : 'Essayer'}</span>
                           </button>
                         )}
                       </div>
@@ -1195,7 +1294,9 @@ export function GuideModal({
                   <h4 className="font-display text-sm font-bold text-[#0B1F16] sm:text-base dark:text-[#F2F9F5]">
                     {isAr
                       ? 'مساحة استفسارات وملاحظات الفريق (تُحفظ محلياً على الجهاز)'
-                      : 'Tableau de questions & notes d’équipe (Enregistré sur l’appareil)'}
+                      : isEn
+                        ? 'Team Questions & Notes Board (Saved locally on device)'
+                        : 'Tableau de questions & notes d’équipe (Enregistré sur l’appareil)'}
                   </h4>
                 </div>
                 <span className="tabular-nums text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
@@ -1208,20 +1309,30 @@ export function GuideModal({
                   type="text"
                   value={noteAuthor}
                   onChange={(e) => setNoteAuthor(e.target.value)}
-                  placeholder={isAr ? 'اسم البائع / المرسل (اختياري)' : 'Nom du vendeur (optionnel)'}
+                  placeholder={
+                    isAr
+                      ? 'اسم البائع / المرسل (اختياري)'
+                      : isEn
+                        ? 'Seller name (optional)'
+                        : 'Nom du vendeur (optionnel)'
+                  }
                   className="min-h-[42px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] outline-none focus:border-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
                 />
                 <select
                   value={noteTopic}
                   onChange={(e) => setNoteTopic(e.target.value as GuideFaqItem['category'])}
-                  aria-label={isAr ? 'الموضوع' : 'Catégorie'}
+                  aria-label={isAr ? 'الموضوع' : isEn ? 'Category' : 'Catégorie'}
                   className="min-h-[42px] rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#0B1F16] outline-none focus:border-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
                 >
                   {(Object.keys(CATEGORY_LABELS) as Array<keyof typeof CATEGORY_LABELS>)
                     .filter((k): k is GuideFaqItem['category'] => k !== 'all')
                     .map((catKey) => (
                       <option key={catKey} value={catKey}>
-                        {isAr ? CATEGORY_LABELS[catKey].ar : CATEGORY_LABELS[catKey].fr}
+                        {isAr
+                          ? CATEGORY_LABELS[catKey].ar
+                          : isEn
+                            ? CATEGORY_LABELS[catKey].en
+                            : CATEGORY_LABELS[catKey].fr}
                       </option>
                     ))}
                 </select>
@@ -1235,7 +1346,9 @@ export function GuideModal({
                   placeholder={
                     isAr
                       ? 'اكتب سؤالك أو ملاحظتك بالعربية لفريق المتجر (مثال: كيفية تعديل سعر قطعة أو طباعة تقرير)...'
-                      : 'Écrivez une question ou note pratique pour l’équipe du magasin...'
+                      : isEn
+                        ? 'Write a question or practical note for your store team...'
+                        : 'Écrivez une question ou note pratique pour l’équipe du magasin...'
                   }
                   className="min-h-[60px] flex-1 rounded-xl border border-[#DCE7E0] bg-white p-3 text-xs text-[#0B1F16] outline-none focus:border-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
                 />
@@ -1246,7 +1359,7 @@ export function GuideModal({
                   className="flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-bold text-white hover:bg-[#0D4A2E] disabled:opacity-45 dark:bg-[#10B981] dark:text-[#052E1C]"
                 >
                   <PlusCircle className="h-4 w-4 shrink-0" />
-                  <span>{isAr ? 'إضافة للسجل' : 'Ajouter la note'}</span>
+                  <span>{isAr ? 'إضافة للسجل' : isEn ? 'Add note' : 'Ajouter la note'}</span>
                 </button>
               </div>
 
@@ -1256,7 +1369,9 @@ export function GuideModal({
                   <span className="font-bold text-[#0F766E] dark:text-[#5EEAD4]">
                     {isAr
                       ? 'إجابات جاهزة مرتبطة بموضوعك:'
-                      : 'Réponses du guide liées à votre saisie :'}
+                      : isEn
+                        ? 'Suggested guide answers matching your note:'
+                        : 'Réponses du guide liées à votre saisie :'}
                   </span>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {suggestedFaqsForNote.map((match) => (
@@ -1269,7 +1384,7 @@ export function GuideModal({
                         }}
                         className="rounded-lg border border-[#0D9488]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#115E3B] hover:bg-[#ECF7F1] dark:border-[#2DD4BF]/30 dark:bg-[#091611] dark:text-[#5EEAD4]"
                       >
-                        {isAr ? match.questionAr : match.questionFr}
+                        {isAr ? match.questionAr : isEn ? match.questionEn : match.questionFr}
                       </button>
                     ))}
                   </div>
@@ -1281,7 +1396,9 @@ export function GuideModal({
                   {notes.map((note) => {
                     const catLabel = isAr
                       ? CATEGORY_LABELS[note.topic].ar
-                      : CATEGORY_LABELS[note.topic].fr;
+                      : isEn
+                        ? CATEGORY_LABELS[note.topic].en
+                        : CATEGORY_LABELS[note.topic].fr;
                     return (
                       <div
                         key={note.id}
@@ -1297,7 +1414,7 @@ export function GuideModal({
                             </span>
                             <span className="text-[#335947] dark:text-[#9EC0AE]">
                               {new Date(note.createdAt).toLocaleDateString(
-                                isAr ? 'ar-MA' : 'fr-FR'
+                                getIntlLocale(guideLang)
                               )}
                             </span>
                           </div>
@@ -1325,15 +1442,19 @@ export function GuideModal({
                             {note.resolved
                               ? isAr
                                 ? 'تمت الإجابة'
-                                : 'Résolu'
+                                : isEn
+                                  ? 'Resolved'
+                                  : 'Résolu'
                               : isAr
                                 ? 'تحديد كمجاب'
-                                : 'Marquer résolu'}
+                                : isEn
+                                  ? 'Mark resolved'
+                                  : 'Marquer résolu'}
                           </button>
                           <button
                             type="button"
                             onClick={() => handleDeleteNote(note.id)}
-                            aria-label={isAr ? 'حذف' : 'Supprimer'}
+                            aria-label={isAr ? 'حذف' : isEn ? 'Delete' : 'Supprimer'}
                             className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1358,7 +1479,9 @@ export function GuideModal({
                 className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-semibold text-[#0B1F16] hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
               >
                 <PrevIcon className="h-4 w-4" />
-                <span>{isAr ? 'الشاشة السابقة' : 'Écran précédent'}</span>
+                <span>
+                  {isAr ? 'الشاشة السابقة' : isEn ? 'Previous screen' : 'Écran précédent'}
+                </span>
               </button>
 
               <button
@@ -1366,7 +1489,9 @@ export function GuideModal({
                 onClick={handleNextPlate}
                 className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#DCE7E0] bg-white px-3.5 text-xs font-semibold text-[#0B1F16] hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5] dark:hover:bg-[#162E23]"
               >
-                <span>{isAr ? 'الشاشة التالية' : 'Écran suivant'}</span>
+                <span>
+                  {isAr ? 'الشاشة التالية' : isEn ? 'Next screen' : 'Écran suivant'}
+                </span>
                 <NextIcon className="h-4 w-4" />
               </button>
             </div>
@@ -1378,7 +1503,11 @@ export function GuideModal({
             >
               <BookOpen className="h-4 w-4" />
               <span>
-                {isAr ? 'العودة إلى الدليل المصوّر' : 'Retour au manuel illustré'}
+                {isAr
+                  ? 'العودة إلى الدليل المصوّر'
+                  : isEn
+                    ? 'Back to Illustrated Guide'
+                    : 'Retour au manuel illustré'}
               </span>
             </button>
           )}
@@ -1393,7 +1522,9 @@ export function GuideModal({
                 }}
                 className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#115E3B] px-4 text-xs font-semibold text-white hover:bg-[#0D4A2E] whitespace-nowrap shrink-0 dark:bg-[#10B981] dark:text-[#052E1C]"
               >
-                <span>{isAr ? 'جرّب الآن في التطبيق' : 'Essayer maintenant'}</span>
+                <span>
+                  {isAr ? 'جرّب الآن في التطبيق' : isEn ? 'Try it now' : 'Essayer maintenant'}
+                </span>
               </button>
             )}
 
@@ -1402,7 +1533,7 @@ export function GuideModal({
               onClick={onClose}
               className="flex min-h-[42px] items-center rounded-xl border border-[#DCE7E0] bg-white px-4 text-xs font-semibold text-[#335947] hover:bg-[#ECF7F1] whitespace-nowrap shrink-0 dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#9EC0AE]"
             >
-              {isAr ? 'إغلاق' : 'Fermer'}
+              {isAr ? 'إغلاق' : isEn ? 'Close' : 'Fermer'}
             </button>
           </div>
         </div>

@@ -137,7 +137,8 @@ function formatPaymentSummary(inv: PosInvoice, lang: Language, currency: string)
 }
 
 function formatPaymentBelowTableLines(inv: PosInvoice, lang: Language, currency: string): string[] {
-  const prefix = lang === 'ar' ? 'طريقة الدفع' : 'MODE DE PAIEMENT';
+  const prefix =
+    lang === 'ar' ? 'طريقة الدفع' : lang === 'en' ? 'PAYMENT METHOD' : 'MODE DE PAIEMENT';
   const splits = (inv.paymentBreakdown || []).filter((p) => (Number(p.amount) || 0) > 0);
   if (splits.length > 1) {
     const lines = [`${prefix} :`];
@@ -164,6 +165,7 @@ export function buildCompanyFooterLines(
   lang: Language
 ): string[] {
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const name = (settings?.storeName || storeNameFallback || '').trim();
   const addr = (settings?.companyAddress || '').trim();
   const mob = (settings?.companyMobile || '').trim();
@@ -185,7 +187,7 @@ export function buildCompanyFooterLines(
   const contacts = [
     mob ? `${isAr ? 'موبايل' : 'Mobile'}: ${mob}` : '',
     wa ? `WhatsApp: ${wa}` : '',
-    fix ? `${isAr ? 'الهاتف' : 'Tél'}: ${fix}` : '',
+    fix ? `${isAr ? 'الهاتف' : isEn ? 'Phone' : 'Tél'}: ${fix}` : '',
     web ? web : '',
   ].filter(Boolean);
   if (contacts.length > 0) lines.push(contacts.join('  ·  '));
@@ -225,13 +227,13 @@ function buildFilterSummaryPairs(
   const pairs: Array<{ label: string; value: string }> = [];
   if (filters.startDate || filters.endDate) {
     pairs.push({
-      label: ctx.lang === 'ar' ? 'الفترة' : 'Période',
+      label: ctx.lang === 'ar' ? 'الفترة' : ctx.lang === 'en' ? 'Period' : 'Période',
       value: `${filters.startDate || '…'} → ${filters.endDate || '…'}`,
     });
   }
   if (filters.timeOfDay && filters.timeOfDay !== 'all') {
     pairs.push({
-      label: ctx.lang === 'ar' ? 'الفترة الزمنية' : 'Tranche',
+      label: ctx.lang === 'ar' ? 'الفترة الزمنية' : ctx.lang === 'en' ? 'Time slot' : 'Tranche',
       value:
         filters.timeOfDay === 'morning'
           ? t.posPeriodMorning
@@ -279,6 +281,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
   const { products, warehouses, customers, suppliers, invoices, storeName, currency, lang } = ctx;
   const t = translations[lang];
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const today = new Date().toISOString().slice(0, 10);
   const cleanStore = storeName.trim() || t.brandName;
   const prodMap = new Map(products.map((p) => [p.id, p]));
@@ -327,10 +330,10 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           columns: [
             { label: isAr ? 'الرمز' : 'Code', widthWeight: 1.0 },
-            { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.3 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'سعر الوحدة' : 'P.U.', align: 'right', widthWeight: 1.2 },
-            { label: 'R %', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'المنتج' : isEn ? 'Item' : 'Article', widthWeight: 2.3 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'سعر الوحدة' : isEn ? 'Unit Price' : 'P.U.', align: 'right', widthWeight: 1.2 },
+            { label: isEn ? 'Disc %' : 'R %', align: 'right', widthWeight: 0.7 },
             { label: isAr ? 'المجموع' : 'Total', align: 'right', widthWeight: 1.3 },
           ],
           rows: items.map((item) => [
@@ -356,10 +359,14 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       footerNote: isCopy
         ? isAr
           ? 'نسخة مطابقة للأصل — شكراً لثقتكم'
-          : 'COPIE — Merci pour votre confiance'
+          : isEn
+            ? 'COPY — Thank you for your trust'
+            : 'COPIE — Merci pour votre confiance'
         : isAr
         ? 'بيان تسليم (BL) — شكراً لثقتكم'
-        : 'BON DE LIVRAISON (BL) — Merci pour votre confiance',
+        : isEn
+          ? 'DELIVERY NOTE (BL) — Thank you for your trust'
+          : 'BON DE LIVRAISON (BL) — Merci pour votre confiance',
     };
   }
 
@@ -455,12 +462,12 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           heading: t.posDailySummaryTxList,
           columns: [
-            { label: isAr ? 'رقم BL / الوثيقة' : 'N° BL', widthWeight: 1.4 },
+            { label: isAr ? 'رقم BL / الوثيقة' : isEn ? 'BL No.' : 'N° BL', widthWeight: 1.4 },
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.0 },
-            { label: isAr ? 'رموز العمليات / المنتجات' : 'IDs / Articles', widthWeight: 2.5 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'الدفع' : 'Paiement', widthWeight: 1.3 },
-            { label: isAr ? 'المجموع' : 'Total BL', align: 'right', widthWeight: 1.3 },
+            { label: isAr ? 'رموز العمليات / المنتجات' : isEn ? 'IDs / Items' : 'IDs / Articles', widthWeight: 2.5 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'الدفع' : isEn ? 'Payment' : 'Paiement', widthWeight: 1.3 },
+            { label: isAr ? 'المجموع' : isEn ? 'BL Total' : 'Total BL', align: 'right', widthWeight: 1.3 },
           ],
           rows: filtered.map((inv) => {
             const items = getInvoiceItems(inv);
@@ -476,9 +483,9 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             ];
           }),
           totalsRow: [
-            isAr ? 'المجموع العام' : 'TOTAL GÉNÉRAL',
+            isAr ? 'المجموع العام' : isEn ? 'GRAND TOTAL' : 'TOTAL GÉNÉRAL',
             '',
-            `${formatNumber(totalTransactions, lang)} ${isAr ? 'عمليات' : 'opérations'}`,
+            `${formatNumber(totalTransactions, lang)} ${isAr ? 'عمليات' : isEn ? 'operations' : 'opérations'}`,
             formatNumber(totalUnits, lang),
             '',
             formatCurrency(grandTotal, currency, lang),
@@ -488,11 +495,11 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
           heading: t.posDailySummaryByPayment,
           columns: [
             { label: t.purchasePaymentLabel, widthWeight: 2.2 },
-            { label: isAr ? 'المبلغ' : 'Montant', align: 'right', widthWeight: 1.4 },
+            { label: isAr ? 'المبلغ' : isEn ? 'Amount' : 'Montant', align: 'right', widthWeight: 1.4 },
           ],
           rows: paymentRows,
           totalsRow: [
-            isAr ? 'المجموع الكلي للمداخيل' : 'TOTAL RECETTE',
+            isAr ? 'المجموع الكلي للمداخيل' : isEn ? 'TOTAL RECEIPTS' : 'TOTAL RECETTE',
             formatCurrency(grandTotal, currency, lang),
           ],
         },
@@ -531,12 +538,12 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       tables: [
         {
           columns: [
-            { label: isAr ? 'رقم بيان التسليم (BL)' : 'N° BL', widthWeight: 1.4 },
+            { label: isAr ? 'رقم بيان التسليم (BL)' : isEn ? 'BL No.' : 'N° BL', widthWeight: 1.4 },
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
-            { label: isAr ? 'العميل' : 'Client', widthWeight: 1.7 },
-            { label: isAr ? 'المنتجات' : 'Articles', widthWeight: 2.3 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'الدفع' : 'Paiement', widthWeight: 1.0 },
+            { label: isAr ? 'العميل' : isEn ? 'Customer' : 'Client', widthWeight: 1.7 },
+            { label: isAr ? 'المنتجات' : isEn ? 'Items' : 'Articles', widthWeight: 2.3 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'الدفع' : isEn ? 'Payment' : 'Paiement', widthWeight: 1.0 },
             { label: isAr ? 'المجموع' : 'Total', align: 'right', widthWeight: 1.4 },
           ],
           rows: filtered.map((inv) => {
@@ -598,14 +605,14 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           columns: [
             { label: isAr ? 'الرمز' : 'Code', widthWeight: 1.0 },
-            { label: isAr ? 'المنتج' : 'Produit', widthWeight: 2.2 },
+            { label: isAr ? 'المنتج' : isEn ? 'Product' : 'Produit', widthWeight: 2.2 },
             { label: t.productCategoryLabel, widthWeight: 1.2 },
             { label: t.productColorLabel, widthWeight: 1.0 },
             { label: t.productWarehouseLabel, widthWeight: 1.4 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'التكلفة' : 'Coût u.', align: 'right', widthWeight: 1.2 },
-            { label: isAr ? 'سعر البيع' : 'P. Vente', align: 'right', widthWeight: 1.2 },
-            { label: isAr ? 'القيمة' : 'Valeur', align: 'right', widthWeight: 1.3 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'التكلفة' : isEn ? 'Unit Cost' : 'Coût u.', align: 'right', widthWeight: 1.2 },
+            { label: isAr ? 'سعر البيع' : isEn ? 'Sell Price' : 'P. Vente', align: 'right', widthWeight: 1.2 },
+            { label: isAr ? 'القيمة' : isEn ? 'Value' : 'Valeur', align: 'right', widthWeight: 1.3 },
           ],
           rows: filtered.map((p) => {
             const unitCost = (Number(p.referencePrice) || 0) + (Number(p.expenses) || 0);
@@ -665,7 +672,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             { label: t.customerCategoryLabel, widthWeight: 1.4 },
             { label: t.customerPhoneLabel, widthWeight: 1.4 },
             { label: t.customerCityLabel, widthWeight: 1.2 },
-            { label: isAr ? 'المبيعات' : 'Ventes', align: 'right', widthWeight: 0.9 },
+            { label: isAr ? 'المبيعات' : isEn ? 'Sales' : 'Ventes', align: 'right', widthWeight: 0.9 },
             { label: t.customerTotalSpent, align: 'right', widthWeight: 1.5 },
           ],
           rows: filtered.map((c) => {
@@ -722,7 +729,7 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
             { label: t.customerCategoryLabel, widthWeight: 1.3 },
             { label: t.customerPhoneLabel, widthWeight: 1.4 },
             { label: t.customerCityLabel, widthWeight: 1.2 },
-            { label: isAr ? 'التوريدات' : 'Acq.', align: 'right', widthWeight: 0.9 },
+            { label: isAr ? 'التوريدات' : isEn ? 'Supplies' : 'Acq.', align: 'right', widthWeight: 0.9 },
             { label: t.supplierTotalCostLabel, align: 'right', widthWeight: 1.5 },
           ],
           rows: filtered.map((sup) => {
@@ -804,15 +811,15 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           columns: [
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.0 },
-            { label: isAr ? 'بيان التسليم (BL)' : 'N° BL', widthWeight: 1.2 },
+            { label: isAr ? 'بيان التسليم (BL)' : isEn ? 'BL No.' : 'N° BL', widthWeight: 1.2 },
             { label: t.posCustomerLabel, widthWeight: 1.5 },
             { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-            { label: isAr ? 'المنتج' : 'Article', widthWeight: 2.0 },
+            { label: isAr ? 'المنتج' : isEn ? 'Item' : 'Article', widthWeight: 2.0 },
             { label: t.productCategoryLabel, widthWeight: 1.0 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'سعر الوحدة' : 'P.U.', align: 'right', widthWeight: 1.1 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'سعر الوحدة' : isEn ? 'Unit Price' : 'P.U.', align: 'right', widthWeight: 1.1 },
             { label: isAr ? 'الإجمالي' : 'Total', align: 'right', widthWeight: 1.2 },
-            { label: isAr ? 'الربح' : 'Marge', align: 'right', widthWeight: 1.1 },
+            { label: isAr ? 'الربح' : isEn ? 'Margin' : 'Marge', align: 'right', widthWeight: 1.1 },
           ],
           rows: lineRows,
           totalsRow: [
@@ -859,13 +866,13 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         {
           columns: [
             { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-            { label: isAr ? 'الاسم' : 'Nom', widthWeight: 2.1 },
+            { label: isAr ? 'الاسم' : isEn ? 'Name' : 'Nom', widthWeight: 2.1 },
             { label: t.productCategoryLabel, widthWeight: 1.2 },
             { label: t.productColorLabel, widthWeight: 1.0 },
             { label: t.productWarehouseLabel, widthWeight: 1.4 },
             { label: t.dimensionsShort, widthWeight: 1.3 },
-            { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-            { label: isAr ? 'سعر البيع' : 'P. Vente', align: 'right', widthWeight: 1.2 },
+            { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+            { label: isAr ? 'سعر البيع' : isEn ? 'Sell Price' : 'P. Vente', align: 'right', widthWeight: 1.2 },
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.0 },
           ],
           rows: filtered.map((p) => [
@@ -916,10 +923,10 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       {
         heading: t.digitalMgmtInvoices,
         columns: [
-          { label: isAr ? 'رقم بيان التسليم (BL)' : 'N° BL', widthWeight: 1.4 },
+          { label: isAr ? 'رقم بيان التسليم (BL)' : isEn ? 'BL No.' : 'N° BL', widthWeight: 1.4 },
           { label: isAr ? 'التاريخ' : 'Date', widthWeight: 1.1 },
           { label: t.posCustomerLabel, widthWeight: 2.0 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.8 },
+          { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.8 },
           { label: isAr ? 'المجموع' : 'Total', align: 'right', widthWeight: 1.4 },
         ],
         rows: prodInvoices.map((inv) => [
@@ -1008,14 +1015,14 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       tables: [
         {
           columns: [
-            { label: isAr ? 'رقم' : 'N° EXP', widthWeight: 1.0 },
+            { label: isAr ? 'رقم' : isEn ? 'Ship. No.' : 'N° EXP', widthWeight: 1.0 },
             { label: isAr ? 'التاريخ' : 'Date', widthWeight: 0.9 },
-            { label: isAr ? 'الوسيلة' : 'Transporteur', widthWeight: 1.2 },
-            { label: isAr ? 'رقم التتبع' : 'N° Suivi', widthWeight: 1.1 },
-            { label: isAr ? 'المرسل إليه' : 'Destinataire', widthWeight: 1.5 },
-            { label: isAr ? 'الهاتف' : 'Téléphone', widthWeight: 1.0 },
-            { label: isAr ? 'الربط' : 'Lien / Articles', widthWeight: 1.6 },
-            { label: isAr ? 'الحالة' : 'Statut', widthWeight: 0.9 },
+            { label: isAr ? 'الوسيلة' : isEn ? 'Carrier' : 'Transporteur', widthWeight: 1.2 },
+            { label: isAr ? 'رقم التتبع' : isEn ? 'Tracking' : 'N° Suivi', widthWeight: 1.1 },
+            { label: isAr ? 'المرسل إليه' : isEn ? 'Recipient' : 'Destinataire', widthWeight: 1.5 },
+            { label: isAr ? 'الهاتف' : isEn ? 'Phone' : 'Téléphone', widthWeight: 1.0 },
+            { label: isAr ? 'الربط' : isEn ? 'Link / Items' : 'Lien / Articles', widthWeight: 1.6 },
+            { label: isAr ? 'الحالة' : isEn ? 'Status' : 'Statut', widthWeight: 0.9 },
           ],
           rows: filteredShipments.map((sh) => {
             const carrierText = sh.carrierName
@@ -1108,11 +1115,11 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
         columns: [
           { label: t.productWarehouseLabel, widthWeight: 1.5 },
           { label: isAr ? 'الرمز' : 'Code', widthWeight: 0.9 },
-          { label: isAr ? 'المنتج' : 'Produit', widthWeight: 2.1 },
+          { label: isAr ? 'المنتج' : isEn ? 'Product' : 'Produit', widthWeight: 2.1 },
           { label: t.productCategoryLabel, widthWeight: 1.1 },
           { label: t.productColorLabel, widthWeight: 1.0 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.7 },
-          { label: isAr ? 'القيمة' : 'Valeur', align: 'right', widthWeight: 1.3 },
+          { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+          { label: isAr ? 'القيمة' : isEn ? 'Value' : 'Valeur', align: 'right', widthWeight: 1.3 },
         ],
         rows: filteredProducts.map((p) => [
           p.warehouseName || '—',
@@ -1202,7 +1209,7 @@ export function buildPrintableReportHtml(spec: PrintableReportSpec, lang: Langua
     .join('');
 
   return `<!doctype html>
-  <html dir="${dir}" lang="${isAr ? 'ar' : 'fr'}">
+  <html dir="${dir}" lang="${lang}">
     <head>
       <meta charset="utf-8" />
       <title>${escapeHtml(spec.title)}</title>

@@ -189,7 +189,7 @@ import {
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     const saved = localStorage.getItem('babsaida_lang');
-    return saved === 'ar' ? 'ar' : 'fr';
+    return saved === 'ar' ? 'ar' : saved === 'en' ? 'en' : 'fr';
   });
 
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -1500,7 +1500,11 @@ export default function App() {
         const buffer = await file.arrayBuffer();
         const restored = await restoreFullBackupZipApi(buffer);
 
-        if (restored.uiPreferences?.lang === 'ar' || restored.uiPreferences?.lang === 'fr') {
+        if (
+          restored.uiPreferences?.lang === 'ar' ||
+          restored.uiPreferences?.lang === 'en' ||
+          restored.uiPreferences?.lang === 'fr'
+        ) {
           setLang(restored.uiPreferences.lang);
         }
         if (restored.uiPreferences?.theme === 'dark' || restored.uiPreferences?.theme === 'light') {
@@ -2959,6 +2963,7 @@ export default function App() {
           )}
           mode="gate"
           lang={lang}
+          onChangeLang={handleChangeLang}
           storeName={settings.storeName}
           authInfo={authInfo}
           onAuthenticated={async (next) => {
@@ -2974,6 +2979,7 @@ export default function App() {
           isOpen={userSwitcherOpen}
           mode="switcher"
           lang={lang}
+          onChangeLang={handleChangeLang}
           storeName={settings.storeName}
           authInfo={authInfo}
           onAuthenticated={async (next) => {
@@ -3050,7 +3056,10 @@ export default function App() {
         onRefreshMetaStatus={refreshMetaStatus}
         onNotify={showToast}
         onOpenGuide={() => setGuideOpen(true)}
-        onToggleLanguage={() => handleChangeLang(lang === 'fr' ? 'ar' : 'fr')}
+        onChangeLang={handleChangeLang}
+        onToggleLanguage={() =>
+          handleChangeLang(lang === 'fr' ? 'en' : lang === 'en' ? 'ar' : 'fr')
+        }
         onToggleTheme={() => setIsDark((d) => !d)}
         exportingBackupZip={exportingBackupZip}
         restoringBackupZip={restoringBackupZip}

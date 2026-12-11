@@ -317,7 +317,11 @@ export async function buildQrStickerBlob(
   ctx.fillStyle = '#6B8A79';
   ctx.font = '18px sans-serif';
   ctx.fillText(
-    lang === 'ar' ? 'امسح الرمز لعرض الملف الرقمي للمنتج' : 'Scannez pour ouvrir la fiche numérique',
+    lang === 'ar'
+      ? 'امسح الرمز لعرض الملف الرقمي للمنتج'
+      : lang === 'en'
+        ? 'Scan to open the digital product sheet'
+        : 'Scannez pour ouvrir la fiche numérique',
     canvas.width / 2,
     766
   );
@@ -412,6 +416,7 @@ export async function buildInvoiceReceiptBlob(
   options?: { isCopy?: boolean; companySettings?: Partial<ShopSettings> }
 ): Promise<Blob> {
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const isCopy = Boolean(options?.isCopy || (invoice.printCount || 0) > 0);
   const cs = options?.companySettings;
   const cleanName = (cs?.storeName || storeName || '').trim();
@@ -433,7 +438,7 @@ export async function buildInvoiceReceiptBlob(
     const contactLine = [
       cs?.companyMobile?.trim() ? `${isAr ? 'موبايل' : 'Mobile'}: ${cs.companyMobile.trim()}` : '',
       cs?.whatsappPhone?.trim() ? `WhatsApp: ${cs.whatsappPhone.trim()}` : '',
-      cs?.companyPhone?.trim() ? `${isAr ? 'الهاتف' : 'Tél'}: ${cs.companyPhone.trim()}` : '',
+      cs?.companyPhone?.trim() ? `${isAr ? 'الهاتف' : isEn ? 'Phone' : 'Tél'}: ${cs.companyPhone.trim()}` : '',
       cs?.companyWebsite?.trim() ? cs.companyWebsite.trim() : '',
     ]
       .filter(Boolean)
@@ -503,7 +508,7 @@ export async function buildInvoiceReceiptBlob(
   ctx.fillStyle = '#A7F3D0';
   ctx.font = 'bold 21px monospace';
   ctx.fillText(
-    `${isAr ? 'بيان تسليم (BL)' : 'BON DE LIVRAISON'}  ${docNum} · ${invoice.saleDate}`,
+    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : 'BON DE LIVRAISON'}  ${docNum} · ${invoice.saleDate}`,
     44,
     110
   );
@@ -518,7 +523,7 @@ export async function buildInvoiceReceiptBlob(
     ctx.fillStyle = '#92400E';
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(isAr ? 'نسخة / COPIE' : 'COPIE', canvas.width - 127, 72);
+    ctx.fillText(isAr ? 'نسخة / COPIE' : isEn ? 'COPY' : 'COPIE', canvas.width - 127, 72);
 
     // Subtle diagonal watermark
     ctx.save();
@@ -527,7 +532,7 @@ export async function buildInvoiceReceiptBlob(
     ctx.fillStyle = 'rgba(217, 119, 6, 0.08)';
     ctx.font = 'bold 110px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(isAr ? 'نسخة' : 'COPIE', 0, 0);
+    ctx.fillText(isAr ? 'نسخة' : isEn ? 'COPY' : 'COPIE', 0, 0);
     ctx.restore();
   }
 
@@ -554,16 +559,18 @@ export async function buildInvoiceReceiptBlob(
   };
 
   drawMetaRow(
-    isAr ? 'العميل / Client' : 'Client',
+    isAr ? 'العميل / Client' : isEn ? 'Customer' : 'Client',
     invoice.customerName
       ? `${invoice.customerName}${invoice.customerPhone ? ` (${invoice.customerPhone})` : ''}`
       : isAr
       ? 'زبون عابر'
+      : isEn
+      ? 'Walk-in customer'
       : 'Client de passage',
     true
   );
   if (invoice.warehouseName) {
-    drawMetaRow(isAr ? 'المستودع / Entrepôt' : 'Entrepôt / Magasin', invoice.warehouseName);
+    drawMetaRow(isAr ? 'المستودع / Entrepôt' : isEn ? 'Warehouse / Store' : 'Entrepôt / Magasin', invoice.warehouseName);
   }
   if (invoice.notes) {
     drawMetaRow(isAr ? 'ملاحظات / Notes' : 'Notes', invoice.notes);
@@ -579,9 +586,13 @@ export async function buildInvoiceReceiptBlob(
   ctx.fillStyle = '#115E3B';
   ctx.font = 'bold 17px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(isAr ? 'المنتج / Article' : 'Article', 56, y + 27);
+  ctx.fillText(isAr ? 'المنتج / Article' : isEn ? 'Item' : 'Article', 56, y + 27);
   ctx.textAlign = 'right';
-  ctx.fillText(isAr ? 'الكمية × السعر = المجموع' : 'Qté × P.U. (R%) = Total', canvas.width - 56, y + 27);
+  ctx.fillText(
+    isAr ? 'الكمية × السعر = المجموع' : isEn ? 'Qty × Unit (D%) = Total' : 'Qté × P.U. (R%) = Total',
+    canvas.width - 56,
+    y + 27
+  );
   y += 60;
 
   for (const line of items) {
@@ -624,7 +635,7 @@ export async function buildInvoiceReceiptBlob(
   ctx.font = 'bold 23px system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(
-    `${isAr ? 'المجموع' : 'TOTAL'} (${invoice.quantity} ${isAr ? 'ق' : 'art.'})`,
+    `${isAr ? 'المجموع' : 'TOTAL'} (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : 'art.'})`,
     68,
     y + 55
   );
@@ -649,6 +660,21 @@ export async function buildInvoiceReceiptBlob(
         transfer: 'تحويل',
         other: 'أخرى',
       }
+    : isEn
+    ? {
+        cash: 'Cash',
+        wafacash: 'Wafacash',
+        cashplus: 'Cashplus',
+        chaabicash: 'Chaabicash',
+        baridcash: 'Baridcash',
+        damancash: 'Damancash',
+        check: 'Check',
+        bill_of_exchange: 'Bill of exchange',
+        card: 'Bank card',
+        credit: 'Credit',
+        transfer: 'Bank transfer',
+        other: 'Other',
+      }
     : {
         cash: 'Espèces',
         wafacash: 'Wafacash',
@@ -664,8 +690,9 @@ export async function buildInvoiceReceiptBlob(
         other: 'Autre',
       };
   const payLines: string[] = [];
+  const payLabel = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : 'MODE DE PAIEMENT';
   if (activeSplits.length > 1) {
-    payLines.push(`${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} :`);
+    payLines.push(`${payLabel} :`);
     for (const b of activeSplits) {
       payLines.push(`${payNameMap[b.method] || b.method} ........ ${formatCurrency(b.amount, currency, lang)}`);
       if (b.transferDetails) {
@@ -674,7 +701,7 @@ export async function buildInvoiceReceiptBlob(
     }
   } else {
     payLines.push(
-      `${isAr ? 'طريقة الدفع' : 'MODE DE PAIEMENT'} : ${
+      `${payLabel} : ${
         payNameMap[activeSplits[0]?.method || invoice.paymentMethod] || invoice.paymentMethod
       } ........ ${formatCurrency(invoice.totalPrice, currency, lang)}`
     );
@@ -699,7 +726,9 @@ export async function buildInvoiceReceiptBlob(
   ctx.fillText(
     isAr
       ? `شكراً لثقتكم${isCopy ? ' — نسخة مطابقة للأصل' : ' — بيان تسليم'}`
-      : `Merci pour votre confiance${isCopy ? ' — COPIE' : ' — Bon de livraison'}`,
+      : isEn
+        ? `Thank you for your trust${isCopy ? ' — COPY' : ' — Delivery note'}`
+        : `Merci pour votre confiance${isCopy ? ' — COPIE' : ' — Bon de livraison'}`,
     canvas.width / 2,
     thanksY
   );

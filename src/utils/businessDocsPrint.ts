@@ -36,9 +36,10 @@ function storeTitle(settings: Partial<ShopSettings> | undefined, lang: Language)
 
 function paymentMethodLabel(method: string, lang: Language): string {
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   switch (method) {
     case 'cash':
-      return isAr ? 'نقداً' : 'Espèces';
+      return isAr ? 'نقداً' : isEn ? 'Cash' : 'Espèces';
     case 'wafacash':
       return isAr ? 'وفاكاش (Wafacash)' : 'Wafacash';
     case 'cashplus':
@@ -50,38 +51,39 @@ function paymentMethodLabel(method: string, lang: Language): string {
     case 'damancash':
       return isAr ? 'ضمان كاش (Damancash)' : 'Damancash';
     case 'check':
-      return isAr ? 'شيك' : 'Chèque';
+      return isAr ? 'شيك' : isEn ? 'Check' : 'Chèque';
     case 'bill_of_exchange':
-      return isAr ? 'كمبيالة' : 'Lettre de change';
+      return isAr ? 'كمبيالة' : isEn ? 'Bill of exchange' : 'Lettre de change';
     case 'card':
-      return isAr ? 'بطاقة بنكية' : 'Carte bancaire';
+      return isAr ? 'بطاقة بنكية' : isEn ? 'Bank card' : 'Carte bancaire';
     case 'transfer':
-      return isAr ? 'تحويل بنكي' : 'Virement';
+      return isAr ? 'تحويل بنكي' : isEn ? 'Bank transfer' : 'Virement';
     case 'credit':
-      return isAr ? 'آجل' : 'Crédit';
+      return isAr ? 'آجل' : isEn ? 'Credit' : 'Crédit';
     default:
-      return isAr ? 'أخرى' : 'Autre';
+      return isAr ? 'أخرى' : isEn ? 'Other' : 'Autre';
   }
 }
 
 export function expenseCategoryLabel(cat: string, lang: Language): string {
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   switch (cat) {
     case 'electricity':
-      return isAr ? 'فاتورة الكهرباء' : "Facture d'électricité";
+      return isAr ? 'فاتورة الكهرباء' : isEn ? 'Electricity bill' : "Facture d'électricité";
     case 'phone':
-      return isAr ? 'فاتورة الهاتف' : 'Facture de téléphone';
+      return isAr ? 'فاتورة الهاتف' : isEn ? 'Phone bill' : 'Facture de téléphone';
     case 'supplier':
-      return isAr ? 'فاتورة المورد' : 'Facture fournisseur';
+      return isAr ? 'فاتورة المورد' : isEn ? 'Supplier invoice' : 'Facture fournisseur';
     case 'rent':
-      return isAr ? 'فاتورة الكراء' : 'Facture de loyer';
+      return isAr ? 'فاتورة الكراء' : isEn ? 'Rent bill' : 'Facture de loyer';
     case 'transport':
-      return isAr ? 'النقل' : 'Transports';
+      return isAr ? 'النقل' : isEn ? 'Transport' : 'Transports';
     case 'return':
     case 'retour':
-      return isAr ? 'إرجاع' : 'RETOUR';
+      return isAr ? 'إرجاع' : isEn ? 'RETURN' : 'RETOUR';
     default:
-      return isAr ? 'أخرى' : 'Autre';
+      return isAr ? 'أخرى' : isEn ? 'Other' : 'Autre';
   }
 }
 
@@ -92,7 +94,7 @@ function renderCustomHtmlShell(params: {
 }): string {
   const isAr = params.lang === 'ar';
   return `<!doctype html>
-  <html dir="${isAr ? 'rtl' : 'ltr'}" lang="${isAr ? 'ar' : 'fr'}">
+  <html dir="${isAr ? 'rtl' : 'ltr'}" lang="${params.lang}">
     <head>
       <meta charset="utf-8" />
       <title>${escapeHtml(params.title)}</title>
@@ -179,12 +181,19 @@ function buildAuditMetaPairs(
   lang: Language
 ): Array<{ label: string; value: string }> {
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const pairs: Array<{ label: string; value: string }> = [];
   if (doc.createdByUserName) {
-    pairs.push({ label: isAr ? 'المستخدم' : 'Opérateur', value: doc.createdByUserName });
+    pairs.push({
+      label: isAr ? 'المستخدم' : isEn ? 'Operator' : 'Opérateur',
+      value: doc.createdByUserName,
+    });
   }
   if (doc.branchName) {
-    pairs.push({ label: isAr ? 'الفرع' : 'Succursale', value: doc.branchName });
+    pairs.push({
+      label: isAr ? 'الفرع' : isEn ? 'Branch' : 'Succursale',
+      value: doc.branchName,
+    });
   }
   return pairs;
 }
@@ -196,6 +205,7 @@ export async function printExitSlipDocument(
   settings: Partial<ShopSettings> | undefined,
   lang: Language
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const items = bs.items || [];
   const totalQty = items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
@@ -205,15 +215,16 @@ export async function printExitSlipDocument(
       .trim() ||
     bs.targetWarehouseName ||
     '—';
+  const docHeading = isEn ? `EXIT SLIP ${bs.bsNumber}` : `BON DE SORTIE ${bs.bsNumber}`;
   const spec: PrintableReportSpec = {
-    title: `BON DE SORTIE ${bs.bsNumber}`,
+    title: docHeading,
     subtitle: '',
     storeName: sName,
     generatedDate: bs.exitDate,
     metaPairs: [
-      { label: 'N° de bon de commande', value: bs.bcNumber || '—' },
-      { label: 'Entrepôt source', value: bs.sourceWarehouseName || '—' },
-      { label: 'CLIENT : Entrepôts', value: clientWarehouseDisplay },
+      { label: isEn ? 'Purchase order No.' : 'N° de bon de commande', value: bs.bcNumber || '—' },
+      { label: isEn ? 'Source warehouse' : 'Entrepôt source', value: bs.sourceWarehouseName || '—' },
+      { label: isEn ? 'CUSTOMER : Warehouses' : 'CLIENT : Entrepôts', value: clientWarehouseDisplay },
       ...buildAuditMetaPairs(bs, lang),
     ],
     kpis: [],
@@ -221,9 +232,9 @@ export async function printExitSlipDocument(
       {
         columns: [
           { label: 'Code', widthWeight: 1.2 },
-          { label: 'Désignation', widthWeight: 2.6 },
-          { label: 'Unité', align: 'center', widthWeight: 0.8 },
-          { label: 'Quantité', align: 'right', widthWeight: 1.0 },
+          { label: isEn ? 'Description' : 'Désignation', widthWeight: 2.6 },
+          { label: isEn ? 'Unit' : 'Unité', align: 'center', widthWeight: 0.8 },
+          { label: isEn ? 'Quantity' : 'Quantité', align: 'right', widthWeight: 1.0 },
         ],
         rows: items.map((item) => [
           item.productCode || '—',
@@ -231,11 +242,16 @@ export async function printExitSlipDocument(
           item.unit || 'U',
           formatNumber(item.quantity, lang),
         ]),
-        totalsRow: ['TOTAL', `${items.length} article(s)`, '', formatNumber(totalQty, lang)],
+        totalsRow: [
+          'TOTAL',
+          `${items.length} ${isEn ? 'item(s)' : 'article(s)'}`,
+          '',
+          formatNumber(totalQty, lang),
+        ],
       },
     ],
     companyFooterLines: buildCompanyFooterLines(settings, sName, lang),
-    footerNote: `BON DE SORTIE ${bs.bsNumber}`,
+    footerNote: docHeading,
   };
   return executeReportOutput({
     mode: 'print',
@@ -252,6 +268,7 @@ export async function printCashVoucherDocument(
   currency: string,
   lang: Language
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const items =
     bcss.items && bcss.items.length > 0
@@ -265,28 +282,38 @@ export async function printCashVoucherDocument(
           },
         ];
 
+  const docHeading = isEn ? `CASH VOUCHER ${bcss.bcssNumber}` : `BON DE CAISSE ${bcss.bcssNumber}`;
   const spec: PrintableReportSpec = {
-    title: `BON DE CAISSE ${bcss.bcssNumber}`,
+    title: docHeading,
     subtitle: bcss.voucherDate,
     storeName: sName,
     generatedDate: '',
     metaPairs: [
-      { label: 'N° de bon de caisse', value: bcss.bcssNumber },
+      { label: isEn ? 'Cash voucher No.' : 'N° de bon de caisse', value: bcss.bcssNumber },
       {
-        label: 'Opération',
-        value: bcss.direction === 'in' ? 'Recette caisse' : 'Sortie de caisse',
+        label: isEn ? 'Operation' : 'Opération',
+        value:
+          bcss.direction === 'in'
+            ? isEn
+              ? 'Cash receipt'
+              : 'Recette caisse'
+            : isEn
+              ? 'Cash disbursement'
+              : 'Sortie de caisse',
       },
-      { label: 'Catégorie', value: expenseCategoryLabel(bcss.category, lang) },
-      ...(bcss.notes ? [{ label: 'Motif / Contrepartie', value: bcss.notes }] : []),
+      { label: isEn ? 'Category' : 'Catégorie', value: expenseCategoryLabel(bcss.category, lang) },
+      ...(bcss.notes
+        ? [{ label: isEn ? 'Reason / Counterparty' : 'Motif / Contrepartie', value: bcss.notes }]
+        : []),
       ...buildAuditMetaPairs(bcss, lang),
     ],
     kpis: [{ label: 'TOTAL', value: formatCurrency(bcss.totalAmount, currency, lang) }],
     tables: [
       {
         columns: [
-          { label: 'QNT', align: 'right', widthWeight: 0.8 },
-          { label: 'DESIGNATION', widthWeight: 2.8 },
-          { label: 'MONTANT', align: 'right', widthWeight: 1.2 },
+          { label: isEn ? 'QTY' : 'QNT', align: 'right', widthWeight: 0.8 },
+          { label: isEn ? 'DESCRIPTION' : 'DESIGNATION', widthWeight: 2.8 },
+          { label: isEn ? 'AMOUNT' : 'MONTANT', align: 'right', widthWeight: 1.2 },
           { label: 'TOTAL', align: 'right', widthWeight: 1.3 },
         ],
         rows: items.map((line) => [
@@ -304,7 +331,7 @@ export async function printCashVoucherDocument(
       },
     ],
     companyFooterLines: buildCompanyFooterLines(settings, sName, lang),
-    footerNote: `BON DE CAISSE ${bcss.bcssNumber}`,
+    footerNote: docHeading,
   };
   return executeReportOutput({
     mode: 'print',
@@ -331,9 +358,18 @@ export async function printDailyCashBalanceDocument(
   currency: string,
   lang: Language
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const footerLines = buildCompanyFooterLines(settings, sName, lang);
-  const title = `le bilan journalier de la caisse — ${data.dateLabel}`;
+  const docTitleLabel = isEn
+    ? 'Daily Cash Register Balance'
+    : 'le bilan journalier de la caisse';
+  const expensesHeading = isEn ? 'Expenses' : 'Les dépenses';
+  const salesHeading = isEn ? 'Sales' : 'LES Ventes';
+  const paymentHeading = isEn ? 'Payment method' : 'Mode de paiement';
+  const qntCol = isEn ? 'QTY' : 'QNT';
+  const descCol = isEn ? 'DESCRIPTION' : 'DESIGNATION';
+  const title = `${docTitleLabel} — ${data.dateLabel}`;
 
   const mapRows = (rows: Array<{ qnt: number; designation: string; total: number }>) =>
     rows.length > 0
@@ -353,18 +389,18 @@ export async function printDailyCashBalanceDocument(
     <div class="header">
       <div>
         <div class="store">${escapeHtml(sName)}</div>
-        <h1 class="doc-title">le bilan journalier de la caisse</h1>
+        <h1 class="doc-title">${escapeHtml(docTitleLabel)}</h1>
         <div class="doc-sub">Date : ${escapeHtml(data.dateLabel)}</div>
       </div>
     </div>
     <div class="two-cols">
       <div>
-        <h2 class="panel-title">Les dépenses</h2>
+        <h2 class="panel-title">${escapeHtml(expensesHeading)}</h2>
         <table>
           <thead>
             <tr>
-              <th style="text-align:right;width:54px">QNT</th>
-              <th>DESIGNATION</th>
+              <th style="text-align:right;width:54px">${qntCol}</th>
+              <th>${descCol}</th>
               <th style="text-align:right;width:110px">TOTAL</th>
             </tr>
           </thead>
@@ -379,12 +415,12 @@ export async function printDailyCashBalanceDocument(
         </table>
       </div>
       <div>
-        <h2 class="panel-title">LES Ventes</h2>
+        <h2 class="panel-title">${escapeHtml(salesHeading)}</h2>
         <table>
           <thead>
             <tr>
-              <th style="text-align:right;width:54px">QNT</th>
-              <th>DESIGNATION</th>
+              <th style="text-align:right;width:54px">${qntCol}</th>
+              <th>${descCol}</th>
               <th style="text-align:right;width:110px">TOTAL</th>
             </tr>
           </thead>
@@ -397,12 +433,12 @@ export async function printDailyCashBalanceDocument(
             </tr>
           </tfoot>
         </table>
-        <div class="sub-title">Mode de paiement</div>
+        <div class="sub-title">${escapeHtml(paymentHeading)}</div>
         <table>
           <thead>
             <tr>
-              <th style="text-align:right;width:54px">QNT</th>
-              <th>DESIGNATION</th>
+              <th style="text-align:right;width:54px">${qntCol}</th>
+              <th>${descCol}</th>
               <th style="text-align:right;width:110px">TOTAL</th>
             </tr>
           </thead>
@@ -425,21 +461,24 @@ export async function printDailyCashBalanceDocument(
   if (printed) return 'printed';
 
   const spec: PrintableReportSpec = {
-    title: 'le bilan journalier de la caisse',
+    title: docTitleLabel,
     subtitle: data.dateLabel,
     storeName: sName,
     generatedDate: data.dateLabel,
     kpis: [
-      { label: 'LES Ventes', value: formatCurrency(data.salesTotal, currency, lang) },
-      { label: 'Les dépenses', value: formatCurrency(data.expensesTotal, currency, lang) },
-      { label: 'Solde net', value: formatCurrency(data.salesTotal - data.expensesTotal, currency, lang) },
+      { label: salesHeading, value: formatCurrency(data.salesTotal, currency, lang) },
+      { label: expensesHeading, value: formatCurrency(data.expensesTotal, currency, lang) },
+      {
+        label: isEn ? 'Net balance' : 'Solde net',
+        value: formatCurrency(data.salesTotal - data.expensesTotal, currency, lang),
+      },
     ],
     tables: [
       {
-        heading: 'LES Ventes',
+        heading: salesHeading,
         columns: [
-          { label: 'QNT', align: 'right', widthWeight: 0.7 },
-          { label: 'DESIGNATION', widthWeight: 2.3 },
+          { label: qntCol, align: 'right', widthWeight: 0.7 },
+          { label: descCol, widthWeight: 2.3 },
           { label: 'TOTAL', align: 'right', widthWeight: 1.2 },
         ],
         rows: data.salesRows.map((r) => [
@@ -454,10 +493,10 @@ export async function printDailyCashBalanceDocument(
         ],
       },
       {
-        heading: 'Mode de paiement',
+        heading: paymentHeading,
         columns: [
-          { label: 'QNT', align: 'right', widthWeight: 0.7 },
-          { label: 'DESIGNATION', widthWeight: 2.3 },
+          { label: qntCol, align: 'right', widthWeight: 0.7 },
+          { label: descCol, widthWeight: 2.3 },
           { label: 'TOTAL', align: 'right', widthWeight: 1.2 },
         ],
         rows: data.paymentRows.map((r) => [
@@ -472,10 +511,10 @@ export async function printDailyCashBalanceDocument(
         ],
       },
       {
-        heading: 'Les dépenses',
+        heading: expensesHeading,
         columns: [
-          { label: 'QNT', align: 'right', widthWeight: 0.7 },
-          { label: 'DESIGNATION', widthWeight: 2.3 },
+          { label: qntCol, align: 'right', widthWeight: 0.7 },
+          { label: descCol, widthWeight: 2.3 },
           { label: 'TOTAL', align: 'right', widthWeight: 1.2 },
         ],
         rows: data.expensesRows.map((r) => [
@@ -491,7 +530,7 @@ export async function printDailyCashBalanceDocument(
       },
     ],
     companyFooterLines: footerLines,
-    footerNote: `le bilan journalier de la caisse — ${data.dateLabel}`,
+    footerNote: title,
   };
   const blob = await renderSpecToPdfBlob(spec, lang);
   await saveOrShareBlob(blob, `bilan-caisse-${data.dateLabel.replace(/[^0-9a-zA-Z_-]+/g, '_')}.pdf`, title);
@@ -505,39 +544,51 @@ export async function printCreditSlipDocument(
   currency: string,
   lang: Language
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const net = Math.max(0, (Number(slip.totalAmount) || 0) - (Number(slip.returnedAmount) || 0));
+  const docHeading = isEn ? `CREDIT SLIP ${slip.bcrtNumber}` : `BON DE CRÉDIT ${slip.bcrtNumber}`;
   const spec: PrintableReportSpec = {
-    title: `BON DE CRÉDIT ${slip.bcrtNumber}`,
+    title: docHeading,
     subtitle: slip.slipDate,
     storeName: sName,
     generatedDate: slip.slipDate,
     metaPairs: [
       { label: 'Date', value: slip.slipDate },
-      { label: 'N° de bon CREDIT', value: slip.bcrtNumber },
-      { label: 'N° de bon COMMANDE (client)', value: slip.clientOrderNumber || '—' },
-      { label: 'Client', value: slip.customerName },
-      ...(slip.customerAddress ? [{ label: 'Adresse', value: slip.customerAddress }] : []),
-      ...(slip.customerPhone ? [{ label: 'Téléphone', value: slip.customerPhone }] : []),
+      { label: isEn ? 'Credit slip No.' : 'N° de bon CREDIT', value: slip.bcrtNumber },
+      {
+        label: isEn ? 'Order No. (customer)' : 'N° de bon COMMANDE (client)',
+        value: slip.clientOrderNumber || '—',
+      },
+      { label: isEn ? 'Customer' : 'Client', value: slip.customerName },
+      ...(slip.customerAddress
+        ? [{ label: isEn ? 'Address' : 'Adresse', value: slip.customerAddress }]
+        : []),
+      ...(slip.customerPhone
+        ? [{ label: isEn ? 'Phone' : 'Téléphone', value: slip.customerPhone }]
+        : []),
       ...buildAuditMetaPairs(slip, lang),
     ],
     kpis: [
       { label: 'Total BCRT', value: formatCurrency(slip.totalAmount, currency, lang) },
       ...(slip.returnedAmount > 0
         ? [
-            { label: 'Retour crédit', value: formatCurrency(-slip.returnedAmount, currency, lang) },
-            { label: 'Net à payer', value: formatCurrency(net, currency, lang) },
+            {
+              label: isEn ? 'Credit return' : 'Retour crédit',
+              value: formatCurrency(-slip.returnedAmount, currency, lang),
+            },
+            { label: isEn ? 'Net payable' : 'Net à payer', value: formatCurrency(net, currency, lang) },
           ]
         : []),
     ],
     tables: [
       {
         columns: [
-          { label: 'Désignation', widthWeight: 2.5 },
-          { label: 'Unité', align: 'center', widthWeight: 0.7 },
-          { label: 'Quantité', align: 'right', widthWeight: 0.8 },
-          { label: 'Prix unitaire', align: 'right', widthWeight: 1.2 },
-          { label: 'Prix total', align: 'right', widthWeight: 1.3 },
+          { label: isEn ? 'Description' : 'Désignation', widthWeight: 2.5 },
+          { label: isEn ? 'Unit' : 'Unité', align: 'center', widthWeight: 0.7 },
+          { label: isEn ? 'Quantity' : 'Quantité', align: 'right', widthWeight: 0.8 },
+          { label: isEn ? 'Unit price' : 'Prix unitaire', align: 'right', widthWeight: 1.2 },
+          { label: isEn ? 'Total price' : 'Prix total', align: 'right', widthWeight: 1.3 },
         ],
         rows: (slip.items || []).map((item) => [
           item.productCode ? `${item.productCode} · ${item.productName}` : item.productName,
@@ -556,7 +607,7 @@ export async function printCreditSlipDocument(
       },
     ],
     companyFooterLines: buildCompanyFooterLines(settings, sName, lang),
-    footerNote: `BON DE CRÉDIT ${slip.bcrtNumber}`,
+    footerNote: docHeading,
   };
   return executeReportOutput({
     mode: 'print',
@@ -574,11 +625,30 @@ export async function printReturnSlipDocument(
   lang: Language,
   warehouseName?: string
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const isCreditReturn = ret.returnType === 'retour_credit';
-  const titleLabel = isCreditReturn ? 'RETOUR CREDIT' : 'RETOUR';
-  const numLabel = isCreditReturn ? 'N° retour crédit' : 'N° retour';
-  const srcLabel = isCreditReturn ? 'N° BCRT' : 'N° BL';
+  const titleLabel = isEn
+    ? isCreditReturn
+      ? 'CREDIT RETURN'
+      : 'RETURN'
+    : isCreditReturn
+      ? 'RETOUR CREDIT'
+      : 'RETOUR';
+  const numLabel = isEn
+    ? isCreditReturn
+      ? 'Credit return No.'
+      : 'Return No.'
+    : isCreditReturn
+      ? 'N° retour crédit'
+      : 'N° retour';
+  const srcLabel = isEn
+    ? isCreditReturn
+      ? 'BCRT No.'
+      : 'BL No.'
+    : isCreditReturn
+      ? 'N° BCRT'
+      : 'N° BL';
   const totalQty = (ret.items || []).reduce((s, i) => s + (Number(i.quantity) || 0), 0);
 
   const spec: PrintableReportSpec = {
@@ -591,27 +661,31 @@ export async function printReturnSlipDocument(
       { label: numLabel, value: ret.returnNumber },
       { label: srcLabel, value: ret.sourceDocumentNumber || '—' },
       {
-        label: 'Client',
+        label: isEn ? 'Customer' : 'Client',
         value: ret.customerName
           ? `${ret.customerName}${ret.customerPhone ? ` (${ret.customerPhone})` : ''}`
-          : 'Client de passage',
+          : isEn
+            ? 'Walk-in customer'
+            : 'Client de passage',
       },
-      ...(ret.customerAddress ? [{ label: 'Adresse', value: ret.customerAddress }] : []),
-      ...(warehouseName ? [{ label: 'Entrepôt', value: warehouseName }] : []),
+      ...(ret.customerAddress
+        ? [{ label: isEn ? 'Address' : 'Adresse', value: ret.customerAddress }]
+        : []),
+      ...(warehouseName ? [{ label: isEn ? 'Warehouse' : 'Entrepôt', value: warehouseName }] : []),
       ...(ret.notes ? [{ label: 'Notes', value: ret.notes }] : []),
       ...buildAuditMetaPairs(ret, lang),
     ],
     kpis: [
-      { label: 'Articles', value: formatNumber((ret.items || []).length, lang) },
-      { label: 'Quantité', value: formatNumber(totalQty, lang) },
+      { label: isEn ? 'Items' : 'Articles', value: formatNumber((ret.items || []).length, lang) },
+      { label: isEn ? 'Quantity' : 'Quantité', value: formatNumber(totalQty, lang) },
     ],
     tables: [
       {
         columns: [
           { label: 'Code', widthWeight: 1.0 },
-          { label: 'Article', widthWeight: 2.3 },
-          { label: 'Qté', align: 'right', widthWeight: 0.7 },
-          { label: 'P.U.', align: 'right', widthWeight: 1.2 },
+          { label: isEn ? 'Item' : 'Article', widthWeight: 2.3 },
+          { label: isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.7 },
+          { label: isEn ? 'Unit Price' : 'P.U.', align: 'right', widthWeight: 1.2 },
           { label: 'Total', align: 'right', widthWeight: 1.3 },
         ],
         rows: (ret.items || []).map((item) => [
@@ -623,7 +697,7 @@ export async function printReturnSlipDocument(
         ]),
         totalsRow: [
           'TOTAL',
-          `${(ret.items || []).length} article(s)`,
+          `${(ret.items || []).length} ${isEn ? 'item(s)' : 'article(s)'}`,
           formatNumber(totalQty, lang),
           '',
           formatCurrency(ret.totalAmount, currency, lang),
@@ -688,6 +762,7 @@ export async function printShipmentDocument(
 ): Promise<'printed' | 'pdf_exported' | 'pdf_fallback'> {
   const t = translations[lang];
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const sName = storeTitle(settings, lang);
   const baseCarrier = getShippingCarrierLabel(shipment.carrier, lang);
   const customAgency = (shipment.carrierName || '').trim();
@@ -703,14 +778,22 @@ export async function printShipmentDocument(
   );
   const articleWord = isAr
     ? t.articlesUnit
-    : totalQty <= 1
-    ? 'article'
-    : 'articles';
+    : isEn
+      ? totalQty <= 1
+        ? 'item'
+        : 'items'
+      : totalQty <= 1
+        ? 'article'
+        : 'articles';
   const tableTotalWord = isAr
     ? t.articlesUnit
-    : items.length <= 1
-    ? 'article'
-    : 'articles';
+    : isEn
+      ? items.length <= 1
+        ? 'item'
+        : 'items'
+      : items.length <= 1
+        ? 'article'
+        : 'articles';
 
   const shouldIncludeQr = options?.includeProductQr ?? Boolean(shipment.includeProductQr);
   let qrCodes: Array<{ code: string; name: string; dataUrl: string }> | undefined;
@@ -765,7 +848,7 @@ export async function printShipmentDocument(
     generatedDate: shipment.shippingDate,
     metaPairs: [
       { label: t.shipmentsDateLabel, value: shipment.shippingDate },
-      { label: isAr ? 'رقم الإرسالية' : 'N° Expédition', value: shipment.shipmentNumber },
+      { label: isAr ? 'رقم الإرسالية' : isEn ? 'Shipment No.' : 'N° Expédition', value: shipment.shipmentNumber },
       { label: t.shipmentsCarrierLabel, value: carrierText },
       { label: t.shipmentsTrackingShort, value: shipment.trackingNumber || '—' },
       { label: t.shipmentsStatusLabel, value: statusText },
@@ -795,8 +878,11 @@ export async function printShipmentDocument(
         heading: t.shipmentsLinkedItemsTitle,
         columns: [
           { label: isAr ? 'الرمز' : 'Code', widthWeight: 1.1 },
-          { label: isAr ? 'المنتج / البضاعة' : 'Désignation / Article', widthWeight: 3.0 },
-          { label: isAr ? 'الكمية' : 'Qté', align: 'right', widthWeight: 0.9 },
+          {
+            label: isAr ? 'المنتج / البضاعة' : isEn ? 'Item / Goods' : 'Désignation / Article',
+            widthWeight: 3.0,
+          },
+          { label: isAr ? 'الكمية' : isEn ? 'Qty' : 'Qté', align: 'right', widthWeight: 0.9 },
         ],
         rows: items.map((item) => [
           item.productCode || '—',
@@ -814,7 +900,9 @@ export async function printShipmentDocument(
     qrCodes,
     signatureLine: isAr
       ? 'توقيع وختم المرسل / الناقل والمستلم'
-      : 'Signature / Cachet expéditeur, transporteur & destinataire',
+      : isEn
+        ? 'Signature / Stamp — Sender, carrier & recipient'
+        : 'Signature / Cachet expéditeur, transporteur & destinataire',
     signatureOffsetMm: 22,
     companyFooterLines: buildCompanyFooterLines(settings, sName, lang),
     footerNote: `${t.shipmentsDocTitle} ${shipment.shipmentNumber}`,

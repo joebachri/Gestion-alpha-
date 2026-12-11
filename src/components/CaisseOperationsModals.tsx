@@ -84,6 +84,7 @@ export function CaisseOperationsModals({
 }: CaisseOperationsModalsProps) {
   const t = translations[lang];
   const isAr = lang === 'ar';
+  const isEn = lang === 'en';
   const today = new Date().toISOString().slice(0, 10);
   const perms = permissions || createFullPermissions();
 
@@ -194,7 +195,13 @@ export function CaisseOperationsModals({
       })
       .filter((x) => x.designation && x.quantity > 0);
     if (valid.length === 0) {
-      setErrorMsg(isAr ? 'أدخل سطراً واحداً على الأقل.' : 'Saisissez au moins une ligne valide.');
+      setErrorMsg(
+        isAr
+          ? 'أدخل سطراً واحداً على الأقل.'
+          : isEn
+            ? 'Enter at least one valid line.'
+            : 'Saisissez au moins une ligne valide.'
+      );
       return;
     }
     setSaving(true);
@@ -221,7 +228,7 @@ export function CaisseOperationsModals({
 
   const handleSaveBcrt = async (andPrint: boolean) => {
     if (!bcrtCustomerId) {
-      setErrorMsg(isAr ? 'اختر العميل أولاً.' : 'Sélectionnez un client.');
+      setErrorMsg(isAr ? 'اختر العميل أولاً.' : isEn ? 'Select a customer.' : 'Sélectionnez un client.');
       return;
     }
     const valid = bcrtLines
@@ -233,7 +240,13 @@ export function CaisseOperationsModals({
       }))
       .filter((l) => l.productId && l.quantity > 0);
     if (valid.length === 0) {
-      setErrorMsg(isAr ? 'اختر منتجاً واحداً على الأقل.' : 'Sélectionnez au moins un article.');
+      setErrorMsg(
+        isAr
+          ? 'اختر منتجاً واحداً على الأقل.'
+          : isEn
+            ? 'Select at least one item.'
+            : 'Sélectionnez au moins un article.'
+      );
       return;
     }
     setSaving(true);
@@ -261,7 +274,13 @@ export function CaisseOperationsModals({
 
   const handleSaveReturn = async (andPrint: boolean) => {
     if (!selectedReturnSource) {
-      setErrorMsg(isAr ? 'اختر المستند الأصلي.' : 'Sélectionnez le document source.');
+      setErrorMsg(
+        isAr
+          ? 'اختر المستند الأصلي.'
+          : isEn
+            ? 'Select the source document.'
+            : 'Sélectionnez le document source.'
+      );
       return;
     }
     const items = selectedReturnSource.items
@@ -276,7 +295,13 @@ export function CaisseOperationsModals({
       })
       .filter((i) => i.quantity > 0);
     if (items.length === 0) {
-      setErrorMsg(isAr ? 'حدد الكمية المرجعة.' : 'Indiquez au moins une quantité à retourner.');
+      setErrorMsg(
+        isAr
+          ? 'حدد الكمية المرجعة.'
+          : isEn
+            ? 'Enter at least one quantity to return.'
+            : 'Indiquez au moins une quantité à retourner.'
+      );
       return;
     }
     setSaving(true);
@@ -359,11 +384,15 @@ export function CaisseOperationsModals({
                       <input type="date" value={bcssDate} onChange={(e) => setBcssDate(e.target.value)} className={`${inputClass} tabular-nums`} />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">N° BCSS</label>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {isAr ? 'رقم (BCSS)' : isEn ? 'BCSS No.' : 'N° BCSS'}
+                      </label>
                       <input type="text" readOnly value={nextBcssNumber} className={`${inputClass} tabular-nums font-bold`} />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">Sens</label>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {isAr ? 'الاتجاه' : isEn ? 'Direction' : 'Sens'}
+                      </label>
                       <select value={bcssDirection} onChange={(e) => setBcssDirection(e.target.value as CashVoucherDirection)} className={inputClass}>
                         <option value="out">{t.cashVoucherDirOut}</option>
                         <option value="in">{t.cashVoucherDirIn}</option>
@@ -389,14 +418,14 @@ export function CaisseOperationsModals({
                       <input
                         type="number"
                         min="1"
-                        placeholder="QNT"
+                        placeholder={isAr ? 'الكمية' : isEn ? 'QTY' : 'QNT'}
                         value={l.qnt}
                         onChange={(e) => setBcssLines((p) => p.map((it, i) => (i === idx ? { ...it, qnt: e.target.value } : it)))}
                         className={`${inputClass} col-span-2 tabular-nums`}
                       />
                       <input
                         type="text"
-                        placeholder="DESIGNATION"
+                        placeholder={isAr ? 'البيان' : isEn ? 'DESCRIPTION' : 'DESIGNATION'}
                         value={l.designation}
                         onChange={(e) => setBcssLines((p) => p.map((it, i) => (i === idx ? { ...it, designation: e.target.value } : it)))}
                         className={`${inputClass} col-span-6`}
@@ -405,7 +434,7 @@ export function CaisseOperationsModals({
                         type="number"
                         min="0"
                         step="any"
-                        placeholder={`MONTANT (${currency})`}
+                        placeholder={`${isAr ? 'المبلغ' : isEn ? 'AMOUNT' : 'MONTANT'} (${currency})`}
                         value={l.amount}
                         onChange={(e) => setBcssLines((p) => p.map((it, i) => (i === idx ? { ...it, amount: e.target.value } : it)))}
                         className={`${inputClass} col-span-3 tabular-nums`}
@@ -429,7 +458,7 @@ export function CaisseOperationsModals({
                       className="flex min-h-[38px] items-center gap-1 rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>{isAr ? 'سطر جديد' : 'Ajouter ligne'}</span>
+                      <span>{isAr ? 'سطر جديد' : isEn ? 'Add line' : 'Ajouter ligne'}</span>
                     </button>
                     <div className="flex gap-2">
                       <button type="button" disabled={saving} onClick={() => void handleSaveBcss(false)} className="min-h-[42px] rounded-xl border border-[#115E3B] px-4 text-xs font-bold text-[#115E3B] dark:border-[#10B981] dark:text-[#34D399]">
@@ -484,19 +513,29 @@ export function CaisseOperationsModals({
                       <input type="date" value={bcrtDate} onChange={(e) => setBcrtDate(e.target.value)} className={`${inputClass} tabular-nums`} />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold">N° BCRT</label>
+                      <label className="mb-1 block text-[11px] font-semibold">
+                        {isAr ? 'رقم (BCRT)' : isEn ? 'BCRT No.' : 'N° BCRT'}
+                      </label>
                       <input type="text" readOnly value={nextBcrtNumber} className={`${inputClass} tabular-nums font-bold`} />
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold">{t.creditSlipClientBcLabel}</label>
-                      <input type="text" value={bcrtClientOrderNo} onChange={(e) => setBcrtClientOrderNo(e.target.value)} placeholder="BC client..." className={inputClass} />
+                      <input
+                        type="text"
+                        value={bcrtClientOrderNo}
+                        onChange={(e) => setBcrtClientOrderNo(e.target.value)}
+                        placeholder={isAr ? 'طلب العميل...' : isEn ? 'Customer PO...' : 'BC client...'}
+                        className={inputClass}
+                      />
                     </div>
                   </div>
 
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold">{t.posCustomerLabel} *</label>
                     <select value={bcrtCustomerId} onChange={(e) => setBcrtCustomerId(e.target.value)} className={inputClass}>
-                      <option value="">{isAr ? '— اختر عميلاً —' : '— Choisir un client —'}</option>
+                      <option value="">
+                        {isAr ? '— اختر عميلاً —' : isEn ? '— Select a customer —' : '— Choisir un client —'}
+                      </option>
                       {customers.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.code} · {c.name} {c.phone ? `(${c.phone})` : ''} {c.address ? `— ${c.address}` : ''}
@@ -519,7 +558,9 @@ export function CaisseOperationsModals({
                         }}
                         className={`${inputClass} col-span-6`}
                       >
-                        <option value="">{isAr ? 'اختر منتجاً...' : 'Choisir un article...'}</option>
+                        <option value="">
+                          {isAr ? 'اختر منتجاً...' : isEn ? 'Select an item...' : 'Choisir un article...'}
+                        </option>
                         {products.filter((p) => (Number(p.quantity) || 0) > 0).map((p) => (
                           <option key={p.id} value={p.id}>{p.code} · {p.name} ({p.quantity})</option>
                         ))}
@@ -616,7 +657,9 @@ export function CaisseOperationsModals({
                       }}
                       className={inputClass}
                     >
-                      <option value="">{isAr ? '— اختر المستند الأصلي —' : '— Choisir document source —'}</option>
+                      <option value="">
+                        {isAr ? '— اختر المستند الأصلي —' : isEn ? '— Select source document —' : '— Choisir document source —'}
+                      </option>
                       {returnSourceOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                     </select>
                   </div>

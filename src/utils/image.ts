@@ -91,6 +91,18 @@ export function buildShareText(product: Product, currency: string, lang: Languag
       .filter(Boolean)
       .join('\n');
   }
+  if (lang === 'en') {
+    const dims = `L ${product.lengthCm} × W ${product.widthCm} × H ${product.heightCm} cm (Th. ${product.thicknessCm} cm · ${product.piecesCount} pc${product.piecesCount > 1 ? 's' : ''})`;
+    return [
+      `Gestion Antiquités — [${product.code}]`,
+      product.name,
+      product.description ? `\n${product.description}` : '',
+      `\nDimensions: ${dims}`,
+      `Selling price: ${priceText}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
   const dims = `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm (Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s))`;
   return [
     `Gestion Antiquités — [${product.code}]`,
@@ -728,14 +740,18 @@ export async function renderProductShareCardBlob(
   ctx.font = '600 24px sans-serif';
   const dimText = isRtl
     ? `الأبعاد: ${product.lengthCm} × ${product.widthCm} × ${product.heightCm} سم · السماكة: ${product.thicknessCm} سم · ${product.piecesCount} قطع`
-    : `Dimensions : L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm · Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s)`;
+    : lang === 'en'
+      ? `Dimensions: L ${product.lengthCm} × W ${product.widthCm} × H ${product.heightCm} cm · Th. ${product.thicknessCm} cm · ${product.piecesCount} pc(s)`
+      : `Dimensions : L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm · Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s)`;
   ctx.fillText(dimText, specPadX, cursorY + 38);
 
   ctx.fillStyle = '#335947';
   ctx.font = '500 22px sans-serif';
   const metaText = isRtl
     ? `الرمز: ${product.code} · الكمية المتوفرة: ${product.quantity}`
-    : `Référence : ${product.code} · Quantité disponible : ${product.quantity}`;
+    : lang === 'en'
+      ? `Reference: ${product.code} · Available qty: ${product.quantity}`
+      : `Référence : ${product.code} · Quantité disponible : ${product.quantity}`;
   ctx.fillText(metaText, specPadX, cursorY + 72);
 
   cursorY += 126;
@@ -764,7 +780,9 @@ export async function renderProductShareCardBlob(
   ctx.fillText(
     isRtl
       ? `إدارة التحف · بطاقة منتج (${product.code})`
-      : `Gestion Antiquités · Fiche produit (${product.code})`,
+      : lang === 'en'
+        ? `Gestion Antiquités · Product Sheet (${product.code})`
+        : `Gestion Antiquités · Fiche produit (${product.code})`,
     textX,
     footerY
   );
@@ -804,6 +822,9 @@ export function buildDefaultHashtags(product: Product, lang: Language): string {
   const codeTag = `#${sanitizeAsciiFilenamePart(product.code || 'Antiquite', 'Antiquite')}`;
   if (lang === 'ar') {
     return `#تحف #أنتيكات #تراث_مغربي #صناعة_تقليدية #ديكور_تراثي ${codeTag}`;
+  }
+  if (lang === 'en') {
+    return `#Antiques #MoroccanCraft #Heritage #VintageDecor #AntiquePiece ${codeTag}`;
   }
   return `#Antiquités #ArtisanatMarocain #Patrimoine #DécorationAncienne #ObjetDArt ${codeTag}`;
 }
@@ -944,7 +965,9 @@ export async function generateProductReelVideo(
     ctx.font = '600 22px sans-serif';
     const dims = isRtl
       ? `${product.lengthCm} × ${product.widthCm} × ${product.heightCm} سم`
-      : `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm`;
+      : lang === 'en'
+        ? `L ${product.lengthCm} × W ${product.widthCm} × H ${product.heightCm} cm`
+        : `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm`;
     ctx.fillText(dims, cardAnchor, 1190);
     ctx.restore();
   };
