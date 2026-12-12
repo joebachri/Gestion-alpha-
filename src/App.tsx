@@ -173,7 +173,7 @@ import { PosSalesModal } from './components/PosSalesModal';
 import { ImportProductsExcelModal } from './components/ImportProductsExcelModal';
 import { ExitSlipModal } from './components/ExitSlipModal';
 import { ShipmentModal, type ShipmentInitialLinkContext } from './components/ShipmentModal';
-import { InstallAppModal, OfflineIndicator } from './components/InstallAppModal';
+import { OfflineIndicator } from './components/InstallAppModal';
 import { SyncCenterModal } from './components/SyncCenterModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
@@ -293,7 +293,6 @@ export default function App() {
   const [authInfo, setAuthInfo] = useState<AuthSessionInfo | null>(null);
   const [userSwitcherOpen, setUserSwitcherOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -2008,9 +2007,7 @@ export default function App() {
         onGoHome={() => setActiveTab('home')}
         onOpenLogoSettings={() => setLogoModalOpen(true)}
         onOpenUserSwitcher={() => setUserSwitcherOpen(true)}
-        onOpenInstallModal={() => setInstallModalOpen(true)}
         onOpenSyncModal={() => setSyncModalOpen(true)}
-        onOpenLicenseModal={() => setLicenseModalOpen(true)}
       />
 
       <main
@@ -3094,14 +3091,6 @@ export default function App() {
         onExportZip={() => handleDownloadBackupZip(false)}
         onMergeZipFile={handleMergeBackupZip}
         onNotify={(msg) => showToast(msg)}
-      />
-
-      <InstallAppModal
-        isOpen={installModalOpen}
-        lang={lang}
-        publicAppUrl={settings.publicAppUrl}
-        storeName={settings.storeName}
-        onClose={() => setInstallModalOpen(false)}
       />
 
       <AppUpdateModal
