@@ -108,7 +108,8 @@ export function AdminManagementPanel({
   onOpenLicenseModal,
 }: AdminManagementPanelProps) {
   const t = translations[lang];
-  const genericErrorLabel = lang === 'en' ? 'Error' : lang === 'ar' ? 'خطأ' : 'Erreur';
+  const genericErrorLabel =
+    lang === 'en' ? 'Error' : lang === 'es' ? 'Error' : lang === 'ar' ? 'خطأ' : 'Erreur';
 
   // --- Branches state ---
   const [branchEditingId, setBranchEditingId] = useState<string | null>(null);
@@ -408,9 +409,11 @@ export function AdminManagementPanel({
         code === 'USERNAME_EXISTS'
           ? lang === 'en'
             ? 'Username already in use.'
-            : lang === 'ar'
-              ? 'اسم المستخدم مستعمل مسبقاً.'
-              : 'Identifiant déjà utilisé.'
+            : lang === 'es'
+              ? 'Nombre de usuario ya en uso.'
+              : lang === 'ar'
+                ? 'اسم المستخدم مستعمل مسبقاً.'
+                : 'Identifiant déjà utilisé.'
           : code === 'WEAK_PASSWORD'
             ? t.securityWeakPasswordError
             : code === 'PASSWORD_TOO_SHORT'

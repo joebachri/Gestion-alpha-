@@ -50,72 +50,99 @@ interface SyncCenterModalProps {
 function formatSyncErrorMessage(codeOrMsg: string, lang: Language): string {
   const isAr = lang === 'ar';
   const isEn = lang === 'en';
+  const isEs = lang === 'es';
   switch (codeOrMsg) {
     case 'SYNC_GITHUB_MISSING_FIELDS':
       return isAr
         ? 'يرجى إدخال اسم الحساب، اسم المستودع الخاص، ورمز GitHub Token.'
         : isEn
           ? 'Please enter the GitHub account, private repository name, and GitHub Token.'
-          : 'Veuillez saisir le compte GitHub, le dépôt privé et le Token GitHub.';
+          : isEs
+            ? 'Por favor, introduce la cuenta de GitHub, el repositorio privado y el Token de GitHub.'
+            : 'Veuillez saisir le compte GitHub, le dépôt privé et le Token GitHub.';
     case 'SYNC_GITHUB_UNAUTHORIZED':
       return isAr
         ? 'رمز GitHub Token غير صالح أو لا يملك صلاحية الوصول إلى هذا المستودع.'
         : isEn
           ? 'GitHub Token rejected or expired. Check Contents (Read & Write) permissions.'
-          : 'Token GitHub refusé ou expiré. Vérifiez les droits Contents (Read & Write).';
+          : isEs
+            ? 'Token de GitHub rechazado o caducado. Comprueba los permisos Contents (Read & Write).'
+            : 'Token GitHub refusé ou expiré. Vérifiez les droits Contents (Read & Write).';
     case 'SYNC_GITHUB_REPO_NOT_FOUND':
       return isAr
         ? 'المستودع غير موجود على GitHub أو غير متاح بهذا الرمز.'
         : isEn
           ? 'GitHub repository not found. Check the exact name (e.g. joebachri/gestion-sync).'
-          : 'Dépôt GitHub introuvable. Vérifiez le nom exact (ex: joebachri/gestion-sync).';
+          : isEs
+            ? 'Repositorio de GitHub no encontrado. Comprueba el nombre exacto (ej: joebachri/gestion-sync).'
+            : 'Dépôt GitHub introuvable. Vérifiez le nom exact (ex: joebachri/gestion-sync).';
     case 'SYNC_GITHUB_READONLY_TOKEN':
       return isAr
         ? 'هذا الرمز للقراءة فقط. يجب تفعيل صلاحية الكتابة (Contents: Read & Write).'
         : isEn
           ? 'This token is read-only. Enable Contents: Read & Write.'
-          : 'Ce Token est en lecture seule. Activez Contents : Read & Write.';
+          : isEs
+            ? 'Este Token es de solo lectura. Activa Contents: Read & Write.'
+            : 'Ce Token est en lecture seule. Activez Contents : Read & Write.';
     case 'SYNC_PASSPHRASE_TOO_SHORT':
       return isAr
         ? 'يجب أن تحتوي كلمة سر التشفير على 4 أحرف على الأقل.'
         : isEn
           ? 'Encryption passphrase must be at least 4 characters long.'
-          : 'Le mot de passe de chiffrement doit contenir au moins 4 caractères.';
+          : isEs
+            ? 'La contraseña de cifrado debe tener al menos 4 caracteres.'
+            : 'Le mot de passe de chiffrement doit contenir au moins 4 caractères.';
     case 'SYNC_WRONG_PASSPHRASE':
       return isAr
         ? 'كلمة سر التشفير غير مطابقة للبيانات السحابية. استعمل نفس كلمة السر في كل الأجهزة.'
         : isEn
           ? 'Incorrect encryption passphrase. Use the same passphrase on all your devices.'
-          : 'Mot de passe de chiffrement incorrect. Utilisez le même mot de passe sur tous vos appareils.';
+          : isEs
+            ? 'Contraseña de cifrado incorrecta. Usa la misma contraseña en todos tus dispositivos.'
+            : 'Mot de passe de chiffrement incorrect. Utilisez le même mot de passe sur tous vos appareils.';
     case 'SYNC_CRYPTO_HTTPS_REQUIRED':
       return isAr
         ? 'يتطلب التشفير السحابي اتصال HTTPS آمن.'
         : isEn
           ? 'Cloud encryption requires a secure HTTPS page (or the PC/Android app).'
-          : 'Le chiffrement cloud nécessite une page sécurisée HTTPS (ou l’app PC/Android).';
+          : isEs
+            ? 'El cifrado en la nube requiere una página HTTPS segura (o la app de PC/Android).'
+            : 'Le chiffrement cloud nécessite une page sécurisée HTTPS (ou l’app PC/Android).';
     case 'SYNC_REMOTE_MISSING_FIELDS':
       return isAr
         ? 'يرجى إدخال رابط الخادم ورمز الربط.'
         : isEn
           ? 'Please enter the server address and pairing token.'
-          : 'Veuillez saisir l’adresse du serveur et le code d’appairage.';
+          : isEs
+            ? 'Por favor, introduce la dirección del servidor y el código de vinculación.'
+            : 'Veuillez saisir l’adresse du serveur et le code d’appairage.';
     case 'SYNC_REMOTE_UNAUTHORIZED':
       return isAr
         ? 'رمز الربط غير صحيح.'
         : isEn
           ? 'Pairing token rejected by the remote server / PC.'
-          : 'Code d’appairage refusé par le serveur distant / PC.';
+          : isEs
+            ? 'Código de vinculación rechazado por el servidor remoto / PC.'
+            : 'Code d’appairage refusé par le serveur distant / PC.';
     default:
       if (/MIXED_CONTENT|Failed to fetch|NetworkError/i.test(codeOrMsg)) {
         return isAr
           ? 'تعذر الاتصال بالخادم. إذا كنت على Wi-Fi على iPhone Safari عبر GitHub، استعمل زر « فتح التطبيق مباشرة على الحاسوب » أو فعّل المزامنة السحابية 4G/5G.'
           : isEn
             ? 'Connection failed. On iPhone Safari (HTTPS) to a local Wi-Fi PC (HTTP), use "Open app live on PC" or enable 4G/5G Cloud sync.'
-            : 'Connexion impossible. Sur iPhone Safari (HTTPS) vers un PC Wi-Fi local (HTTP), utilisez « Ouvrir l’app en direct sur le PC » ou activez le mode Cloud 4G/5G.';
+            : isEs
+              ? 'Conexión imposible. En iPhone Safari (HTTPS) hacia un PC Wi-Fi local (HTTP), usa «Abrir la app en directo en el PC» o activa el modo Nube 4G/5G.'
+              : 'Connexion impossible. Sur iPhone Safari (HTTPS) vers un PC Wi-Fi local (HTTP), utilisez « Ouvrir l’app en direct sur le PC » ou activez le mode Cloud 4G/5G.';
       }
       return (
         codeOrMsg ||
-        (isAr ? 'خطأ في المزامنة.' : isEn ? 'Synchronization error.' : 'Erreur de synchronisation.')
+        (isAr
+          ? 'خطأ في المزامنة.'
+          : isEn
+            ? 'Synchronization error.'
+            : isEs
+              ? 'Error de sincronización.'
+              : 'Erreur de synchronisation.')
       );
   }
 }
@@ -136,6 +163,7 @@ export function SyncCenterModal({
   const t = translations[lang];
   const isAr = lang === 'ar';
   const isEn = lang === 'en';
+  const isEs = lang === 'es';
 
   const [tab, setTab] = useState<'cloud' | 'wifi' | 'zip'>(() =>
     syncConfig.mode === 'lan_pc' ? 'wifi' : 'cloud'
@@ -563,7 +591,9 @@ export function SyncCenterModal({
                             ? 'خادم HTTPS'
                             : isEn
                               ? 'HTTPS Server'
-                              : 'Serveur HTTPS'
+                              : isEs
+                                ? 'Servidor HTTPS'
+                                : 'Serveur HTTPS'
                           : 'Wi-Fi PC'
                       })`
                     : t.syncStatusOff}
@@ -703,7 +733,9 @@ export function SyncCenterModal({
                       ? 'GASYNC1:... أو http://192.168...'
                       : isEn
                         ? 'GASYNC1:... or http://192.168...'
-                        : 'GASYNC1:... ou http://192.168...'
+                        : isEs
+                          ? 'GASYNC1:... o http://192.168...'
+                          : 'GASYNC1:... ou http://192.168...'
                   }
                   className="min-h-[38px] flex-1 rounded-xl border border-[#DCE7E0] bg-white px-2.5 text-xs text-[#0B1F16] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#F2F9F5]"
                 />

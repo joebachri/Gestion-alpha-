@@ -48,15 +48,19 @@ export function ProductFormModal({
 
   const [nameFr, setNameFr] = useState('');
   const [nameEn, setNameEn] = useState('');
+  const [nameEs, setNameEs] = useState('');
   const [nameAr, setNameAr] = useState('');
   const [descriptionFr, setDescriptionFr] = useState('');
   const [descriptionEn, setDescriptionEn] = useState('');
+  const [descriptionEs, setDescriptionEs] = useState('');
   const [descriptionAr, setDescriptionAr] = useState('');
   const [categoryFr, setCategoryFr] = useState('');
   const [categoryEn, setCategoryEn] = useState('');
+  const [categoryEs, setCategoryEs] = useState('');
   const [categoryAr, setCategoryAr] = useState('');
   const [colorFr, setColorFr] = useState('');
   const [colorEn, setColorEn] = useState('');
+  const [colorEs, setColorEs] = useState('');
   const [colorAr, setColorAr] = useState('');
   const [showBilingualFields, setShowBilingualFields] = useState(false);
 
@@ -87,29 +91,33 @@ export function ProductFormModal({
     sellingPrice: string;
   }>({ referencePrice: '', expenses: '', sellingPrice: '' });
 
-  const name = lang === 'ar' ? nameAr : lang === 'en' ? nameEn : nameFr;
-  const description = lang === 'ar' ? descriptionAr : lang === 'en' ? descriptionEn : descriptionFr;
-  const category = lang === 'ar' ? categoryAr : lang === 'en' ? categoryEn : categoryFr;
-  const color = lang === 'ar' ? colorAr : lang === 'en' ? colorEn : colorFr;
+  const name = lang === 'ar' ? nameAr : lang === 'en' ? nameEn : lang === 'es' ? nameEs : nameFr;
+  const description = lang === 'ar' ? descriptionAr : lang === 'en' ? descriptionEn : lang === 'es' ? descriptionEs : descriptionFr;
+  const category = lang === 'ar' ? categoryAr : lang === 'en' ? categoryEn : lang === 'es' ? categoryEs : categoryFr;
+  const color = lang === 'ar' ? colorAr : lang === 'en' ? colorEn : lang === 'es' ? colorEs : colorFr;
 
   const setActiveName = (val: string) => {
     if (lang === 'ar') setNameAr(val);
     else if (lang === 'en') setNameEn(val);
+    else if (lang === 'es') setNameEs(val);
     else setNameFr(val);
   };
   const setActiveDescription = (val: string) => {
     if (lang === 'ar') setDescriptionAr(val);
     else if (lang === 'en') setDescriptionEn(val);
+    else if (lang === 'es') setDescriptionEs(val);
     else setDescriptionFr(val);
   };
   const setActiveCategory = (val: string) => {
     if (lang === 'ar') setCategoryAr(val);
     else if (lang === 'en') setCategoryEn(val);
+    else if (lang === 'es') setCategoryEs(val);
     else setCategoryFr(val);
   };
   const setActiveColor = (val: string) => {
     if (lang === 'ar') setColorAr(val);
     else if (lang === 'en') setColorEn(val);
+    else if (lang === 'es') setColorEs(val);
     else setColorFr(val);
   };
 
@@ -136,15 +144,19 @@ export function ProductFormModal({
       const populated = populateBilingualProductFields(editingProduct);
       setNameFr(populated.nameFr || '');
       setNameEn(populated.nameEn || '');
+      setNameEs(populated.nameEs || '');
       setNameAr(populated.nameAr || '');
       setDescriptionFr(populated.descriptionFr || '');
       setDescriptionEn(populated.descriptionEn || '');
+      setDescriptionEs(populated.descriptionEs || '');
       setDescriptionAr(populated.descriptionAr || '');
       setCategoryFr(populated.categoryFr || '');
       setCategoryEn(populated.categoryEn || '');
+      setCategoryEs(populated.categoryEs || '');
       setCategoryAr(populated.categoryAr || '');
       setColorFr(populated.colorFr || '');
       setColorEn(populated.colorEn || '');
+      setColorEs(populated.colorEs || '');
       setColorAr(populated.colorAr || '');
       setWarehouseId(editingProduct.warehouseId || defaultWh?.id || '');
       const matchedSup =
@@ -180,15 +192,19 @@ export function ProductFormModal({
       };
       setNameFr('');
       setNameEn('');
+      setNameEs('');
       setNameAr('');
       setDescriptionFr('');
       setDescriptionEn('');
+      setDescriptionEs('');
       setDescriptionAr('');
       setCategoryFr('');
       setCategoryEn('');
+      setCategoryEs('');
       setCategoryAr('');
       setColorFr('');
       setColorEn('');
+      setColorEs('');
       setColorAr('');
       setWarehouseId(defaultWh?.id || '');
       setSupplierId('');
@@ -212,7 +228,7 @@ export function ProductFormModal({
   // Live preview automatic code based on first letter of product name
   useEffect(() => {
     if (!isOpen) return;
-    const codeNameSource = nameFr.trim() || nameEn.trim() || nameAr.trim();
+    const codeNameSource = nameFr.trim() || nameEn.trim() || nameEs.trim() || nameAr.trim();
     const isAutoFormat = editingProduct ? /^[A-Z]\d{4}$/.test(editingProduct.code) : true;
     const shouldQuery =
       !editingProduct ||
@@ -240,7 +256,7 @@ export function ProductFormModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, nameFr, nameEn, nameAr, editingProduct, regenerateCode]);
+  }, [isOpen, nameFr, nameEn, nameEs, nameAr, editingProduct, regenerateCode]);
 
   if (!isOpen) return null;
 
@@ -287,10 +303,10 @@ export function ProductFormModal({
   };
 
   const handleAutoTranslatePair = () => {
-    const srcName = (name.trim() || nameFr.trim() || nameEn.trim() || nameAr.trim()).trim();
-    const srcDesc = (description.trim() || descriptionFr.trim() || descriptionEn.trim() || descriptionAr.trim()).trim();
-    const srcCat = (category.trim() || categoryFr.trim() || categoryEn.trim() || categoryAr.trim()).trim();
-    const srcCol = (color.trim() || colorFr.trim() || colorEn.trim() || colorAr.trim()).trim();
+    const srcName = (name.trim() || nameFr.trim() || nameEn.trim() || nameEs.trim() || nameAr.trim()).trim();
+    const srcDesc = (description.trim() || descriptionFr.trim() || descriptionEn.trim() || descriptionEs.trim() || descriptionAr.trim()).trim();
+    const srcCat = (category.trim() || categoryFr.trim() || categoryEn.trim() || categoryEs.trim() || categoryAr.trim()).trim();
+    const srcCol = (color.trim() || colorFr.trim() || colorEn.trim() || colorEs.trim() || colorAr.trim()).trim();
 
     if (lang !== 'fr') {
       if (srcName) setNameFr(translateTextAuto(srcName, 'fr'));
@@ -304,6 +320,12 @@ export function ProductFormModal({
       if (srcCat) setCategoryEn(translateTextAuto(srcCat, 'en'));
       if (srcCol) setColorEn(translateTextAuto(srcCol, 'en'));
     }
+    if (lang !== 'es') {
+      if (srcName) setNameEs(translateTextAuto(srcName, 'es'));
+      if (srcDesc) setDescriptionEs(translateTextAuto(srcDesc, 'es'));
+      if (srcCat) setCategoryEs(translateTextAuto(srcCat, 'es'));
+      if (srcCol) setColorEs(translateTextAuto(srcCol, 'es'));
+    }
     if (lang !== 'ar') {
       if (srcName) setNameAr(translateTextAuto(srcName, 'ar'));
       if (srcDesc) setDescriptionAr(translateTextAuto(srcDesc, 'ar'));
@@ -314,7 +336,7 @@ export function ProductFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedActiveName = (name.trim() || nameFr.trim() || nameEn.trim() || nameAr.trim()).trim();
+    const trimmedActiveName = (name.trim() || nameFr.trim() || nameEn.trim() || nameEs.trim() || nameAr.trim()).trim();
     if (!trimmedActiveName) {
       setErrorMsg(t.validationNameRequired);
       return;
@@ -344,18 +366,22 @@ export function ProductFormModal({
           name: trimmedActiveName,
           nameFr: nameFr.trim(),
           nameEn: nameEn.trim(),
+          nameEs: nameEs.trim(),
           nameAr: nameAr.trim(),
-          description: description.trim() || descriptionFr.trim() || descriptionEn.trim() || descriptionAr.trim(),
+          description: description.trim() || descriptionFr.trim() || descriptionEn.trim() || descriptionEs.trim() || descriptionAr.trim(),
           descriptionFr: descriptionFr.trim(),
           descriptionEn: descriptionEn.trim(),
+          descriptionEs: descriptionEs.trim(),
           descriptionAr: descriptionAr.trim(),
-          category: category.trim() || categoryFr.trim() || categoryEn.trim() || categoryAr.trim(),
+          category: category.trim() || categoryFr.trim() || categoryEn.trim() || categoryEs.trim() || categoryAr.trim(),
           categoryFr: categoryFr.trim(),
           categoryEn: categoryEn.trim(),
+          categoryEs: categoryEs.trim(),
           categoryAr: categoryAr.trim(),
-          color: color.trim() || colorFr.trim() || colorEn.trim() || colorAr.trim(),
+          color: color.trim() || colorFr.trim() || colorEn.trim() || colorEs.trim() || colorAr.trim(),
           colorFr: colorFr.trim(),
           colorEn: colorEn.trim(),
+          colorEs: colorEs.trim(),
           colorAr: colorAr.trim(),
           warehouseId: selectedWh?.id || warehouseId || '',
           warehouseName: selectedWh?.name || editingProduct?.warehouseName || '',
@@ -512,7 +538,7 @@ export function ProductFormModal({
                               <button
                                 type="button"
                                 onClick={() => handleSetPrimary(index)}
-                                title={lang === 'ar' ? 'رئيسية' : lang === 'en' ? 'Primary' : 'Principale'}
+                                title={lang === 'ar' ? 'رئيسية' : lang === 'en' ? 'Primary' : lang === 'es' ? 'Principal' : 'Principale'}
                                 className="flex h-7 w-7 items-center justify-center rounded-lg text-[#335947] hover:bg-[#ECF7F1] dark:text-[#9EC0AE] dark:hover:bg-[#162E23]"
                               >
                                 <Star className="h-3.5 w-3.5" />
@@ -720,7 +746,7 @@ export function ProductFormModal({
 
               {showBilingualFields && (
                 <div className="mt-3 space-y-3 border-t border-[#DCE7E0] pt-3 dark:border-[#1E3A2D]">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
                         {t.productNameFrLabel}
@@ -735,13 +761,25 @@ export function ProductFormModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {lang === 'ar' ? 'الاسم بالإنجليزية' : lang === 'en' ? 'Name in English' : 'Nom en anglais'}
+                        {lang === 'ar' ? 'الاسم بالإنجليزية' : lang === 'en' ? 'Name in English' : lang === 'es' ? 'Nombre en inglés' : 'Nom en anglais'}
                       </label>
                       <input
                         type="text"
                         dir="ltr"
                         value={nameEn}
                         onChange={(e) => setNameEn(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {lang === 'ar' ? 'الاسم بالإسبانية' : lang === 'en' ? 'Name in Spanish' : lang === 'es' ? 'Nombre en español' : 'Nom en espagnol'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={nameEs}
+                        onChange={(e) => setNameEs(e.target.value)}
                         className={inputClass}
                       />
                     </div>
@@ -759,7 +797,7 @@ export function ProductFormModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
                         {t.productCategoryFrLabel}
@@ -774,13 +812,25 @@ export function ProductFormModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {lang === 'ar' ? 'الفئة (EN)' : lang === 'en' ? 'Category (EN)' : 'Catégorie (EN)'}
+                        {lang === 'ar' ? 'الفئة (EN)' : lang === 'en' ? 'Category (EN)' : lang === 'es' ? 'Categoría (EN)' : 'Catégorie (EN)'}
                       </label>
                       <input
                         type="text"
                         dir="ltr"
                         value={categoryEn}
                         onChange={(e) => setCategoryEn(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {lang === 'ar' ? 'الفئة (ES)' : lang === 'en' ? 'Category (ES)' : lang === 'es' ? 'Categoría (ES)' : 'Catégorie (ES)'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={categoryEs}
+                        onChange={(e) => setCategoryEs(e.target.value)}
                         className={inputClass}
                       />
                     </div>
@@ -798,7 +848,7 @@ export function ProductFormModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
                         {t.productColorFrLabel}
@@ -813,13 +863,25 @@ export function ProductFormModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {lang === 'ar' ? 'اللون (EN)' : lang === 'en' ? 'Color (EN)' : 'Couleur (EN)'}
+                        {lang === 'ar' ? 'اللون (EN)' : lang === 'en' ? 'Color (EN)' : lang === 'es' ? 'Color (EN)' : 'Couleur (EN)'}
                       </label>
                       <input
                         type="text"
                         dir="ltr"
                         value={colorEn}
                         onChange={(e) => setColorEn(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {lang === 'ar' ? 'اللون (ES)' : lang === 'en' ? 'Color (ES)' : lang === 'es' ? 'Color (ES)' : 'Couleur (ES)'}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={colorEs}
+                        onChange={(e) => setColorEs(e.target.value)}
                         className={inputClass}
                       />
                     </div>
@@ -837,7 +899,7 @@ export function ProductFormModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
                         {t.productDescFrLabel}
@@ -852,13 +914,25 @@ export function ProductFormModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                        {lang === 'ar' ? 'الوصف بالإنجليزية' : lang === 'en' ? 'Description in English' : 'Description en anglais'}
+                        {lang === 'ar' ? 'الوصف بالإنجليزية' : lang === 'en' ? 'Description in English' : lang === 'es' ? 'Descripción en inglés' : 'Description en anglais'}
                       </label>
                       <textarea
                         rows={2}
                         dir="ltr"
                         value={descriptionEn}
                         onChange={(e) => setDescriptionEn(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
+                        {lang === 'ar' ? 'الوصف بالإسبانية' : lang === 'en' ? 'Description in Spanish' : lang === 'es' ? 'Descripción en español' : 'Description en espagnol'}
+                      </label>
+                      <textarea
+                        rows={2}
+                        dir="ltr"
+                        value={descriptionEs}
+                        onChange={(e) => setDescriptionEs(e.target.value)}
                         className={inputClass}
                       />
                     </div>

@@ -52,14 +52,18 @@ export function PrinterSettingsCard({
         ? 'طابعة حرارية بلوتوث'
         : lang === 'en'
           ? 'Bluetooth Thermal Printer'
-          : 'Imprimante Thermique Bluetooth';
+          : lang === 'es'
+            ? 'Impresora Térmica Bluetooth'
+            : 'Imprimante Thermique Bluetooth';
     }
     if (mode === 'browser') {
       return lang === 'ar'
         ? 'طابعة المتصفح'
         : lang === 'en'
           ? 'Browser Printer'
-          : 'Imprimante Navigateur';
+          : lang === 'es'
+            ? 'Impresora del Navegador'
+            : 'Imprimante Navigateur';
     }
     const paperLabel =
       paper === 'a4'
@@ -75,7 +79,9 @@ export function PrinterSettingsCard({
       ? `PDF / النظام (${paperLabel})`
       : lang === 'en'
         ? `PDF / System (${paperLabel})`
-        : `PDF / Système (${paperLabel})`;
+        : lang === 'es'
+          ? `PDF / Sistema (${paperLabel})`
+          : `PDF / Système (${paperLabel})`;
   };
 
   const handleLinkPrinter = async () => {
@@ -181,7 +187,9 @@ export function PrinterSettingsCard({
                   ? ' (بلوتوث متصل)'
                   : lang === 'en'
                     ? ' (BT Connected)'
-                    : ' (BT OK)'
+                    : lang === 'es'
+                      ? ' (BT Conectada)'
+                      : ' (BT OK)'
                 : ''}
             </span>
           </div>

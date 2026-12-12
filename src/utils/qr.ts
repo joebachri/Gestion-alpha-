@@ -321,7 +321,9 @@ export async function buildQrStickerBlob(
       ? 'امسح الرمز لعرض الملف الرقمي للمنتج'
       : lang === 'en'
         ? 'Scan to open the digital product sheet'
-        : 'Scannez pour ouvrir la fiche numérique',
+        : lang === 'es'
+          ? 'Escanea para abrir la ficha digital del producto'
+          : 'Scannez pour ouvrir la fiche numérique',
     canvas.width / 2,
     766
   );
@@ -417,6 +419,7 @@ export async function buildInvoiceReceiptBlob(
 ): Promise<Blob> {
   const isAr = lang === 'ar';
   const isEn = lang === 'en';
+  const isEs = lang === 'es';
   const isCopy = Boolean(options?.isCopy || (invoice.printCount || 0) > 0);
   const cs = options?.companySettings;
   const cleanName = (cs?.storeName || storeName || '').trim();
@@ -436,9 +439,9 @@ export async function buildInvoiceReceiptBlob(
   ) {
     if (line1) companyLines.push(line1);
     const contactLine = [
-      cs?.companyMobile?.trim() ? `${isAr ? 'موبايل' : 'Mobile'}: ${cs.companyMobile.trim()}` : '',
+      cs?.companyMobile?.trim() ? `${isAr ? 'موبايل' : isEs ? 'Móvil' : 'Mobile'}: ${cs.companyMobile.trim()}` : '',
       cs?.whatsappPhone?.trim() ? `WhatsApp: ${cs.whatsappPhone.trim()}` : '',
-      cs?.companyPhone?.trim() ? `${isAr ? 'الهاتف' : isEn ? 'Phone' : 'Tél'}: ${cs.companyPhone.trim()}` : '',
+      cs?.companyPhone?.trim() ? `${isAr ? 'الهاتف' : isEn ? 'Phone' : isEs ? 'Tel' : 'Tél'}: ${cs.companyPhone.trim()}` : '',
       cs?.companyWebsite?.trim() ? cs.companyWebsite.trim() : '',
     ]
       .filter(Boolean)
@@ -508,7 +511,7 @@ export async function buildInvoiceReceiptBlob(
   ctx.fillStyle = '#A7F3D0';
   ctx.font = 'bold 21px monospace';
   ctx.fillText(
-    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : 'BON DE LIVRAISON'}  ${docNum} · ${invoice.saleDate}`,
+    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : isEs ? 'ALBARÁN DE ENTREGA' : 'BON DE LIVRAISON'}  ${docNum} · ${invoice.saleDate}`,
     44,
     110
   );
@@ -523,7 +526,7 @@ export async function buildInvoiceReceiptBlob(
     ctx.fillStyle = '#92400E';
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(isAr ? 'نسخة / COPIE' : isEn ? 'COPY' : 'COPIE', canvas.width - 127, 72);
+    ctx.fillText(isAr ? 'نسخة / COPIE' : isEn ? 'COPY' : isEs ? 'COPIA' : 'COPIE', canvas.width - 127, 72);
 
     // Subtle diagonal watermark
     ctx.save();
@@ -532,7 +535,7 @@ export async function buildInvoiceReceiptBlob(
     ctx.fillStyle = 'rgba(217, 119, 6, 0.08)';
     ctx.font = 'bold 110px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(isAr ? 'نسخة' : isEn ? 'COPY' : 'COPIE', 0, 0);
+    ctx.fillText(isAr ? 'نسخة' : isEn ? 'COPY' : isEs ? 'COPIA' : 'COPIE', 0, 0);
     ctx.restore();
   }
 
@@ -559,21 +562,23 @@ export async function buildInvoiceReceiptBlob(
   };
 
   drawMetaRow(
-    isAr ? 'العميل / Client' : isEn ? 'Customer' : 'Client',
+    isAr ? 'العميل / Client' : isEn ? 'Customer' : isEs ? 'Cliente' : 'Client',
     invoice.customerName
       ? `${invoice.customerName}${invoice.customerPhone ? ` (${invoice.customerPhone})` : ''}`
       : isAr
       ? 'زبون عابر'
       : isEn
       ? 'Walk-in customer'
+      : isEs
+      ? 'Cliente de paso'
       : 'Client de passage',
     true
   );
   if (invoice.warehouseName) {
-    drawMetaRow(isAr ? 'المستودع / Entrepôt' : isEn ? 'Warehouse / Store' : 'Entrepôt / Magasin', invoice.warehouseName);
+    drawMetaRow(isAr ? 'المستودع / Entrepôt' : isEn ? 'Warehouse / Store' : isEs ? 'Almacén / Tienda' : 'Entrepôt / Magasin', invoice.warehouseName);
   }
   if (invoice.notes) {
-    drawMetaRow(isAr ? 'ملاحظات / Notes' : 'Notes', invoice.notes);
+    drawMetaRow(isAr ? 'ملاحظات / Notes' : isEs ? 'Notas' : 'Notes', invoice.notes);
   }
 
   // Line items table header
@@ -586,10 +591,10 @@ export async function buildInvoiceReceiptBlob(
   ctx.fillStyle = '#115E3B';
   ctx.font = 'bold 17px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(isAr ? 'المنتج / Article' : isEn ? 'Item' : 'Article', 56, y + 27);
+  ctx.fillText(isAr ? 'المنتج / Article' : isEn ? 'Item' : isEs ? 'Artículo' : 'Article', 56, y + 27);
   ctx.textAlign = 'right';
   ctx.fillText(
-    isAr ? 'الكمية × السعر = المجموع' : isEn ? 'Qty × Unit (D%) = Total' : 'Qté × P.U. (R%) = Total',
+    isAr ? 'الكمية × السعر = المجموع' : isEn ? 'Qty × Unit (D%) = Total' : isEs ? 'Cant. × P.U. (D%) = Total' : 'Qté × P.U. (R%) = Total',
     canvas.width - 56,
     y + 27
   );
@@ -635,7 +640,7 @@ export async function buildInvoiceReceiptBlob(
   ctx.font = 'bold 23px system-ui, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillText(
-    `${isAr ? 'المجموع' : 'TOTAL'} (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : 'art.'})`,
+    `${isAr ? 'المجموع' : 'TOTAL'} (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : isEs ? 'uds.' : 'art.'})`,
     68,
     y + 55
   );
@@ -675,6 +680,21 @@ export async function buildInvoiceReceiptBlob(
         transfer: 'Bank transfer',
         other: 'Other',
       }
+    : isEs
+    ? {
+        cash: 'Efectivo',
+        wafacash: 'Wafacash',
+        cashplus: 'Cashplus',
+        chaabicash: 'Chaabicash',
+        baridcash: 'Baridcash',
+        damancash: 'Damancash',
+        check: 'Cheque',
+        bill_of_exchange: 'Letra de cambio',
+        card: 'Tarjeta bancaria',
+        credit: 'Crédito',
+        transfer: 'Transferencia bancaria',
+        other: 'Otro',
+      }
     : {
         cash: 'Espèces',
         wafacash: 'Wafacash',
@@ -690,7 +710,7 @@ export async function buildInvoiceReceiptBlob(
         other: 'Autre',
       };
   const payLines: string[] = [];
-  const payLabel = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : 'MODE DE PAIEMENT';
+  const payLabel = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : isEs ? 'MÉTODO DE PAGO' : 'MODE DE PAIEMENT';
   if (activeSplits.length > 1) {
     payLines.push(`${payLabel} :`);
     for (const b of activeSplits) {
@@ -728,7 +748,9 @@ export async function buildInvoiceReceiptBlob(
       ? `شكراً لثقتكم${isCopy ? ' — نسخة مطابقة للأصل' : ' — بيان تسليم'}`
       : isEn
         ? `Thank you for your trust${isCopy ? ' — COPY' : ' — Delivery note'}`
-        : `Merci pour votre confiance${isCopy ? ' — COPIE' : ' — Bon de livraison'}`,
+        : isEs
+          ? `Gracias por su confianza${isCopy ? ' — COPIA' : ' — Albarán de entrega'}`
+          : `Merci pour votre confiance${isCopy ? ' — COPIE' : ' — Bon de livraison'}`,
     canvas.width / 2,
     thanksY
   );

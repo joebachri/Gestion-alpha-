@@ -195,7 +195,9 @@ export function LauncherHome({
                 ? '11 فصلاً · مصوّر + نقاش'
                 : lang === 'en'
                   ? '11 ch. · Illustrated + Q&A'
-                  : '11 ch. · FR / العربية',
+                  : lang === 'es'
+                    ? '11 cap. · Ilustrada + Preguntas'
+                    : '11 ch. · FR / العربية',
             icon: BookOpen,
             toneClass:
               'border-[#0D9488]/25 bg-[#F0FDFA] text-[#0F766E] dark:border-[#2DD4BF]/30 dark:bg-[#0B2926] dark:text-[#5EEAD4]',

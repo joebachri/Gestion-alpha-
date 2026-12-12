@@ -440,28 +440,35 @@ function normalizeProductRecord(p: Product): Product {
   const needsBilingual =
     !p.nameFr ||
     !p.nameEn ||
+    !p.nameEs ||
     !p.nameAr ||
-    (Boolean(p.description) && (!p.descriptionFr || !p.descriptionEn || !p.descriptionAr)) ||
-    (Boolean(p.category) && (!p.categoryFr || !p.categoryEn || !p.categoryAr)) ||
-    (Boolean(p.color) && (!p.colorFr || !p.colorEn || !p.colorAr));
+    (Boolean(p.description) &&
+      (!p.descriptionFr || !p.descriptionEn || !p.descriptionEs || !p.descriptionAr)) ||
+    (Boolean(p.category) &&
+      (!p.categoryFr || !p.categoryEn || !p.categoryEs || !p.categoryAr)) ||
+    (Boolean(p.color) && (!p.colorFr || !p.colorEn || !p.colorEs || !p.colorAr));
 
   const bilingual = needsBilingual
     ? populateBilingualProductFields({
         name: p.name || '',
         nameFr: p.nameFr || '',
         nameEn: p.nameEn || '',
+        nameEs: p.nameEs || '',
         nameAr: p.nameAr || '',
         description: p.description || '',
         descriptionFr: p.descriptionFr || '',
         descriptionEn: p.descriptionEn || '',
+        descriptionEs: p.descriptionEs || '',
         descriptionAr: p.descriptionAr || '',
         category: p.category || '',
         categoryFr: p.categoryFr || '',
         categoryEn: p.categoryEn || '',
+        categoryEs: p.categoryEs || '',
         categoryAr: p.categoryAr || '',
         color: p.color || '',
         colorFr: p.colorFr || '',
         colorEn: p.colorEn || '',
+        colorEs: p.colorEs || '',
         colorAr: p.colorAr || '',
         sellingPrice: p.sellingPrice || 0,
       })
@@ -472,17 +479,21 @@ function normalizeProductRecord(p: Product): Product {
     qrToken: p.qrToken || `GA-QR-${p.code}`,
     nameFr: bilingual.nameFr || p.nameFr || '',
     nameEn: bilingual.nameEn || p.nameEn || '',
+    nameEs: bilingual.nameEs || p.nameEs || '',
     nameAr: bilingual.nameAr || p.nameAr || '',
     descriptionFr: bilingual.descriptionFr || p.descriptionFr || '',
     descriptionEn: bilingual.descriptionEn || p.descriptionEn || '',
+    descriptionEs: bilingual.descriptionEs || p.descriptionEs || '',
     descriptionAr: bilingual.descriptionAr || p.descriptionAr || '',
     category: p.category || '',
     categoryFr: bilingual.categoryFr || p.categoryFr || '',
     categoryEn: bilingual.categoryEn || p.categoryEn || '',
+    categoryEs: bilingual.categoryEs || p.categoryEs || '',
     categoryAr: bilingual.categoryAr || p.categoryAr || '',
     color: p.color || '',
     colorFr: bilingual.colorFr || p.colorFr || '',
     colorEn: bilingual.colorEn || p.colorEn || '',
+    colorEs: bilingual.colorEs || p.colorEs || '',
     colorAr: bilingual.colorAr || p.colorAr || '',
     warehouseId: p.warehouseId || '',
     warehouseName: p.warehouseName || '',
@@ -683,16 +694,19 @@ export async function localListProducts(
           p.name.toLowerCase().includes(q) ||
           (p.nameFr || '').toLowerCase().includes(q) ||
           (p.nameEn || '').toLowerCase().includes(q) ||
+          (p.nameEs || '').toLowerCase().includes(q) ||
           (p.nameAr || '').toLowerCase().includes(q) ||
           p.code.toLowerCase().includes(q) ||
           (p.supplier || '').toLowerCase().includes(q) ||
           (p.category || '').toLowerCase().includes(q) ||
           (p.categoryFr || '').toLowerCase().includes(q) ||
           (p.categoryEn || '').toLowerCase().includes(q) ||
+          (p.categoryEs || '').toLowerCase().includes(q) ||
           (p.categoryAr || '').toLowerCase().includes(q) ||
           (p.color || '').toLowerCase().includes(q) ||
           (p.colorFr || '').toLowerCase().includes(q) ||
           (p.colorEn || '').toLowerCase().includes(q) ||
+          (p.colorEs || '').toLowerCase().includes(q) ||
           (p.colorAr || '').toLowerCase().includes(q) ||
           (p.warehouseName || '').toLowerCase().includes(q) ||
           (p.qrToken || '').toLowerCase().includes(q) ||
@@ -784,18 +798,22 @@ export async function localCreateProduct(payload: ProductPayload): Promise<Produ
     name: bilingual.name.trim(),
     nameFr: bilingual.nameFr || '',
     nameEn: bilingual.nameEn || '',
+    nameEs: bilingual.nameEs || '',
     nameAr: bilingual.nameAr || '',
     description: bilingual.description.trim(),
     descriptionFr: bilingual.descriptionFr || '',
     descriptionEn: bilingual.descriptionEn || '',
+    descriptionEs: bilingual.descriptionEs || '',
     descriptionAr: bilingual.descriptionAr || '',
     category: (bilingual.category || '').trim(),
     categoryFr: bilingual.categoryFr || '',
     categoryEn: bilingual.categoryEn || '',
+    categoryEs: bilingual.categoryEs || '',
     categoryAr: bilingual.categoryAr || '',
     color: (bilingual.color || '').trim(),
     colorFr: bilingual.colorFr || '',
     colorEn: bilingual.colorEn || '',
+    colorEs: bilingual.colorEs || '',
     colorAr: bilingual.colorAr || '',
     warehouseId,
     warehouseName,
@@ -893,18 +911,22 @@ export async function localUpdateProduct(id: string, payload: ProductPayload): P
     name: bilingual.name.trim(),
     nameFr: bilingual.nameFr || '',
     nameEn: bilingual.nameEn || '',
+    nameEs: bilingual.nameEs || '',
     nameAr: bilingual.nameAr || '',
     description: bilingual.description.trim(),
     descriptionFr: bilingual.descriptionFr || '',
     descriptionEn: bilingual.descriptionEn || '',
+    descriptionEs: bilingual.descriptionEs || '',
     descriptionAr: bilingual.descriptionAr || '',
     category: (bilingual.category ?? existing.category ?? '').trim(),
     categoryFr: bilingual.categoryFr || '',
     categoryEn: bilingual.categoryEn || '',
+    categoryEs: bilingual.categoryEs || '',
     categoryAr: bilingual.categoryAr || '',
     color: (bilingual.color ?? existing.color ?? '').trim(),
     colorFr: bilingual.colorFr || '',
     colorEn: bilingual.colorEn || '',
+    colorEs: bilingual.colorEs || '',
     colorAr: bilingual.colorAr || '',
     warehouseId,
     warehouseName,
@@ -992,18 +1014,22 @@ export async function localImportProducts(
         name: bilingual.name,
         nameFr: bilingual.nameFr || '',
         nameEn: bilingual.nameEn || '',
+        nameEs: bilingual.nameEs || '',
         nameAr: bilingual.nameAr || '',
         description: bilingual.description,
         descriptionFr: bilingual.descriptionFr || '',
         descriptionEn: bilingual.descriptionEn || '',
+        descriptionEs: bilingual.descriptionEs || '',
         descriptionAr: bilingual.descriptionAr || '',
         category: (bilingual.category || '').trim(),
         categoryFr: bilingual.categoryFr || '',
         categoryEn: bilingual.categoryEn || '',
+        categoryEs: bilingual.categoryEs || '',
         categoryAr: bilingual.categoryAr || '',
         color: (bilingual.color || '').trim(),
         colorFr: bilingual.colorFr || '',
         colorEn: bilingual.colorEn || '',
+        colorEs: bilingual.colorEs || '',
         colorAr: bilingual.colorAr || '',
         warehouseId: resolvedWhId || existing.warehouseId,
         warehouseName: resolvedWhName || existing.warehouseName,
@@ -1054,18 +1080,22 @@ export async function localImportProducts(
       name: bilingualCreated.name,
       nameFr: bilingualCreated.nameFr || '',
       nameEn: bilingualCreated.nameEn || '',
+      nameEs: bilingualCreated.nameEs || '',
       nameAr: bilingualCreated.nameAr || '',
       description: bilingualCreated.description,
       descriptionFr: bilingualCreated.descriptionFr || '',
       descriptionEn: bilingualCreated.descriptionEn || '',
+      descriptionEs: bilingualCreated.descriptionEs || '',
       descriptionAr: bilingualCreated.descriptionAr || '',
       category: (bilingualCreated.category || '').trim(),
       categoryFr: bilingualCreated.categoryFr || '',
       categoryEn: bilingualCreated.categoryEn || '',
+      categoryEs: bilingualCreated.categoryEs || '',
       categoryAr: bilingualCreated.categoryAr || '',
       color: (bilingualCreated.color || '').trim(),
       colorFr: bilingualCreated.colorFr || '',
       colorEn: bilingualCreated.colorEn || '',
+      colorEs: bilingualCreated.colorEs || '',
       colorAr: bilingualCreated.colorAr || '',
       warehouseId: resolvedWhId,
       warehouseName: resolvedWhName,

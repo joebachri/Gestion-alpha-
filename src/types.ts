@@ -1,4 +1,4 @@
-export type Language = 'fr' | 'en' | 'ar';
+export type Language = 'fr' | 'en' | 'es' | 'ar';
 
 export interface ProductPhoto {
   id: string;
@@ -16,18 +16,22 @@ export interface Product {
   name: string;
   nameFr?: string;
   nameEn?: string;
+  nameEs?: string;
   nameAr?: string;
   description: string;
   descriptionFr?: string;
   descriptionEn?: string;
+  descriptionEs?: string;
   descriptionAr?: string;
   category?: string;
   categoryFr?: string;
   categoryEn?: string;
+  categoryEs?: string;
   categoryAr?: string;
   color?: string;
   colorFr?: string;
   colorEn?: string;
+  colorEs?: string;
   colorAr?: string;
   warehouseId?: string;
   warehouseName?: string;
@@ -104,18 +108,22 @@ export interface ProductPayload {
   name: string;
   nameFr?: string;
   nameEn?: string;
+  nameEs?: string;
   nameAr?: string;
   description: string;
   descriptionFr?: string;
   descriptionEn?: string;
+  descriptionEs?: string;
   descriptionAr?: string;
   category?: string;
   categoryFr?: string;
   categoryEn?: string;
+  categoryEs?: string;
   categoryAr?: string;
   color?: string;
   colorFr?: string;
   colorEn?: string;
+  colorEs?: string;
   colorAr?: string;
   warehouseId?: string;
   warehouseName?: string;

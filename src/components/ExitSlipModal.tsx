@@ -45,6 +45,7 @@ export function ExitSlipModal({
   const t = translations[lang];
   const isAr = lang === 'ar';
   const isEn = lang === 'en';
+  const isEs = lang === 'es';
   const today = new Date().toISOString().slice(0, 10);
   const perms = permissions || createFullPermissions();
 
@@ -91,7 +92,11 @@ export function ExitSlipModal({
     setBcNumber('');
     setSourceWarehouseId(firstWh);
     setTargetWarehouseId(secondWh);
-    setClientLabel(secondName ? `CLIENT : ${isEn ? 'Warehouse' : 'Entrepôts'} ${secondName}` : '');
+    setClientLabel(
+      secondName
+        ? `CLIENT : ${isEn ? 'Warehouse' : isEs ? 'Almacén' : 'Entrepôts'} ${secondName}`
+        : ''
+    );
     setNotes('');
     setItems([{ productId: '', unit: 'U', quantity: '1' }]);
     setErrorMsg('');
@@ -111,7 +116,13 @@ export function ExitSlipModal({
       if (qty > (Number(prod.quantity) || 0)) {
         setErrorMsg(
           `${prod.code} · ${prod.name}: ${
-            isAr ? 'المخزون غير كافٍ' : isEn ? 'insufficient stock' : 'stock insuffisant'
+            isAr
+              ? 'المخزون غير كافٍ'
+              : isEn
+                ? 'insufficient stock'
+                : isEs
+                  ? 'stock insuficiente'
+                  : 'stock insuffisant'
           } (${prod.quantity})`
         );
         return;
@@ -131,7 +142,9 @@ export function ExitSlipModal({
           ? 'اختر منتجاً واحداً على الأقل.'
           : isEn
             ? 'Select at least one item.'
-            : 'Sélectionnez au moins un article.'
+            : isEs
+              ? 'Seleccione al menos un artículo.'
+              : 'Sélectionnez au moins un article.'
       );
       return;
     }
@@ -282,11 +295,13 @@ export function ExitSlipModal({
                   </label>
                   <select
                     value={targetWarehouseId}
-                    onChange={(e) => {
+                      onChange={(e) => {
                       const nextId = e.target.value;
                       setTargetWarehouseId(nextId);
                       const wh = warehouses.find((w) => w.id === nextId);
-                      setClientLabel(wh ? `CLIENT : ${isEn ? 'Warehouse' : 'Entrepôts'} ${wh.name}` : '');
+                      setClientLabel(
+                        wh ? `CLIENT : ${isEn ? 'Warehouse' : isEs ? 'Almacén' : 'Entrepôts'} ${wh.name}` : ''
+                      );
                     }}
                     className={inputClass}
                   >
@@ -295,7 +310,9 @@ export function ExitSlipModal({
                         ? '— اختيار —'
                         : isEn
                           ? '— Select destination warehouse —'
-                          : '— Choisir entrepôt destination —'}
+                          : isEs
+                            ? '— Elegir almacén de destino —'
+                            : '— Choisir entrepôt destination —'}
                     </option>
                     {warehouses
                       .filter((w) => w.id !== sourceWarehouseId)
@@ -310,13 +327,27 @@ export function ExitSlipModal({
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#335947] dark:text-[#9EC0AE]">
-                  {isAr ? 'المستودع / العميل المستلم' : isEn ? 'CLIENT : Warehouses' : 'CLIENT : Entrepôts'}
+                  {isAr
+                    ? 'المستودع / العميل المستلم'
+                    : isEn
+                      ? 'CLIENT : Warehouses'
+                      : isEs
+                        ? 'CLIENTE : Almacenes'
+                        : 'CLIENT : Entrepôts'}
                 </label>
                 <input
                   type="text"
                   value={clientLabel}
                   onChange={(e) => setClientLabel(e.target.value)}
-                  placeholder={isAr ? 'المستودع المستلم...' : isEn ? 'CLIENT : Warehouse ...' : 'CLIENT : Entrepôts ...'}
+                  placeholder={
+                    isAr
+                      ? 'المستودع المستلم...'
+                      : isEn
+                        ? 'CLIENT : Warehouse ...'
+                        : isEs
+                          ? 'CLIENTE : Almacén ...'
+                          : 'CLIENT : Entrepôts ...'
+                  }
                   className={inputClass}
                 />
               </div>
@@ -325,7 +356,13 @@ export function ExitSlipModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
-                    {isAr ? 'المنتجات المحولة' : isEn ? 'Items to transfer' : 'Produits à transférer'}
+                    {isAr
+                      ? 'المنتجات المحولة'
+                      : isEn
+                        ? 'Items to transfer'
+                        : isEs
+                          ? 'Artículos a transferir'
+                          : 'Produits à transférer'}
                   </span>
                   <button
                     type="button"
@@ -333,7 +370,15 @@ export function ExitSlipModal({
                     className="flex min-h-[38px] items-center gap-1 rounded-lg border border-[#DCE7E0] bg-white px-3 text-xs font-semibold text-[#115E3B] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>{isAr ? 'إضافة منتج' : isEn ? 'Add item' : 'Ajouter article'}</span>
+                    <span>
+                      {isAr
+                        ? 'إضافة منتج'
+                        : isEn
+                          ? 'Add item'
+                          : isEs
+                            ? 'Añadir artículo'
+                            : 'Ajouter article'}
+                    </span>
                   </button>
                 </div>
 
@@ -350,7 +395,13 @@ export function ExitSlipModal({
                         className={inputClass}
                       >
                         <option value="">
-                          {isAr ? 'اختر منتجاً...' : isEn ? 'Select an item...' : 'Choisir un article...'}
+                          {isAr
+                            ? 'اختر منتجاً...'
+                            : isEn
+                              ? 'Select an item...'
+                              : isEs
+                                ? 'Elegir un artículo...'
+                                : 'Choisir un article...'}
                         </option>
                         {availableProductsInSource.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -427,7 +478,9 @@ export function ExitSlipModal({
                 ? 'لا توجد أوصول إخراج مسجلة'
                 : isEn
                   ? 'No exit slips (BS) recorded.'
-                  : 'Aucun bon de sortie (BS) enregistré.'}
+                  : isEs
+                    ? 'No hay vales de salida (BS) registrados.'
+                    : 'Aucun bon de sortie (BS) enregistré.'}
             </div>
           ) : (
             <div className="space-y-2.5">

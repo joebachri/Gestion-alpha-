@@ -21,6 +21,7 @@ export interface RemoteUpdateManifest {
   releasedAt?: string;
   notesFr?: string;
   notesEn?: string;
+  notesEs?: string;
   notesAr?: string;
   mandatory?: boolean;
   platforms?: Partial<Record<'windows' | 'mac' | 'android' | 'web', RemotePlatformReleaseInfo>>;
@@ -273,7 +274,13 @@ export async function checkForAppUpdate(options?: {
   pwaWaiting?: boolean;
 }): Promise<AppUpdateCheckResult> {
   const lang: Language =
-    options?.lang === 'ar' ? 'ar' : options?.lang === 'en' ? 'en' : 'fr';
+    options?.lang === 'ar'
+      ? 'ar'
+      : options?.lang === 'en'
+        ? 'en'
+        : options?.lang === 'es'
+          ? 'es'
+          : 'fr';
   const platform = detectRuntimePlatform();
   const { version: localVersion, versionCode: localVersionCode } = await getLocalAppVersion();
 
@@ -410,10 +417,12 @@ export async function checkForAppUpdate(options?: {
       : '';
     const notes =
       lang === 'ar'
-        ? String(data?.notesAr || data?.notesEn || data?.notesFr || '').trim()
+        ? String(data?.notesAr || data?.notesEn || data?.notesEs || data?.notesFr || '').trim()
         : lang === 'en'
-          ? String(data?.notesEn || data?.notesFr || data?.notesAr || '').trim()
-          : String(data?.notesFr || data?.notesEn || data?.notesAr || '').trim();
+          ? String(data?.notesEn || data?.notesFr || data?.notesEs || data?.notesAr || '').trim()
+          : lang === 'es'
+            ? String(data?.notesEs || data?.notesFr || data?.notesEn || data?.notesAr || '').trim()
+            : String(data?.notesFr || data?.notesEn || data?.notesEs || data?.notesAr || '').trim();
 
     return {
       status: available ? 'available' : 'up_to_date',

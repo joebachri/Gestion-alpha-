@@ -103,6 +103,18 @@ export function buildShareText(product: Product, currency: string, lang: Languag
       .filter(Boolean)
       .join('\n');
   }
+  if (lang === 'es') {
+    const dims = `L ${product.lengthCm} × An ${product.widthCm} × Al ${product.heightCm} cm (Gr. ${product.thicknessCm} cm · ${product.piecesCount} pieza${product.piecesCount > 1 ? 's' : ''})`;
+    return [
+      `Gestion Antiquités — [${product.code}]`,
+      product.name,
+      product.description ? `\n${product.description}` : '',
+      `\nDimensiones: ${dims}`,
+      `Precio de venta: ${priceText}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
   const dims = `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm (Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s))`;
   return [
     `Gestion Antiquités — [${product.code}]`,
@@ -678,7 +690,9 @@ export async function renderProductShareCardBlob(
   if (orderedPhotos.length > 0) {
     const countLabel = isRtl
       ? `${orderedPhotos.length} صور`
-      : `${orderedPhotos.length} photo${orderedPhotos.length > 1 ? 's' : ''}`;
+      : lang === 'es'
+        ? `${orderedPhotos.length} foto${orderedPhotos.length > 1 ? 's' : ''}`
+        : `${orderedPhotos.length} photo${orderedPhotos.length > 1 ? 's' : ''}`;
     ctx.font = '600 22px sans-serif';
     ctx.fillStyle = '#ECF7F1';
     ctx.textAlign = isRtl ? 'left' : 'right';
@@ -742,7 +756,9 @@ export async function renderProductShareCardBlob(
     ? `الأبعاد: ${product.lengthCm} × ${product.widthCm} × ${product.heightCm} سم · السماكة: ${product.thicknessCm} سم · ${product.piecesCount} قطع`
     : lang === 'en'
       ? `Dimensions: L ${product.lengthCm} × W ${product.widthCm} × H ${product.heightCm} cm · Th. ${product.thicknessCm} cm · ${product.piecesCount} pc(s)`
-      : `Dimensions : L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm · Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s)`;
+      : lang === 'es'
+        ? `Dimensiones: L ${product.lengthCm} × An ${product.widthCm} × Al ${product.heightCm} cm · Gr. ${product.thicknessCm} cm · ${product.piecesCount} pieza(s)`
+        : `Dimensions : L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm · Ép. ${product.thicknessCm} cm · ${product.piecesCount} pièce(s)`;
   ctx.fillText(dimText, specPadX, cursorY + 38);
 
   ctx.fillStyle = '#335947';
@@ -751,7 +767,9 @@ export async function renderProductShareCardBlob(
     ? `الرمز: ${product.code} · الكمية المتوفرة: ${product.quantity}`
     : lang === 'en'
       ? `Reference: ${product.code} · Available qty: ${product.quantity}`
-      : `Référence : ${product.code} · Quantité disponible : ${product.quantity}`;
+      : lang === 'es'
+        ? `Referencia: ${product.code} · Cantidad disponible: ${product.quantity}`
+        : `Référence : ${product.code} · Quantité disponible : ${product.quantity}`;
   ctx.fillText(metaText, specPadX, cursorY + 72);
 
   cursorY += 126;
@@ -782,7 +800,9 @@ export async function renderProductShareCardBlob(
       ? `إدارة التحف · بطاقة منتج (${product.code})`
       : lang === 'en'
         ? `Gestion Antiquités · Product Sheet (${product.code})`
-        : `Gestion Antiquités · Fiche produit (${product.code})`,
+        : lang === 'es'
+          ? `Gestion Antiquités · Ficha de producto (${product.code})`
+          : `Gestion Antiquités · Fiche produit (${product.code})`,
     textX,
     footerY
   );
@@ -825,6 +845,9 @@ export function buildDefaultHashtags(product: Product, lang: Language): string {
   }
   if (lang === 'en') {
     return `#Antiques #MoroccanCraft #Heritage #VintageDecor #AntiquePiece ${codeTag}`;
+  }
+  if (lang === 'es') {
+    return `#Antigüedades #ArtesaníaMarroquí #Patrimonio #DecoraciónAntigua #PiezaÚnica ${codeTag}`;
   }
   return `#Antiquités #ArtisanatMarocain #Patrimoine #DécorationAncienne #ObjetDArt ${codeTag}`;
 }
@@ -967,7 +990,9 @@ export async function generateProductReelVideo(
       ? `${product.lengthCm} × ${product.widthCm} × ${product.heightCm} سم`
       : lang === 'en'
         ? `L ${product.lengthCm} × W ${product.widthCm} × H ${product.heightCm} cm`
-        : `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm`;
+        : lang === 'es'
+          ? `L ${product.lengthCm} × An ${product.widthCm} × Al ${product.heightCm} cm`
+          : `L ${product.lengthCm} × l ${product.widthCm} × H ${product.heightCm} cm`;
     ctx.fillText(dims, cardAnchor, 1190);
     ctx.restore();
   };

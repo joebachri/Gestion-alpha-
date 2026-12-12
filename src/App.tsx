@@ -189,7 +189,7 @@ import {
 export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     const saved = localStorage.getItem('babsaida_lang');
-    return saved === 'ar' ? 'ar' : saved === 'en' ? 'en' : 'fr';
+    return saved === 'ar' ? 'ar' : saved === 'en' ? 'en' : saved === 'es' ? 'es' : 'fr';
   });
 
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -1503,6 +1503,7 @@ export default function App() {
         if (
           restored.uiPreferences?.lang === 'ar' ||
           restored.uiPreferences?.lang === 'en' ||
+          restored.uiPreferences?.lang === 'es' ||
           restored.uiPreferences?.lang === 'fr'
         ) {
           setLang(restored.uiPreferences.lang);
@@ -2546,7 +2547,7 @@ export default function App() {
                         <Video className="h-3.5 w-3.5 text-[#115E3B] dark:text-[#34D399]" />
                       )}
                       {product.photos.length > 0
-                        ? `${product.photos.length} ${t.mediaLabel}${product.photos.length > 1 && lang === 'fr' ? 's' : ''}`
+                        ? `${product.photos.length} ${t.mediaLabel}${product.photos.length > 1 && (lang === 'fr' || lang === 'es') ? 's' : ''}`
                         : '0'}
                       {' · '}
                       {product.addedDate}
@@ -3058,7 +3059,9 @@ export default function App() {
         onOpenGuide={() => setGuideOpen(true)}
         onChangeLang={handleChangeLang}
         onToggleLanguage={() =>
-          handleChangeLang(lang === 'fr' ? 'en' : lang === 'en' ? 'ar' : 'fr')
+          handleChangeLang(
+            lang === 'fr' ? 'en' : lang === 'en' ? 'es' : lang === 'es' ? 'ar' : 'fr'
+          )
         }
         onToggleTheme={() => setIsDark((d) => !d)}
         exportingBackupZip={exportingBackupZip}

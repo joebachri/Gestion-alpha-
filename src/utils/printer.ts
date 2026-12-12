@@ -287,6 +287,7 @@ export async function printThermalTicketBluetooth(
 
   const isAr = lang === 'ar';
   const isEn = lang === 'en';
+  const isEs = lang === 'es';
   const widthPx = paperFormat === 'roll_80' ? 512 : 384;
   const items =
     invoice.items && invoice.items.length > 0
@@ -316,7 +317,7 @@ export async function printThermalTicketBluetooth(
     const taxIf = (companySettings.companyIf || '').trim();
     const cnss = (companySettings.companyCnss || '').trim();
     if (addr) ticketCompanyLines.push(addr);
-    const phones = [mob && `Mob:${mob}`, wa && `WA:${wa}`, fix && `${isEn ? 'Tel' : 'Tél'}:${fix}`]
+    const phones = [mob && `Mob:${mob}`, wa && `WA:${wa}`, fix && `${isEn || isEs ? 'Tel' : 'Tél'}:${fix}`]
       .filter(Boolean)
       .join(' ');
     if (phones) ticketCompanyLines.push(phones);
@@ -357,8 +358,8 @@ export async function printThermalTicketBluetooth(
   const docNum = invoice.blNumber || invoice.invoiceNumber;
   ctx.font = 'bold 18px monospace';
   ctx.fillText(
-    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : 'BON DE LIVRAISON'} ${docNum}${
-      isCopy ? (isAr ? ' [نسخة]' : isEn ? ' [COPY]' : ' [COPIE]') : ''
+    `${isAr ? 'بيان تسليم (BL)' : isEn ? 'DELIVERY NOTE' : isEs ? 'ALBARÁN DE ENTREGA' : 'BON DE LIVRAISON'} ${docNum}${
+      isCopy ? (isAr ? ' [نسخة]' : isEn ? ' [COPY]' : isEs ? ' [COPIA]' : ' [COPIE]') : ''
     }`,
     widthPx / 2,
     y
@@ -368,7 +369,7 @@ export async function printThermalTicketBluetooth(
   ctx.font = '15px sans-serif';
   ctx.fillText(
     `${invoice.saleDate} · ${
-      invoice.customerName || (isAr ? 'زبون عابر' : isEn ? 'Walk-in customer' : 'Client de passage')
+      invoice.customerName || (isAr ? 'زبون عابر' : isEn ? 'Walk-in customer' : isEs ? 'Cliente de paso' : 'Client de passage')
     }`,
     widthPx / 2,
     y
@@ -404,7 +405,7 @@ export async function printThermalTicketBluetooth(
 
   ctx.textAlign = 'left';
   ctx.font = 'bold 22px sans-serif';
-  ctx.fillText(`TOTAL (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : 'art.'})`, 10, y);
+  ctx.fillText(`TOTAL (${invoice.quantity} ${isAr ? 'ق' : isEn ? 'pcs' : isEs ? 'uds.' : 'art.'})`, 10, y);
   ctx.textAlign = 'right';
   ctx.fillText(formatCurrency(invoice.totalPrice, currency, lang), widthPx - 10, y);
   y += 24;
@@ -439,6 +440,21 @@ export async function printThermalTicketBluetooth(
         transfer: 'Bank transfer',
         other: 'Other',
       }
+    : isEs
+    ? {
+        cash: 'Efectivo',
+        wafacash: 'Wafacash',
+        cashplus: 'Cashplus',
+        chaabicash: 'Chaabicash',
+        baridcash: 'Baridcash',
+        damancash: 'Damancash',
+        check: 'Cheque',
+        bill_of_exchange: 'Letra de cambio',
+        card: 'Tarjeta bancaria',
+        credit: 'Crédito',
+        transfer: 'Transferencia bancaria',
+        other: 'Otro',
+      }
     : {
         cash: 'Espèces',
         wafacash: 'Wafacash',
@@ -454,7 +470,7 @@ export async function printThermalTicketBluetooth(
         other: 'Autre',
       };
   const payLines: string[] = [];
-  const payTitle = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : 'MODE DE PAIEMENT';
+  const payTitle = isAr ? 'طريقة الدفع' : isEn ? 'PAYMENT METHOD' : isEs ? 'MÉTODO DE PAGO' : 'MODE DE PAIEMENT';
   if (splits.length > 1) {
     payLines.push(`${payTitle} :`);
     for (const s of splits) {
@@ -485,7 +501,7 @@ export async function printThermalTicketBluetooth(
   ctx.textAlign = 'center';
   ctx.font = '14px sans-serif';
   ctx.fillText(
-    isAr ? 'شكراً لزيارتكم' : isEn ? 'Thank you for your visit' : 'Merci pour votre visite',
+    isAr ? 'شكراً لزيارتكم' : isEn ? 'Thank you for your visit' : isEs ? 'Gracias por su visita' : 'Merci pour votre visite',
     widthPx / 2,
     y
   );

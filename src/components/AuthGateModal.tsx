@@ -326,9 +326,11 @@ export function AuthGateModal({
           ? t.permissionDeniedError
           : lang === 'en'
             ? 'Error'
-            : lang === 'ar'
-              ? 'خطأ'
-              : 'Erreur'
+            : lang === 'es'
+              ? 'Error'
+              : lang === 'ar'
+                ? 'خطأ'
+                : 'Erreur'
       );
     } finally {
       setSubmitting(false);
@@ -398,7 +400,7 @@ export function AuthGateModal({
                 aria-label={t.launcherLanguageLabel}
                 className="flex items-center rounded-xl border border-[#DCE7E0] bg-[#F7FAF8] p-0.5 dark:border-[#1E3A2D] dark:bg-[#091611]"
               >
-                {(['fr', 'en', 'ar'] as const).map((code) => (
+                {(['fr', 'en', 'es', 'ar'] as const).map((code) => (
                   <button
                     key={code}
                     type="button"

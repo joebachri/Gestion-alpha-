@@ -162,7 +162,7 @@ export function LicenseGateModal({
       t.licenseWhatsappTemplate,
       `ID: ${license.installId}`,
       `Edition: ${license.edition}`,
-      storeName ? `${lang === 'en' ? 'Store' : lang === 'ar' ? 'المتجر' : 'Magasin'}: ${storeName}` : '',
+      storeName ? `${lang === 'en' ? 'Store' : lang === 'es' ? 'Tienda' : lang === 'ar' ? 'المتجر' : 'Magasin'}: ${storeName}` : '',
     ]
       .filter(Boolean)
       .join('\n')

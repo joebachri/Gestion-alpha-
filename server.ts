@@ -63,18 +63,22 @@ interface ProductRow {
   name: string;
   name_fr: string;
   name_en: string;
+  name_es: string;
   name_ar: string;
   description: string;
   description_fr: string;
   description_en: string;
+  description_es: string;
   description_ar: string;
   category: string;
   category_fr: string;
   category_en: string;
+  category_es: string;
   category_ar: string;
   color: string;
   color_fr: string;
   color_en: string;
+  color_es: string;
   color_ar: string;
   warehouse_id: string;
   warehouse_name: string;
@@ -117,18 +121,22 @@ interface ProductInput {
   name: string;
   nameFr?: string;
   nameEn?: string;
+  nameEs?: string;
   nameAr?: string;
   description?: string;
   descriptionFr?: string;
   descriptionEn?: string;
+  descriptionEs?: string;
   descriptionAr?: string;
   category?: string;
   categoryFr?: string;
   categoryEn?: string;
+  categoryEs?: string;
   categoryAr?: string;
   color?: string;
   colorFr?: string;
   colorEn?: string;
+  colorEs?: string;
   colorAr?: string;
   warehouseId?: string;
   warehouseName?: string;
@@ -1129,6 +1137,9 @@ if (!productTableColumns.includes('name_fr')) {
 if (!productTableColumns.includes('name_en')) {
   db.exec("ALTER TABLE products ADD COLUMN name_en TEXT NOT NULL DEFAULT ''");
 }
+if (!productTableColumns.includes('name_es')) {
+  db.exec("ALTER TABLE products ADD COLUMN name_es TEXT NOT NULL DEFAULT ''");
+}
 if (!productTableColumns.includes('name_ar')) {
   db.exec("ALTER TABLE products ADD COLUMN name_ar TEXT NOT NULL DEFAULT ''");
 }
@@ -1137,6 +1148,9 @@ if (!productTableColumns.includes('description_fr')) {
 }
 if (!productTableColumns.includes('description_en')) {
   db.exec("ALTER TABLE products ADD COLUMN description_en TEXT NOT NULL DEFAULT ''");
+}
+if (!productTableColumns.includes('description_es')) {
+  db.exec("ALTER TABLE products ADD COLUMN description_es TEXT NOT NULL DEFAULT ''");
 }
 if (!productTableColumns.includes('description_ar')) {
   db.exec("ALTER TABLE products ADD COLUMN description_ar TEXT NOT NULL DEFAULT ''");
@@ -1147,6 +1161,9 @@ if (!productTableColumns.includes('category_fr')) {
 if (!productTableColumns.includes('category_en')) {
   db.exec("ALTER TABLE products ADD COLUMN category_en TEXT NOT NULL DEFAULT ''");
 }
+if (!productTableColumns.includes('category_es')) {
+  db.exec("ALTER TABLE products ADD COLUMN category_es TEXT NOT NULL DEFAULT ''");
+}
 if (!productTableColumns.includes('category_ar')) {
   db.exec("ALTER TABLE products ADD COLUMN category_ar TEXT NOT NULL DEFAULT ''");
 }
@@ -1155,6 +1172,9 @@ if (!productTableColumns.includes('color_fr')) {
 }
 if (!productTableColumns.includes('color_en')) {
   db.exec("ALTER TABLE products ADD COLUMN color_en TEXT NOT NULL DEFAULT ''");
+}
+if (!productTableColumns.includes('color_es')) {
+  db.exec("ALTER TABLE products ADD COLUMN color_es TEXT NOT NULL DEFAULT ''");
 }
 if (!productTableColumns.includes('color_ar')) {
   db.exec("ALTER TABLE products ADD COLUMN color_ar TEXT NOT NULL DEFAULT ''");
@@ -2675,45 +2695,56 @@ function backfillBilingualProducts(): void {
     `UPDATE products SET
       name_fr = ?,
       name_en = ?,
+      name_es = ?,
       name_ar = ?,
       description_fr = ?,
       description_en = ?,
+      description_es = ?,
       description_ar = ?,
       category_fr = ?,
       category_en = ?,
+      category_es = ?,
       category_ar = ?,
       color_fr = ?,
       color_en = ?,
+      color_es = ?,
       color_ar = ?
      WHERE id = ?`
   );
   const tx = db.transaction(() => {
     for (const row of rows) {
-      const needsName = !row.name_fr || !row.name_en || !row.name_ar;
+      const needsName = !row.name_fr || !row.name_en || !row.name_es || !row.name_ar;
       const needsDesc =
-        Boolean(row.description) && (!row.description_fr || !row.description_en || !row.description_ar);
+        Boolean(row.description) &&
+        (!row.description_fr || !row.description_en || !row.description_es || !row.description_ar);
       const needsCat =
-        Boolean(row.category) && (!row.category_fr || !row.category_en || !row.category_ar);
+        Boolean(row.category) &&
+        (!row.category_fr || !row.category_en || !row.category_es || !row.category_ar);
       const needsColor =
-        Boolean(row.color) && (!row.color_fr || !row.color_en || !row.color_ar);
+        Boolean(row.color) &&
+        (!row.color_fr || !row.color_en || !row.color_es || !row.color_ar);
       if (!needsName && !needsDesc && !needsCat && !needsColor) continue;
 
       const populated = populateBilingualProductFields({
         name: row.name || '',
         nameFr: row.name_fr || '',
         nameEn: row.name_en || '',
+        nameEs: row.name_es || '',
         nameAr: row.name_ar || '',
         description: row.description || '',
         descriptionFr: row.description_fr || '',
         descriptionEn: row.description_en || '',
+        descriptionEs: row.description_es || '',
         descriptionAr: row.description_ar || '',
         category: row.category || '',
         categoryFr: row.category_fr || '',
         categoryEn: row.category_en || '',
+        categoryEs: row.category_es || '',
         categoryAr: row.category_ar || '',
         color: row.color || '',
         colorFr: row.color_fr || '',
         colorEn: row.color_en || '',
+        colorEs: row.color_es || '',
         colorAr: row.color_ar || '',
         sellingPrice: row.selling_price || 0,
       });
@@ -2721,15 +2752,19 @@ function backfillBilingualProducts(): void {
       updateStmt.run(
         populated.nameFr || '',
         populated.nameEn || '',
+        populated.nameEs || '',
         populated.nameAr || '',
         populated.descriptionFr || '',
         populated.descriptionEn || '',
+        populated.descriptionEs || '',
         populated.descriptionAr || '',
         populated.categoryFr || '',
         populated.categoryEn || '',
+        populated.categoryEs || '',
         populated.categoryAr || '',
         populated.colorFr || '',
         populated.colorEn || '',
+        populated.colorEs || '',
         populated.colorAr || '',
         row.id
       );
@@ -3666,18 +3701,22 @@ function mapProductsWithPhotos(rows: ProductRow[]) {
       name: row.name,
       nameFr: row.name_fr || '',
       nameEn: row.name_en || '',
+      nameEs: row.name_es || '',
       nameAr: row.name_ar || '',
       description: row.description,
       descriptionFr: row.description_fr || '',
       descriptionEn: row.description_en || '',
+      descriptionEs: row.description_es || '',
       descriptionAr: row.description_ar || '',
       category: row.category || '',
       categoryFr: row.category_fr || '',
       categoryEn: row.category_en || '',
+      categoryEs: row.category_es || '',
       categoryAr: row.category_ar || '',
       color: row.color || '',
       colorFr: row.color_fr || '',
       colorEn: row.color_en || '',
+      colorEs: row.color_es || '',
       colorAr: row.color_ar || '',
       warehouseId: row.warehouse_id || '',
       warehouseName: row.warehouse_name || '',
@@ -7692,16 +7731,19 @@ Fichiers generes :
            WHERE p.name LIKE ? COLLATE NOCASE
               OR p.name_fr LIKE ? COLLATE NOCASE
               OR p.name_en LIKE ? COLLATE NOCASE
+              OR p.name_es LIKE ? COLLATE NOCASE
               OR p.name_ar LIKE ? COLLATE NOCASE
               OR p.code LIKE ? COLLATE NOCASE
               OR p.supplier LIKE ? COLLATE NOCASE
               OR p.category LIKE ? COLLATE NOCASE
               OR p.category_fr LIKE ? COLLATE NOCASE
               OR p.category_en LIKE ? COLLATE NOCASE
+              OR p.category_es LIKE ? COLLATE NOCASE
               OR p.category_ar LIKE ? COLLATE NOCASE
               OR p.color LIKE ? COLLATE NOCASE
               OR p.color_fr LIKE ? COLLATE NOCASE
               OR p.color_en LIKE ? COLLATE NOCASE
+              OR p.color_es LIKE ? COLLATE NOCASE
               OR p.color_ar LIKE ? COLLATE NOCASE
               OR p.warehouse_name LIKE ? COLLATE NOCASE
               OR p.qr_token LIKE ? COLLATE NOCASE
@@ -7709,6 +7751,9 @@ Fichiers generes :
            ORDER BY p.created_at DESC`
         )
         .all(
+          pattern,
+          pattern,
+          pattern,
           pattern,
           pattern,
           pattern,
@@ -7805,33 +7850,37 @@ Fichiers generes :
       name,
       nameFr: typeof body.nameFr === 'string' ? body.nameFr : '',
       nameEn: typeof body.nameEn === 'string' ? body.nameEn : '',
+      nameEs: typeof body.nameEs === 'string' ? body.nameEs : '',
       nameAr: typeof body.nameAr === 'string' ? body.nameAr : '',
       description: typeof body.description === 'string' ? body.description.trim() : '',
       descriptionFr: typeof body.descriptionFr === 'string' ? body.descriptionFr : '',
       descriptionEn: typeof body.descriptionEn === 'string' ? body.descriptionEn : '',
+      descriptionEs: typeof body.descriptionEs === 'string' ? body.descriptionEs : '',
       descriptionAr: typeof body.descriptionAr === 'string' ? body.descriptionAr : '',
       category,
       categoryFr: typeof body.categoryFr === 'string' ? body.categoryFr : '',
       categoryEn: typeof body.categoryEn === 'string' ? body.categoryEn : '',
+      categoryEs: typeof body.categoryEs === 'string' ? body.categoryEs : '',
       categoryAr: typeof body.categoryAr === 'string' ? body.categoryAr : '',
       color,
       colorFr: typeof body.colorFr === 'string' ? body.colorFr : '',
       colorEn: typeof body.colorEn === 'string' ? body.colorEn : '',
+      colorEs: typeof body.colorEs === 'string' ? body.colorEs : '',
       colorAr: typeof body.colorAr === 'string' ? body.colorAr : '',
       sellingPrice: toNumber(body.sellingPrice, 0),
     });
 
     const insertProduct = db.prepare(`
       INSERT INTO products (
-        id, code, qr_token, name, name_fr, name_en, name_ar,
-        description, description_fr, description_en, description_ar,
-        category, category_fr, category_en, category_ar,
-        color, color_fr, color_en, color_ar,
+        id, code, qr_token, name, name_fr, name_en, name_es, name_ar,
+        description, description_fr, description_en, description_es, description_ar,
+        category, category_fr, category_en, category_es, category_ar,
+        color, color_fr, color_en, color_es, color_ar,
         warehouse_id, warehouse_name, supplier_id, supplier,
         length_cm, width_cm, height_cm, thickness_cm, pieces_count,
         quantity, reference_price, expenses, selling_price,
         added_date, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertPhoto = db.prepare(`
@@ -7847,18 +7896,22 @@ Fichiers generes :
         bilingual.name,
         bilingual.nameFr || '',
         bilingual.nameEn || '',
+        bilingual.nameEs || '',
         bilingual.nameAr || '',
         bilingual.description,
         bilingual.descriptionFr || '',
         bilingual.descriptionEn || '',
+        bilingual.descriptionEs || '',
         bilingual.descriptionAr || '',
         bilingual.category || '',
         bilingual.categoryFr || '',
         bilingual.categoryEn || '',
+        bilingual.categoryEs || '',
         bilingual.categoryAr || '',
         bilingual.color || '',
         bilingual.colorFr || '',
         bilingual.colorEn || '',
+        bilingual.colorEs || '',
         bilingual.colorAr || '',
         warehouseId,
         warehouseName,
@@ -7999,18 +8052,22 @@ Fichiers generes :
       name,
       nameFr: typeof body.nameFr === 'string' ? body.nameFr : '',
       nameEn: typeof body.nameEn === 'string' ? body.nameEn : '',
+      nameEs: typeof body.nameEs === 'string' ? body.nameEs : '',
       nameAr: typeof body.nameAr === 'string' ? body.nameAr : '',
       description: typeof body.description === 'string' ? body.description.trim() : '',
       descriptionFr: typeof body.descriptionFr === 'string' ? body.descriptionFr : '',
       descriptionEn: typeof body.descriptionEn === 'string' ? body.descriptionEn : '',
+      descriptionEs: typeof body.descriptionEs === 'string' ? body.descriptionEs : '',
       descriptionAr: typeof body.descriptionAr === 'string' ? body.descriptionAr : '',
       category,
       categoryFr: typeof body.categoryFr === 'string' ? body.categoryFr : '',
       categoryEn: typeof body.categoryEn === 'string' ? body.categoryEn : '',
+      categoryEs: typeof body.categoryEs === 'string' ? body.categoryEs : '',
       categoryAr: typeof body.categoryAr === 'string' ? body.categoryAr : '',
       color,
       colorFr: typeof body.colorFr === 'string' ? body.colorFr : '',
       colorEn: typeof body.colorEn === 'string' ? body.colorEn : '',
+      colorEs: typeof body.colorEs === 'string' ? body.colorEs : '',
       colorAr: typeof body.colorAr === 'string' ? body.colorAr : '',
       sellingPrice: toNumber(body.sellingPrice, 0),
     });
@@ -8022,18 +8079,22 @@ Fichiers generes :
         name = ?,
         name_fr = ?,
         name_en = ?,
+        name_es = ?,
         name_ar = ?,
         description = ?,
         description_fr = ?,
         description_en = ?,
+        description_es = ?,
         description_ar = ?,
         category = ?,
         category_fr = ?,
         category_en = ?,
+        category_es = ?,
         category_ar = ?,
         color = ?,
         color_fr = ?,
         color_en = ?,
+        color_es = ?,
         color_ar = ?,
         warehouse_id = ?,
         warehouse_name = ?,
@@ -8066,18 +8127,22 @@ Fichiers generes :
         bilingual.name,
         bilingual.nameFr || '',
         bilingual.nameEn || '',
+        bilingual.nameEs || '',
         bilingual.nameAr || '',
         bilingual.description,
         bilingual.descriptionFr || '',
         bilingual.descriptionEn || '',
+        bilingual.descriptionEs || '',
         bilingual.descriptionAr || '',
         bilingual.category || '',
         bilingual.categoryFr || '',
         bilingual.categoryEn || '',
+        bilingual.categoryEs || '',
         bilingual.categoryAr || '',
         bilingual.color || '',
         bilingual.colorFr || '',
         bilingual.colorEn || '',
+        bilingual.colorEs || '',
         bilingual.colorAr || '',
         warehouseId,
         warehouseName,
@@ -8157,33 +8222,37 @@ Fichiers generes :
     const selectWhByName = db.prepare('SELECT * FROM warehouses WHERE UPPER(name) = UPPER(?) LIMIT 1');
     const insertProduct = db.prepare(`
       INSERT INTO products (
-        id, code, qr_token, name, name_fr, name_en, name_ar,
-        description, description_fr, description_en, description_ar,
-        category, category_fr, category_en, category_ar,
-        color, color_fr, color_en, color_ar,
+        id, code, qr_token, name, name_fr, name_en, name_es, name_ar,
+        description, description_fr, description_en, description_es, description_ar,
+        category, category_fr, category_en, category_es, category_ar,
+        color, color_fr, color_en, color_es, color_ar,
         warehouse_id, warehouse_name, supplier_id, supplier,
         length_cm, width_cm, height_cm, thickness_cm, pieces_count,
         quantity, reference_price, expenses, selling_price,
         added_date, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const updateProduct = db.prepare(`
       UPDATE products SET
         name = ?,
         name_fr = ?,
         name_en = ?,
+        name_es = ?,
         name_ar = ?,
         description = ?,
         description_fr = ?,
         description_en = ?,
+        description_es = ?,
         description_ar = ?,
         category = ?,
         category_fr = ?,
         category_en = ?,
+        category_es = ?,
         category_ar = ?,
         color = ?,
         color_fr = ?,
         color_en = ?,
+        color_es = ?,
         color_ar = ?,
         warehouse_id = ?,
         warehouse_name = ?,
@@ -8236,6 +8305,7 @@ Fichiers generes :
             name: cleanName,
             nameFr: typeof rawItem.nameFr === 'string' ? rawItem.nameFr : '',
             nameEn: typeof rawItem.nameEn === 'string' ? rawItem.nameEn : '',
+            nameEs: typeof rawItem.nameEs === 'string' ? rawItem.nameEs : '',
             nameAr: typeof rawItem.nameAr === 'string' ? rawItem.nameAr : '',
             description:
               typeof rawItem.description === 'string'
@@ -8243,15 +8313,18 @@ Fichiers generes :
                 : existingRow.description,
             descriptionFr: typeof rawItem.descriptionFr === 'string' ? rawItem.descriptionFr : '',
             descriptionEn: typeof rawItem.descriptionEn === 'string' ? rawItem.descriptionEn : '',
+            descriptionEs: typeof rawItem.descriptionEs === 'string' ? rawItem.descriptionEs : '',
             descriptionAr: typeof rawItem.descriptionAr === 'string' ? rawItem.descriptionAr : '',
             category:
               typeof rawItem.category === 'string' ? rawItem.category.trim() : existingRow.category,
             categoryFr: typeof rawItem.categoryFr === 'string' ? rawItem.categoryFr : '',
             categoryEn: typeof rawItem.categoryEn === 'string' ? rawItem.categoryEn : '',
+            categoryEs: typeof rawItem.categoryEs === 'string' ? rawItem.categoryEs : '',
             categoryAr: typeof rawItem.categoryAr === 'string' ? rawItem.categoryAr : '',
             color: typeof rawItem.color === 'string' ? rawItem.color.trim() : existingRow.color,
             colorFr: typeof rawItem.colorFr === 'string' ? rawItem.colorFr : '',
             colorEn: typeof rawItem.colorEn === 'string' ? rawItem.colorEn : '',
+            colorEs: typeof rawItem.colorEs === 'string' ? rawItem.colorEs : '',
             colorAr: typeof rawItem.colorAr === 'string' ? rawItem.colorAr : '',
             sellingPrice:
               typeof rawItem.sellingPrice === 'number'
@@ -8263,18 +8336,22 @@ Fichiers generes :
             bilingual.name,
             bilingual.nameFr || '',
             bilingual.nameEn || '',
+            bilingual.nameEs || '',
             bilingual.nameAr || '',
             bilingual.description,
             bilingual.descriptionFr || '',
             bilingual.descriptionEn || '',
+            bilingual.descriptionEs || '',
             bilingual.descriptionAr || '',
             bilingual.category || '',
             bilingual.categoryFr || '',
             bilingual.categoryEn || '',
+            bilingual.categoryEs || '',
             bilingual.categoryAr || '',
             bilingual.color || '',
             bilingual.colorFr || '',
             bilingual.colorEn || '',
+            bilingual.colorEs || '',
             bilingual.colorAr || '',
             resolvedWhId || existingRow.warehouse_id,
             resolvedWhName || existingRow.warehouse_name,
@@ -8327,18 +8404,22 @@ Fichiers generes :
           name: cleanName,
           nameFr: typeof rawItem.nameFr === 'string' ? rawItem.nameFr : '',
           nameEn: typeof rawItem.nameEn === 'string' ? rawItem.nameEn : '',
+          nameEs: typeof rawItem.nameEs === 'string' ? rawItem.nameEs : '',
           nameAr: typeof rawItem.nameAr === 'string' ? rawItem.nameAr : '',
           description: typeof rawItem.description === 'string' ? rawItem.description.trim() : '',
           descriptionFr: typeof rawItem.descriptionFr === 'string' ? rawItem.descriptionFr : '',
           descriptionEn: typeof rawItem.descriptionEn === 'string' ? rawItem.descriptionEn : '',
+          descriptionEs: typeof rawItem.descriptionEs === 'string' ? rawItem.descriptionEs : '',
           descriptionAr: typeof rawItem.descriptionAr === 'string' ? rawItem.descriptionAr : '',
           category,
           categoryFr: typeof rawItem.categoryFr === 'string' ? rawItem.categoryFr : '',
           categoryEn: typeof rawItem.categoryEn === 'string' ? rawItem.categoryEn : '',
+          categoryEs: typeof rawItem.categoryEs === 'string' ? rawItem.categoryEs : '',
           categoryAr: typeof rawItem.categoryAr === 'string' ? rawItem.categoryAr : '',
           color,
           colorFr: typeof rawItem.colorFr === 'string' ? rawItem.colorFr : '',
           colorEn: typeof rawItem.colorEn === 'string' ? rawItem.colorEn : '',
+          colorEs: typeof rawItem.colorEs === 'string' ? rawItem.colorEs : '',
           colorAr: typeof rawItem.colorAr === 'string' ? rawItem.colorAr : '',
           sellingPrice: toNumber(rawItem.sellingPrice, 0),
         });
@@ -8354,18 +8435,22 @@ Fichiers generes :
           bilingual.name,
           bilingual.nameFr || '',
           bilingual.nameEn || '',
+          bilingual.nameEs || '',
           bilingual.nameAr || '',
           bilingual.description,
           bilingual.descriptionFr || '',
           bilingual.descriptionEn || '',
+          bilingual.descriptionEs || '',
           bilingual.descriptionAr || '',
           bilingual.category || '',
           bilingual.categoryFr || '',
           bilingual.categoryEn || '',
+          bilingual.categoryEs || '',
           bilingual.categoryAr || '',
           bilingual.color || '',
           bilingual.colorFr || '',
           bilingual.colorEn || '',
+          bilingual.colorEs || '',
           bilingual.colorAr || '',
           resolvedWhId,
           resolvedWhName,
@@ -9166,7 +9251,7 @@ Fichiers generes :
   });
 
   const collectFullBackupPayload = (uiPreferences?: {
-    lang?: 'fr' | 'en' | 'ar';
+    lang?: 'fr' | 'en' | 'es' | 'ar';
     theme?: 'light' | 'dark';
   }): AppFullBackupPayload => {
     const productRows = db
@@ -9695,15 +9780,15 @@ Fichiers generes :
       const usedPhotoCodes = new Set<string>();
       const insertProduct = db.prepare(
         `INSERT INTO products (
-          id, code, qr_token, name, name_fr, name_en, name_ar,
-          description, description_fr, description_en, description_ar,
-          category, category_fr, category_en, category_ar,
-          color, color_fr, color_en, color_ar,
+          id, code, qr_token, name, name_fr, name_en, name_es, name_ar,
+          description, description_fr, description_en, description_es, description_ar,
+          category, category_fr, category_en, category_es, category_ar,
+          color, color_fr, color_en, color_es, color_ar,
           warehouse_id, warehouse_name, supplier_id, supplier,
           length_cm, width_cm, height_cm, thickness_cm, pieces_count,
           quantity, reference_price, expenses, selling_price,
           added_date, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertProductPhoto = db.prepare(
         `INSERT INTO product_photos (id, product_id, photo_code, image_data, sort_order, created_at)
@@ -9724,18 +9809,22 @@ Fichiers generes :
           safeStr(p.name),
           safeStr(p.nameFr),
           safeStr(p.nameEn),
+          safeStr(p.nameEs),
           safeStr(p.nameAr),
           safeStr(p.description),
           safeStr(p.descriptionFr),
           safeStr(p.descriptionEn),
+          safeStr(p.descriptionEs),
           safeStr(p.descriptionAr),
           safeStr(p.category),
           safeStr(p.categoryFr),
           safeStr(p.categoryEn),
+          safeStr(p.categoryEs),
           safeStr(p.categoryAr),
           safeStr(p.color),
           safeStr(p.colorFr),
           safeStr(p.colorEn),
+          safeStr(p.colorEs),
           safeStr(p.colorAr),
           safeStr(p.warehouseId),
           safeStr(p.warehouseName),
@@ -10483,9 +10572,11 @@ Fichiers generes :
           ? 'ar'
           : req.query.lang === 'en'
             ? 'en'
-            : req.query.lang === 'fr'
-              ? 'fr'
-              : undefined;
+            : req.query.lang === 'es'
+              ? 'es'
+              : req.query.lang === 'fr'
+                ? 'fr'
+                : undefined;
       const themeParam =
         req.query.theme === 'dark' ? 'dark' : req.query.theme === 'light' ? 'light' : undefined;
       const isAuto = req.query.auto === '1';
@@ -11592,7 +11683,14 @@ Fichiers generes :
   });
 
   app.get('/api/export/excel', async (req: Request, res: Response) => {
-    const lang = req.query.lang === 'ar' ? 'ar' : req.query.lang === 'en' ? 'en' : 'fr';
+    const lang =
+      req.query.lang === 'ar'
+        ? 'ar'
+        : req.query.lang === 'en'
+          ? 'en'
+          : req.query.lang === 'es'
+            ? 'es'
+            : 'fr';
     const settingsRow = db.prepare("SELECT value FROM shop_settings WHERE key = 'currency'").get() as
       | { value: string }
       | undefined;
@@ -11650,28 +11748,51 @@ Fichiers generes :
               'Photos',
               'Date Added',
             ]
-          : [
-              'Code',
-              'Code QR',
-              'Nom',
-              'Catégorie',
-              'Couleur',
-              'Entrepôt',
-              'Fournisseur',
-              'Description',
-              'Longueur (cm)',
-              'Largeur (cm)',
-              'Hauteur (cm)',
-              'Épaisseur (cm)',
-              'Nombre de pièces',
-              'Quantité',
-              `Prix de référence (${currency})`,
-              `Frais (${currency})`,
-              `Prix de vente (${currency})`,
-              `Valeur totale (${currency})`,
-              'Nombre de photos',
-              "Date d'ajout",
-            ];
+          : lang === 'es'
+            ? [
+                'Código',
+                'Código QR',
+                'Nombre',
+                'Categoría',
+                'Color',
+                'Almacén',
+                'Proveedor',
+                'Descripción',
+                'Largo (cm)',
+                'Ancho (cm)',
+                'Alto (cm)',
+                'Grosor (cm)',
+                'Piezas',
+                'Cantidad',
+                `Precio de compra (${currency})`,
+                `Gastos (${currency})`,
+                `Precio de venta (${currency})`,
+                `Valor total (${currency})`,
+                'Fotos',
+                'Fecha de alta',
+              ]
+            : [
+                'Code',
+                'Code QR',
+                'Nom',
+                'Catégorie',
+                'Couleur',
+                'Entrepôt',
+                'Fournisseur',
+                'Description',
+                'Longueur (cm)',
+                'Largeur (cm)',
+                'Hauteur (cm)',
+                'Épaisseur (cm)',
+                'Nombre de pièces',
+                'Quantité',
+                `Prix de référence (${currency})`,
+                `Frais (${currency})`,
+                `Prix de vente (${currency})`,
+                `Valeur totale (${currency})`,
+                'Nombre de photos',
+                "Date d'ajout",
+              ];
 
     const sheetRows: Array<Array<string | number>> = [headers];
     let totalPhotos = 0;
@@ -11709,7 +11830,9 @@ Fichiers generes :
         ? `${summary.totalReferences} أصناف`
         : lang === 'en'
           ? `${summary.totalReferences} SKUs`
-          : `${summary.totalReferences} références`,
+          : lang === 'es'
+            ? `${summary.totalReferences} referencias`
+            : `${summary.totalReferences} références`,
       '',
       '',
       '',
@@ -12552,7 +12675,14 @@ Fichiers generes :
   });
 
   app.get('/api/export/customers/excel', async (req: Request, res: Response) => {
-    const lang = req.query.lang === 'ar' ? 'ar' : req.query.lang === 'en' ? 'en' : 'fr';
+    const lang =
+      req.query.lang === 'ar'
+        ? 'ar'
+        : req.query.lang === 'en'
+          ? 'en'
+          : req.query.lang === 'es'
+            ? 'es'
+            : 'fr';
     const customerId = typeof req.query.customerId === 'string' ? req.query.customerId.trim() : '';
     const startDate = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
     const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
@@ -12588,6 +12718,12 @@ Fichiers generes :
         if (cat === 'hobbyist') return 'Collector / Enthusiast';
         if (cat === 'regular') return 'Regular client';
         return 'Other';
+      }
+      if (lang === 'es') {
+        if (cat === 'seller') return 'Vendedor / Revendedor';
+        if (cat === 'hobbyist') return 'Aficionado / Coleccionista';
+        if (cat === 'regular') return 'Cliente habitual';
+        return 'Otro';
       }
       if (cat === 'seller') return 'Vendeur / Revendeur';
       if (cat === 'hobbyist') return 'Amateur / Collectionneur';
@@ -12625,6 +12761,21 @@ Fichiers generes :
         if (method === 'credit') return 'Credit';
         if (method === 'mixed') return 'Mixed';
         return 'Other';
+      }
+      if (lang === 'es') {
+        if (method === 'cash') return 'Efectivo';
+        if (method === 'transfer') return 'Transferencia bancaria';
+        if (method === 'wafacash') return 'Wafacash';
+        if (method === 'cashplus') return 'Cashplus';
+        if (method === 'chaabicash') return 'Chaabicash';
+        if (method === 'baridcash') return 'Baridcash';
+        if (method === 'damancash') return 'Damancash';
+        if (method === 'check') return 'Cheque';
+        if (method === 'bill_of_exchange') return 'Letra de cambio';
+        if (method === 'card') return 'Tarjeta bancaria';
+        if (method === 'credit') return 'Crédito';
+        if (method === 'mixed') return 'Mixto';
+        return 'Otro';
       }
       if (method === 'cash') return 'Espèces';
       if (method === 'transfer') return 'Virement';
@@ -12674,21 +12825,37 @@ Fichiers generes :
               'Last Purchase',
               'Notes',
             ]
-          : [
-              'Code Client',
-              'Nom complet',
-              'Catégorie',
-              'Téléphone',
-              'Ville',
-              'Adresse',
-              'Facebook',
-              'Instagram',
-              'Site web',
-              "Nb d'achats",
-              `Total acheté (${currency})`,
-              'Dernier achat',
-              'Notes',
-            ];
+          : lang === 'es'
+            ? [
+                'Código Cliente',
+                'Nombre completo',
+                'Categoría',
+                'Teléfono',
+                'Ciudad',
+                'Dirección',
+                'Facebook',
+                'Instagram',
+                'Sitio web',
+                'N.º de compras',
+                `Total comprado (${currency})`,
+                'Última compra',
+                'Notas',
+              ]
+            : [
+                'Code Client',
+                'Nom complet',
+                'Catégorie',
+                'Téléphone',
+                'Ville',
+                'Adresse',
+                'Facebook',
+                'Instagram',
+                'Site web',
+                "Nb d'achats",
+                `Total acheté (${currency})`,
+                'Dernier achat',
+                'Notes',
+              ];
 
     const profileRows: Array<Array<string | number>> = [profileHeaders];
     let grandPurchasesCount = 0;
@@ -12728,7 +12895,9 @@ Fichiers generes :
         ? `${customers.length} عملاء`
         : lang === 'en'
           ? `${customers.length} client(s)`
-          : `${customers.length} client(s)`,
+          : lang === 'es'
+            ? `${customers.length} cliente(s)`
+            : `${customers.length} client(s)`,
       '',
       '',
       '',
@@ -12775,21 +12944,37 @@ Fichiers generes :
               'Payment',
               'Details',
             ]
-          : [
-              'Code Client',
-              'Nom Client',
-              'Téléphone',
-              'Ville',
-              'Catégorie',
-              "Date d'achat",
-              'Code Produit',
-              'Nom Produit',
-              'Quantité',
-              `Prix unitaire (${currency})`,
-              `Total (${currency})`,
-              'Paiement',
-              'Détails',
-            ];
+          : lang === 'es'
+            ? [
+                'Código Cliente',
+                'Nombre Cliente',
+                'Teléfono',
+                'Ciudad',
+                'Categoría',
+                'Fecha de compra',
+                'Código Producto',
+                'Nombre Producto',
+                'Cantidad',
+                `Precio unitario (${currency})`,
+                `Total (${currency})`,
+                'Pago',
+                'Detalles',
+              ]
+            : [
+                'Code Client',
+                'Nom Client',
+                'Téléphone',
+                'Ville',
+                'Catégorie',
+                "Date d'achat",
+                'Code Produit',
+                'Nom Produit',
+                'Quantité',
+                `Prix unitaire (${currency})`,
+                `Total (${currency})`,
+                'Paiement',
+                'Détails',
+              ];
 
     const purchaseRows: Array<Array<string | number>> = [purchaseHeaders];
     let totalQty = 0;
@@ -12829,7 +13014,9 @@ Fichiers generes :
         ? `${grandPurchasesCount} عمليات`
         : lang === 'en'
           ? `${grandPurchasesCount} sale(s)`
-          : `${grandPurchasesCount} achat(s)`,
+          : lang === 'es'
+            ? `${grandPurchasesCount} compra(s)`
+            : `${grandPurchasesCount} achat(s)`,
       totalQty,
       '',
       convertServerAmountFromMad(totalPurchasesMad, currency, rates),
@@ -12879,12 +13066,12 @@ Fichiers generes :
     XLSX.utils.book_append_sheet(
       workbook,
       profileSheet,
-      lang === 'ar' ? 'ملفات العملاء' : lang === 'en' ? 'Customer Profiles' : 'Profils Clients'
+      lang === 'ar' ? 'ملفات العملاء' : lang === 'en' ? 'Customer Profiles' : lang === 'es' ? 'Perfiles Clientes' : 'Profils Clients'
     );
     XLSX.utils.book_append_sheet(
       workbook,
       purchaseSheet,
-      lang === 'ar' ? 'سجل المشتريات' : lang === 'en' ? 'Purchase History' : 'Historique Achats'
+      lang === 'ar' ? 'سجل المشتريات' : lang === 'en' ? 'Purchase History' : lang === 'es' ? 'Historial Compras' : 'Historique Achats'
     );
 
     const raw = XLSX.write(workbook, {

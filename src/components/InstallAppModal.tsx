@@ -120,7 +120,9 @@ export function InstallAppModal({
           ? 'تعذر تحميل حزمة ويندوز. تأكد من تشغيل التطبيق عبر الخادم.'
           : lang === 'en'
             ? 'Unable to download the Windows package from this preview.'
-            : 'Impossible de télécharger le pack Windows depuis cet aperçu.'
+            : lang === 'es'
+              ? 'No se puede descargar el paquete de Windows desde esta vista previa.'
+              : 'Impossible de télécharger le pack Windows depuis cet aperçu.'
       );
     } finally {
       setDownloadingWin(false);
@@ -213,7 +215,9 @@ export function InstallAppModal({
           ? 'تعذر تحميل ملف iPhone.'
           : lang === 'en'
             ? 'Unable to download the iPhone profile.'
-            : 'Impossible de télécharger le profil iPhone.'
+            : lang === 'es'
+              ? 'No se puede descargar el perfil de iPhone.'
+              : 'Impossible de télécharger le profil iPhone.'
       );
     } finally {
       setDownloadingIos(false);

@@ -500,9 +500,11 @@ export function LogoModal({
             ? err.message
             : lang === 'en'
               ? 'Error'
-              : lang === 'ar'
-                ? 'خطأ'
-                : 'Erreur'
+              : lang === 'es'
+                ? 'Error'
+                : lang === 'ar'
+                  ? 'خطأ'
+                  : 'Erreur'
         )
       );
     } finally {
@@ -895,7 +897,9 @@ export function LogoModal({
                       ? '11 فصلاً · مصوّر + نقاش'
                       : lang === 'en'
                         ? '11 ch. · Illustrated'
-                        : '11 ch. · FR / العربية'}
+                        : lang === 'es'
+                          ? '11 cap. · Ilustrada'
+                          : '11 ch. · FR / العربية'}
                   </span>
                 </button>
               )}
@@ -908,7 +912,7 @@ export function LogoModal({
                   </span>
                   {onChangeLang ? (
                     <div className="flex items-center gap-1">
-                      {(['fr', 'en', 'ar'] as const).map((code) => (
+                      {(['fr', 'en', 'es', 'ar'] as const).map((code) => (
                         <button
                           key={code}
                           type="button"
