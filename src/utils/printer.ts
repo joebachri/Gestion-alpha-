@@ -4,7 +4,13 @@ import type { Language, PosInvoice, PrinterMode, PrinterPaperFormat, Product, Sh
 import { formatCurrency } from '../i18n';
 import { buildProductQrUrl, buildQrStickerBlob, generateQrDataUrl } from './qr';
 import { saveOrShareBlob } from './download';
-import { formatPaymentTransferDetailsInline } from './paymentDetails';
+import {
+  formatMaskedPanLast4,
+  formatPaymentTransferDetailsInline,
+  getCardNetworkBrandLabel,
+  getCardPaymentStatusLabel,
+} from './paymentDetails';
+import type { CardTerminalDetails } from '../types';
 
 interface BluetoothRemoteGATTCharacteristicLike {
   properties?: { write?: boolean; writeWithoutResponse?: boolean };
@@ -328,11 +334,31 @@ export async function printThermalTicketBluetooth(
     if (legal) ticketCompanyLines.push(legal);
   }
 
+  const formatCardThermalLines = (cd: CardTerminalDetails): string[] => {
+    const brand = getCardNetworkBrandLabel(cd.cardBrand, cd.cardBrandLabel);
+    const pan = formatMaskedPanLast4(cd.maskedPanLast4);
+    const statusText = getCardPaymentStatusLabel(cd.status, lang);
+    const out: string[] = [`${statusText} · ${brand}${pan ? ` ${pan}` : ''}`];
+    const authRef = [
+      cd.authorizationCode ? `${isAr ? 'ترخيص' : isEn ? 'Auth' : 'Aut'}:${cd.authorizationCode}` : '',
+      cd.transactionReference ? `${isAr ? 'مرجع' : 'Ref'}:${cd.transactionReference}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (authRef) out.push(authRef);
+    return out;
+  };
+
   const splits = (invoice.paymentBreakdown || []).filter((s) => (Number(s.amount) || 0) > 0);
   const transferDetailsCount =
     splits.filter((s) => Boolean(s.transferDetails)).length +
     (splits.length <= 1 && !splits[0]?.transferDetails && invoice.paymentDetails ? 1 : 0);
-  const payLinesCount = (splits.length > 1 ? splits.length + 1 : 1) + transferDetailsCount;
+  const cardDetailsLineCount =
+    splits.reduce((sum, s) => sum + (s.cardDetails ? formatCardThermalLines(s.cardDetails).length : 0), 0) +
+    (splits.length <= 1 && !splits[0]?.cardDetails && invoice.cardDetails
+      ? formatCardThermalLines(invoice.cardDetails).length
+      : 0);
+  const payLinesCount = (splits.length > 1 ? splits.length + 1 : 1) + transferDetailsCount + cardDetailsLineCount;
   const heightPx = 305 + items.length * 54 + payLinesCount * 24 + ticketCompanyLines.length * 20;
   const canvas = document.createElement('canvas');
   canvas.width = widthPx;
@@ -478,6 +504,9 @@ export async function printThermalTicketBluetooth(
       if (s.transferDetails) {
         payLines.push(formatPaymentTransferDetailsInline(s.transferDetails, lang));
       }
+      if (s.cardDetails) {
+        payLines.push(...formatCardThermalLines(s.cardDetails));
+      }
     }
   } else {
     payLines.push(
@@ -488,6 +517,10 @@ export async function printThermalTicketBluetooth(
     const singleDetails = splits[0]?.transferDetails || invoice.paymentDetails;
     if (singleDetails) {
       payLines.push(formatPaymentTransferDetailsInline(singleDetails, lang));
+    }
+    const singleCardDetails = splits[0]?.cardDetails || invoice.cardDetails;
+    if (singleCardDetails) {
+      payLines.push(...formatCardThermalLines(singleCardDetails));
     }
   }
   ctx.font = 'bold 14px sans-serif';

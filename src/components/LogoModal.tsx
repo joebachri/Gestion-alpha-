@@ -31,6 +31,7 @@ import type {
   PrinterPaperFormat,
   SavedPrinterProfile,
   ShopSettings,
+  TpeProviderKind,
   Warehouse,
 } from '../types';
 import { formatNumber, getIntlLocale, translations } from '../i18n';
@@ -60,6 +61,7 @@ import { AdminManagementPanel } from './AdminManagementPanel';
 import { CameraModal } from './CameraModal';
 import { MetaAccountCard } from './MetaAccountCard';
 import { PrinterSettingsCard } from './PrinterSettingsCard';
+import { TpeSettingsCard } from './TpeSettingsCard';
 
 interface LogoModalProps {
   isOpen: boolean;
@@ -89,6 +91,11 @@ interface LogoModalProps {
   autoBackupEnabled?: boolean;
   autoBackupTime?: string;
   lastAutoBackupAt?: string;
+  tpeProvider?: TpeProviderKind;
+  tpeReaderId?: string;
+  tpeReaderLabel?: string;
+  tpeCurrency?: string;
+  tpeSerialBaudRate?: number;
   metaStatus: MetaAuthStatus;
   authInfo?: AuthSessionInfo;
   warehouses?: Warehouse[];
@@ -141,6 +148,11 @@ export function LogoModal({
   autoBackupEnabled = true,
   autoBackupTime = '23:00',
   lastAutoBackupAt = '',
+  tpeProvider = 'manual_tpe',
+  tpeReaderId = '',
+  tpeReaderLabel = '',
+  tpeCurrency = 'EUR',
+  tpeSerialBaudRate = 9600,
   metaStatus,
   authInfo,
   warehouses = [],
@@ -207,6 +219,11 @@ export function LogoModal({
   const [draftAutoBackupTime, setDraftAutoBackupTime] = useState(
     normalizeBackupTime(autoBackupTime)
   );
+  const [draftTpeProvider, setDraftTpeProvider] = useState<TpeProviderKind>(tpeProvider);
+  const [draftTpeReaderId, setDraftTpeReaderId] = useState(tpeReaderId);
+  const [draftTpeReaderLabel, setDraftTpeReaderLabel] = useState(tpeReaderLabel);
+  const [draftTpeCurrency, setDraftTpeCurrency] = useState(tpeCurrency);
+  const [draftTpeSerialBaudRate, setDraftTpeSerialBaudRate] = useState(tpeSerialBaudRate);
   const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [pendingRestoreMode, setPendingRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [restoreError, setRestoreError] = useState('');
@@ -264,6 +281,11 @@ export function LogoModal({
       setDraftPublicAppUrl(publicAppUrl);
       setDraftAutoBackupEnabled(autoBackupEnabled !== false);
       setDraftAutoBackupTime(normalizeBackupTime(autoBackupTime));
+      setDraftTpeProvider(tpeProvider);
+      setDraftTpeReaderId(tpeReaderId);
+      setDraftTpeReaderLabel(tpeReaderLabel);
+      setDraftTpeCurrency(tpeCurrency || 'EUR');
+      setDraftTpeSerialBaudRate(tpeSerialBaudRate || 9600);
       setPendingRestoreFile(null);
       setRestoreError('');
     }
@@ -290,6 +312,11 @@ export function LogoModal({
     publicAppUrl,
     autoBackupEnabled,
     autoBackupTime,
+    tpeProvider,
+    tpeReaderId,
+    tpeReaderLabel,
+    tpeCurrency,
+    tpeSerialBaudRate,
   ]);
 
   if (!isOpen) return null;
@@ -330,6 +357,11 @@ export function LogoModal({
     autoBackupEnabled: draftAutoBackupEnabled,
     autoBackupTime: normalizeBackupTime(draftAutoBackupTime),
     lastAutoBackupAt,
+    tpeProvider: draftTpeProvider,
+    tpeReaderId: draftTpeReaderId.trim(),
+    tpeReaderLabel: draftTpeReaderLabel.trim(),
+    tpeCurrency: draftTpeCurrency || 'EUR',
+    tpeSerialBaudRate: draftTpeSerialBaudRate || 9600,
     ...overrides,
   });
 
@@ -1566,6 +1598,35 @@ export function LogoModal({
             />
           </div>
 
+          {/* TPE / Payment Terminal Configuration */}
+          <div className="mb-5">
+            <TpeSettingsCard
+              lang={lang}
+              tpeProvider={draftTpeProvider}
+              tpeReaderId={draftTpeReaderId}
+              tpeReaderLabel={draftTpeReaderLabel}
+              tpeCurrency={draftTpeCurrency}
+              tpeSerialBaudRate={draftTpeSerialBaudRate}
+              onSaveTpe={async (next) => {
+                setDraftTpeProvider(next.tpeProvider);
+                setDraftTpeReaderId(next.tpeReaderId);
+                setDraftTpeReaderLabel(next.tpeReaderLabel);
+                setDraftTpeCurrency(next.tpeCurrency);
+                setDraftTpeSerialBaudRate(next.tpeSerialBaudRate);
+                await onSave(
+                  buildSettingsPayload({
+                    tpeProvider: next.tpeProvider,
+                    tpeReaderId: next.tpeReaderId,
+                    tpeReaderLabel: next.tpeReaderLabel,
+                    tpeCurrency: next.tpeCurrency,
+                    tpeSerialBaudRate: next.tpeSerialBaudRate,
+                  })
+                );
+              }}
+              onNotify={onNotify}
+            />
+          </div>
+
           {/* Social Accounts Link */}
           <div className="mb-6">
             <MetaAccountCard
@@ -1581,32 +1642,12 @@ export function LogoModal({
                 setDraftInstagramHandle(next.instagramHandle);
               }}
               onSaveHandles={async (next) => {
-                await onSave({
-                  customLogo: draftLogo,
-                  storeName: draftStoreName.trim(),
-                  currency: draftCurrency,
-                  facebookHandle: next.facebookHandle,
-                  instagramHandle: next.instagramHandle,
-                  whatsappPhone: draftWhatsappPhone.trim(),
-                  companyAddress: draftCompanyAddress.trim(),
-                  companyMobile: draftCompanyMobile.trim(),
-                  companyPhone: draftCompanyPhone.trim(),
-                  companyWebsite: draftCompanyWebsite.trim(),
-                  companyRc: draftCompanyRc.trim(),
-                  companyIce: draftCompanyIce.trim(),
-                  companyIf: draftCompanyIf.trim(),
-                  companyCnss: draftCompanyCnss.trim(),
-                  printerMode: draftPrinterMode,
-                  printerPaper: draftPrinterPaper,
-                  printerName: draftPrinterName.trim(),
-                  printerLinked: draftPrinterLinked,
-                  savedPrinters,
-                  activePrinterId,
-                  publicAppUrl: draftPublicAppUrl.trim().replace(/\/+$/, ''),
-                  autoBackupEnabled: draftAutoBackupEnabled,
-                  autoBackupTime: normalizeBackupTime(draftAutoBackupTime),
-                  lastAutoBackupAt,
-                });
+                await onSave(
+                  buildSettingsPayload({
+                    facebookHandle: next.facebookHandle,
+                    instagramHandle: next.instagramHandle,
+                  })
+                );
               }}
               onNotify={onNotify}
             />

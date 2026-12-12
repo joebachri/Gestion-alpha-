@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CardTerminalDetails,
   CashAgencyPaymentMethod,
   Customer,
   CustomerGalleryPayload,
@@ -45,7 +46,9 @@ import {
   getCustomerWebsiteUrl,
 } from '../utils/socialLinks';
 import {
+  formatCardTerminalDetailsInline,
   formatPaymentTransferDetailsInline,
+  hasCompleteCardTerminalDetails,
   hasCompletePaymentTransferDetails,
   isCashAgencyPaymentMethod,
 } from '../utils/paymentDetails';
@@ -55,6 +58,7 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
 import {
   getShippingCarrierLabel,
   getShippingStatusLabel,
@@ -169,6 +173,8 @@ export function CustomerDetailModal({
   >({});
   const [activeTransferModalMethod, setActiveTransferModalMethod] =
     useState<CashAgencyPaymentMethod | null>(null);
+  const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
   const [notes, setNotes] = useState('');
   const [draftItems, setDraftItems] = useState<DraftPurchaseItem[]>([]);
   const [lastMultiInvoice, setLastMultiInvoice] = useState<PosInvoice | null>(null);
@@ -188,6 +194,8 @@ export function CustomerDetailModal({
     setPaymentMethod('cash');
     setTransferDetailsByMethod({});
     setActiveTransferModalMethod(null);
+    setCardDetails(null);
+    setCardModalOpen(false);
     setNotes('');
     setDraftItems([]);
     setError('');
@@ -244,6 +252,8 @@ export function CustomerDetailModal({
     } else {
       setTransferDetailsByMethod({});
     }
+    setCardDetails(purchase.cardDetails || null);
+    setCardModalOpen(false);
     setActiveTransferModalMethod(null);
     setNotes(purchase.notes || '');
     setError('');
@@ -284,6 +294,7 @@ export function CustomerDetailModal({
     const effectiveDate = purchaseDate || new Date().toISOString().slice(0, 10);
 
     let resolvedPaymentDetails: PaymentTransferDetails | undefined;
+    let resolvedCardDetails: CardTerminalDetails | undefined;
     if (isCashAgencyPaymentMethod(paymentMethod)) {
       const details = transferDetailsByMethod[paymentMethod];
       if (!hasCompletePaymentTransferDetails(details, paymentMethod)) {
@@ -292,6 +303,13 @@ export function CustomerDetailModal({
         return;
       }
       resolvedPaymentDetails = details;
+    } else if (paymentMethod === 'card') {
+      if (!hasCompleteCardTerminalDetails(cardDetails)) {
+        setError(t.cardDetailsValidationRequired);
+        setCardModalOpen(true);
+        return;
+      }
+      resolvedCardDetails = cardDetails || undefined;
     }
 
     if (editingPurchase) {
@@ -315,6 +333,7 @@ export function CustomerDetailModal({
             purchaseDate: effectiveDate,
             paymentMethod,
             paymentDetails: resolvedPaymentDetails,
+            cardDetails: resolvedCardDetails,
             notes: notes.trim(),
           },
           editingPurchase.id
@@ -368,6 +387,7 @@ export function CustomerDetailModal({
           customerPhone: customer.phone,
           paymentMethod,
           paymentDetails: resolvedPaymentDetails,
+          cardDetails: resolvedCardDetails,
           saleDate: effectiveDate,
           notes: notes.trim(),
           source: 'pos_manual',
@@ -387,6 +407,7 @@ export function CustomerDetailModal({
           purchaseDate: effectiveDate,
           paymentMethod,
           paymentDetails: resolvedPaymentDetails,
+          cardDetails: resolvedCardDetails,
           notes: notes.trim(),
         });
       }
@@ -861,6 +882,8 @@ export function CustomerDetailModal({
                       setError('');
                       if (isCashAgencyPaymentMethod(next)) {
                         setActiveTransferModalMethod(next);
+                      } else if (next === 'card') {
+                        setCardModalOpen(true);
                       }
                     }}
                     className="min-h-[42px] w-full rounded-xl border border-[#DCE7E0] bg-white px-3 text-xs text-[#0B1F16] placeholder:text-[#6B8A79] focus:border-[#115E3B] focus:outline-none dark:border-[#1E3A2D] dark:bg-[#091611] dark:text-[#F2F9F5] dark:placeholder:text-[#8FB39E] dark:focus:border-[#10B981] dark:focus:bg-[#0D1E16]"
@@ -880,6 +903,13 @@ export function CustomerDetailModal({
                   details={transferDetailsByMethod[paymentMethod]}
                   lang={lang}
                   onEdit={() => setActiveTransferModalMethod(paymentMethod)}
+                />
+              )}
+              {paymentMethod === 'card' && (
+                <CardPaymentSummaryBanner
+                  details={cardDetails}
+                  lang={lang}
+                  onEdit={() => setCardModalOpen(true)}
                 />
               )}
 
@@ -1058,6 +1088,11 @@ export function CustomerDetailModal({
                               {formatPaymentTransferDetailsInline(p.paymentDetails, lang)}
                             </p>
                           )}
+                          {p.cardDetails && (
+                            <p className="mt-1 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                              {formatCardTerminalDetailsInline(p.cardDetails, lang)}
+                            </p>
+                          )}
 
                           {p.notes && (
                             <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
@@ -1226,6 +1261,25 @@ export function CustomerDetailModal({
           }));
           setError('');
           setActiveTransferModalMethod(null);
+        }}
+      />
+
+      <CardPaymentModal
+        isOpen={cardModalOpen}
+        lang={lang}
+        amountDisplay={editingPurchase ? liveLineTotalDisplay : draftCartTotalDisplay}
+        currency={currency}
+        tpeProvider={shopSettings?.tpeProvider}
+        tpeReaderId={shopSettings?.tpeReaderId}
+        tpeReaderLabel={shopSettings?.tpeReaderLabel}
+        tpeCurrency={shopSettings?.tpeCurrency}
+        tpeSerialBaudRate={shopSettings?.tpeSerialBaudRate}
+        initialDetails={cardDetails}
+        onClose={() => setCardModalOpen(false)}
+        onSave={(details) => {
+          setCardDetails(details);
+          setError('');
+          setCardModalOpen(false);
         }}
       />
     </div>

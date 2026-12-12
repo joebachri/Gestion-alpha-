@@ -15,7 +15,10 @@ import type {
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { saveOrShareBlob } from './download';
-import { formatPaymentTransferDetailsInline } from './paymentDetails';
+import {
+  formatCardTerminalDetailsInline,
+  formatPaymentTransferDetailsInline,
+} from './paymentDetails';
 
 export interface PrintableKpi {
   label: string;
@@ -123,16 +126,26 @@ function formatPaymentSummary(inv: PosInvoice, lang: Language, currency: string)
     return inv.paymentBreakdown
       .filter((p) => (Number(p.amount) || 0) > 0)
       .map((p) => {
-        const extra = p.transferDetails
-          ? ` (${formatPaymentTransferDetailsInline(p.transferDetails, lang)})`
-          : '';
+        const extraParts: string[] = [];
+        if (p.transferDetails) {
+          extraParts.push(formatPaymentTransferDetailsInline(p.transferDetails, lang));
+        }
+        if (p.cardDetails) {
+          extraParts.push(formatCardTerminalDetailsInline(p.cardDetails, lang));
+        }
+        const extra = extraParts.length ? ` (${extraParts.join(' · ')})` : '';
         return `${paymentLabel(p.method, lang)}: ${formatCurrency(p.amount, currency, lang)}${extra}`;
       })
       .join(' + ');
   }
-  const extra = inv.paymentDetails
-    ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
-    : '';
+  const extraParts: string[] = [];
+  if (inv.paymentDetails) {
+    extraParts.push(formatPaymentTransferDetailsInline(inv.paymentDetails, lang));
+  }
+  if (inv.cardDetails) {
+    extraParts.push(formatCardTerminalDetailsInline(inv.cardDetails, lang));
+  }
+  const extra = extraParts.length ? ` (${extraParts.join(' · ')})` : '';
   return `${paymentLabel(inv.paymentMethod, lang)}${extra}`;
 }
 
@@ -153,14 +166,21 @@ function formatPaymentBelowTableLines(inv: PosInvoice, lang: Language, currency:
       if (p.transferDetails) {
         lines.push(`  (${formatPaymentTransferDetailsInline(p.transferDetails, lang)})`);
       }
+      if (p.cardDetails) {
+        lines.push(`  (${formatCardTerminalDetailsInline(p.cardDetails, lang)})`);
+      }
     }
     return lines;
   }
   const method = splits.length === 1 ? splits[0].method : inv.paymentMethod;
   const details = splits[0]?.transferDetails || inv.paymentDetails;
+  const cardDetails = splits[0]?.cardDetails || inv.cardDetails;
   const lines = [`${prefix} : ${paymentLabel(method, lang)} ........ ${formatCurrency(inv.totalPrice, currency, lang)}`];
   if (details) {
     lines.push(formatPaymentTransferDetailsInline(details, lang));
+  }
+  if (cardDetails) {
+    lines.push(formatCardTerminalDetailsInline(cardDetails, lang));
   }
   return lines;
 }

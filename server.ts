@@ -228,6 +228,7 @@ interface SalesInvoiceRow {
   payment_method: string;
   payment_breakdown_json: string;
   payment_details_json?: string;
+  card_details_json?: string;
   converted_credit_slip_ids_json?: string;
   sale_date: string;
   notes: string;
@@ -1217,6 +1218,9 @@ if (!salesInvoiceTableColumns.includes('converted_credit_slip_ids_json')) {
 if (!salesInvoiceTableColumns.includes('payment_details_json')) {
   db.exec("ALTER TABLE sales_invoices ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
 }
+if (!salesInvoiceTableColumns.includes('card_details_json')) {
+  db.exec("ALTER TABLE sales_invoices ADD COLUMN card_details_json TEXT NOT NULL DEFAULT ''");
+}
 
 const customerTableColumns = (
   db.prepare('PRAGMA table_info(customers)').all() as Array<{ name: string }>
@@ -1272,6 +1276,9 @@ if (!customerPurchaseColumns.includes('credit_amount')) {
 }
 if (!customerPurchaseColumns.includes('payment_details_json')) {
   db.exec("ALTER TABLE customer_purchases ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
+}
+if (!customerPurchaseColumns.includes('card_details_json')) {
+  db.exec("ALTER TABLE customer_purchases ADD COLUMN card_details_json TEXT NOT NULL DEFAULT ''");
 }
 
 const supplierPurchaseColumns = (
@@ -2338,6 +2345,7 @@ interface CustomerPurchaseRow {
   purchase_date: string;
   payment_method: string;
   payment_details_json?: string;
+  card_details_json?: string;
   notes: string;
   created_at: string;
   created_by_user_id?: string;
@@ -3238,10 +3246,116 @@ function parsePaymentDetailsJson(rawJson: string | undefined, fallbackMethod?: s
   }
 }
 
+const VALID_SERVER_CARD_STATUSES = new Set(['accepted', 'declined', 'pending', 'cancelled']);
+const VALID_SERVER_CARD_BRANDS = new Set([
+  'visa',
+  'mastercard',
+  'cb',
+  'amex',
+  'maestro',
+  'discover',
+  'diners',
+  'unionpay',
+  'other',
+]);
+const VALID_SERVER_TPE_PROVIDERS = new Set([
+  'manual_tpe',
+  'stripe_terminal',
+  'sumup_cloud',
+  'square_terminal',
+  'concert_serial',
+  'concert_local',
+]);
+
+function normalizeServerCardBrand(raw: unknown): string {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  if (!s) return 'other';
+  if (s.includes('visa')) return 'visa';
+  if (s.includes('mastercard') || s === 'mc' || s.includes('eurocard')) return 'mastercard';
+  if (s === 'cb' || s.includes('cartesbancaires') || s.includes('cartebancaire')) return 'cb';
+  if (s.includes('amex') || s.includes('americanexpress')) return 'amex';
+  if (s.includes('maestro')) return 'maestro';
+  if (s.includes('discover')) return 'discover';
+  if (s.includes('diners')) return 'diners';
+  if (s.includes('unionpay')) return 'unionpay';
+  if (VALID_SERVER_CARD_BRANDS.has(s)) return s;
+  return 'other';
+}
+
+function formatServerMaskedLast4(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 4) return '';
+  return `**** ${digits.slice(-4)}`;
+}
+
+function sanitizeServerCardDetails(raw: unknown): {
+  status: string;
+  authorizationCode: string;
+  transactionReference: string;
+  cardBrand: string;
+  cardBrandLabel?: string;
+  maskedPanLast4: string;
+  terminalId?: string;
+  provider?: string;
+  aid?: string;
+  capturedAt?: string;
+} | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const statusRaw = typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : 'accepted';
+  const status = VALID_SERVER_CARD_STATUSES.has(statusRaw) ? statusRaw : 'accepted';
+  const authorizationCode =
+    typeof obj.authorizationCode === 'string'
+      ? obj.authorizationCode.trim().toUpperCase().slice(0, 64)
+      : '';
+  const transactionReference =
+    typeof obj.transactionReference === 'string'
+      ? obj.transactionReference.trim().slice(0, 120)
+      : '';
+  const cardBrand = normalizeServerCardBrand(obj.cardBrand || obj.cardBrandLabel);
+  const cardBrandLabel =
+    typeof obj.cardBrandLabel === 'string' ? obj.cardBrandLabel.trim().slice(0, 40) : '';
+  const maskedPanLast4 = formatServerMaskedLast4(obj.maskedPanLast4);
+  const terminalId =
+    typeof obj.terminalId === 'string' ? obj.terminalId.trim().slice(0, 64) : '';
+  const providerRaw = typeof obj.provider === 'string' ? obj.provider.trim() : '';
+  const provider = VALID_SERVER_TPE_PROVIDERS.has(providerRaw) ? providerRaw : '';
+  const aid = typeof obj.aid === 'string' ? obj.aid.trim().toUpperCase().slice(0, 32) : '';
+  const capturedAt =
+    typeof obj.capturedAt === 'string' ? obj.capturedAt.trim().slice(0, 40) : '';
+
+  if (!authorizationCode && !transactionReference && !maskedPanLast4) return undefined;
+  return {
+    status,
+    authorizationCode,
+    transactionReference,
+    cardBrand,
+    ...(cardBrandLabel ? { cardBrandLabel } : {}),
+    maskedPanLast4,
+    ...(terminalId ? { terminalId } : {}),
+    ...(provider ? { provider } : {}),
+    ...(aid ? { aid } : {}),
+    ...(capturedAt ? { capturedAt } : {}),
+  };
+}
+
+function parseCardDetailsJson(rawJson: string | undefined) {
+  if (!rawJson || !rawJson.trim().startsWith('{')) return undefined;
+  try {
+    return sanitizeServerCardDetails(JSON.parse(rawJson));
+  } catch {
+    return undefined;
+  }
+}
+
 function parsePaymentBreakdownJson(rawJson: string | undefined): Array<{
   method: string;
   amount: number;
   transferDetails?: ReturnType<typeof sanitizeServerPaymentDetails>;
+  cardDetails?: ReturnType<typeof sanitizeServerCardDetails>;
 }> {
   if (!rawJson || !rawJson.trim().startsWith('[')) return [];
   try {
@@ -3252,10 +3366,12 @@ function parsePaymentBreakdownJson(rawJson: string | undefined): Array<{
       .map((x) => {
         const method = String(x.method);
         const transferDetails = sanitizeServerPaymentDetails(x.transferDetails, method);
+        const cardDetails = method === 'card' ? sanitizeServerCardDetails(x.cardDetails) : undefined;
         return {
           method,
           amount: Math.round(Number(x.amount) * 100) / 100,
           ...(transferDetails ? { transferDetails } : {}),
+          ...(cardDetails ? { cardDetails } : {}),
         };
       });
   } catch {
@@ -3319,6 +3435,7 @@ function mapSalesInvoiceRow(row: SalesInvoiceRow) {
     paymentMethod: row.payment_method || 'cash',
     paymentBreakdown: parsePaymentBreakdownJson(row.payment_breakdown_json),
     paymentDetails: parsePaymentDetailsJson(row.payment_details_json, row.payment_method),
+    cardDetails: parseCardDetailsJson(row.card_details_json),
     convertedCreditSlipIds: parseStringArrayJson(row.converted_credit_slip_ids_json),
     saleDate: row.sale_date,
     notes: row.notes || '',
@@ -3954,6 +4071,7 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
       purchaseDate: p.purchase_date,
       paymentMethod: p.payment_method || 'cash',
       paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
+      cardDetails: parseCardDetailsJson(p.card_details_json),
       notes: p.notes || '',
       createdAt: p.created_at,
       createdByUserId: p.created_by_user_id || '',
@@ -5113,7 +5231,13 @@ async function startServer() {
       }
       return Boolean(perms.canDeleteRecords);
     }
-    if (method === 'POST' && (routePath === '/pos/sales' || routePath === '/pos/bl-sequence')) {
+    if (
+      method === 'POST' &&
+      (routePath === '/pos/sales' ||
+        routePath === '/pos/bl-sequence' ||
+        routePath === '/tpe/charge' ||
+        routePath === '/tpe/cancel')
+    ) {
       return Boolean(perms.canCreateSales);
     }
     if (
@@ -8588,8 +8712,14 @@ Fichiers generes :
       customerAddress?: string;
       customerPhone?: string;
       paymentMethod?: string;
-      paymentBreakdown?: Array<{ method?: string; amount?: number; transferDetails?: unknown }>;
+      paymentBreakdown?: Array<{
+        method?: string;
+        amount?: number;
+        transferDetails?: unknown;
+        cardDetails?: unknown;
+      }>;
       paymentDetails?: unknown;
+      cardDetails?: unknown;
       paymentInstruments?: Array<{
         instrumentType?: string;
         holderName?: string;
@@ -8705,10 +8835,12 @@ Fichiers generes :
           .map((entry) => {
             const m = String(entry.method);
             const td = sanitizeServerPaymentDetails(entry.transferDetails, m);
+            const cd = m === 'card' ? sanitizeServerCardDetails(entry.cardDetails) : undefined;
             return {
               method: m,
               amount: Math.round(Number(entry.amount) * 100) / 100,
               ...(td ? { transferDetails: td } : {}),
+              ...(cd ? { cardDetails: cd } : {}),
             };
           })
       : [];
@@ -8716,6 +8848,10 @@ Fichiers generes :
       sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod) ||
       cleanBreakdown.find((b) => b.transferDetails)?.transferDetails;
     const paymentDetailsJson = sanitizedPaymentDetails ? JSON.stringify(sanitizedPaymentDetails) : '';
+    const sanitizedCardDetails =
+      sanitizeServerCardDetails(body.cardDetails) ||
+      cleanBreakdown.find((b) => b.cardDetails)?.cardDetails;
+    const cardDetailsJson = sanitizedCardDetails ? JSON.stringify(sanitizedCardDetails) : '';
 
     let customerId = typeof body.customerId === 'string' ? body.customerId.trim() : '';
     let customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
@@ -8821,8 +8957,8 @@ Fichiers generes :
           db.prepare(
             `INSERT INTO customer_purchases (
               id, customer_id, product_id, product_code, product_name,
-              quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, notes, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, card_details_json, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             cpId,
             customerId,
@@ -8836,6 +8972,7 @@ Fichiers generes :
             saleDate,
             paymentMethod,
             paymentDetailsJson,
+            cardDetailsJson,
             notes ? `${invoiceNumber} · ${notes}` : invoiceNumber,
             now
           );
@@ -8873,8 +9010,8 @@ Fichiers generes :
           category, warehouse_id, warehouse_name, items_json,
           customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, payment_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)`
+          payment_method, payment_breakdown_json, payment_details_json, card_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)`
       ).run(
         invoiceId,
         invoiceNumber,
@@ -8898,6 +9035,7 @@ Fichiers generes :
         paymentMethod,
         JSON.stringify(finalBreakdown),
         paymentDetailsJson,
+        cardDetailsJson,
         saleDate,
         notes,
         now
@@ -8918,6 +9056,680 @@ Fichiers generes :
       summary: getInventorySummary(),
       nextBlSeq: getNextBlSeq(),
     });
+  });
+
+  // --- Western Market TPE (POS Payment Terminal) Connectors ---
+  const mapStripeBrand = (raw: string | undefined): string => {
+    const b = String(raw || '').toLowerCase();
+    if (b === 'cartes_bancaires') return 'cb';
+    if (b === 'visa' || b === 'mastercard' || b === 'amex' || b === 'discover' || b === 'diners' || b === 'unionpay') {
+      return b;
+    }
+    return normalizeServerCardBrand(b);
+  };
+
+  const getSquareApiBase = (): string => {
+    const env = (process.env.SQUARE_ENVIRONMENT || 'production').trim().toLowerCase();
+    return env === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
+  };
+
+  const tpeSessionContext = new Map<string, {
+    provider: string;
+    readerId: string;
+    currency: string;
+    amountMinor: number;
+    clientTxId?: string;
+    createdAt: number;
+  }>();
+
+  const buildTpeProviderStatus = () => ({
+    stripeTerminal: {
+      configured: Boolean((process.env.STRIPE_SECRET_KEY || '').trim()),
+      defaultReaderIdSet: Boolean((process.env.STRIPE_TERMINAL_READER_ID || '').trim()),
+    },
+    sumupCloud: {
+      configured: Boolean((process.env.SUMUP_API_KEY || '').trim() && (process.env.SUMUP_MERCHANT_CODE || '').trim()),
+      merchantCodeSet: Boolean((process.env.SUMUP_MERCHANT_CODE || '').trim()),
+      defaultReaderIdSet: Boolean((process.env.SUMUP_READER_ID || '').trim()),
+    },
+    squareTerminal: {
+      configured: Boolean((process.env.SQUARE_ACCESS_TOKEN || '').trim()),
+      defaultDeviceIdSet: Boolean((process.env.SQUARE_TERMINAL_DEVICE_ID || '').trim()),
+      environment: (process.env.SQUARE_ENVIRONMENT || 'production').trim().toLowerCase() === 'sandbox' ? 'sandbox' : 'production',
+    },
+    concertLocal: {
+      configured: Boolean((process.env.TPE_CONCERT_HOST || '').trim()),
+    },
+  });
+
+  app.get('/api/tpe/status', (_req: Request, res: Response) => {
+    res.json(buildTpeProviderStatus());
+  });
+
+  app.get('/api/tpe/readers', async (req: Request, res: Response) => {
+    const provider = String(req.query.provider || '').trim();
+    try {
+      if (provider === 'stripe_terminal') {
+        const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+        if (!stripeKey) {
+          res.status(400).json({ error: 'STRIPE_NOT_CONFIGURED' });
+          return;
+        }
+        const apiRes = await fetch('https://api.stripe.com/v1/terminal/readers?limit=20', {
+          headers: { Authorization: `Bearer ${stripeKey}` },
+        });
+        const data = (await apiRes.json()) as {
+          data?: Array<{ id: string; label?: string; device_type?: string; serial_number?: string; status?: string }>;
+          error?: { message?: string };
+        };
+        if (!apiRes.ok) {
+          res.status(502).json({ error: 'STRIPE_API_ERROR', message: data.error?.message || 'Stripe error' });
+          return;
+        }
+        const readers = (data.data || []).map((r) => ({
+          id: r.id,
+          label: r.label || r.serial_number || r.id,
+          provider: 'stripe_terminal',
+          status: r.status || 'unknown',
+          deviceType: r.device_type || '',
+          serialNumber: r.serial_number || '',
+        }));
+        res.json({ readers });
+        return;
+      }
+
+      if (provider === 'sumup_cloud') {
+        const apiKey = (process.env.SUMUP_API_KEY || '').trim();
+        const merchantCode = (process.env.SUMUP_MERCHANT_CODE || '').trim();
+        if (!apiKey || !merchantCode) {
+          res.status(400).json({ error: 'SUMUP_NOT_CONFIGURED' });
+          return;
+        }
+        const apiRes = await fetch(
+          `https://api.sumup.com/v0.1/merchants/${encodeURIComponent(merchantCode)}/readers`,
+          { headers: { Authorization: `Bearer ${apiKey}` } }
+        );
+        const data = (await apiRes.json()) as {
+          items?: Array<{ id: string; name?: string; status?: string; device?: { identifier?: string; model?: string } }>;
+          message?: string;
+        };
+        if (!apiRes.ok) {
+          res.status(502).json({ error: 'SUMUP_API_ERROR', message: data.message || 'SumUp error' });
+          return;
+        }
+        const readers = (data.items || []).map((r) => ({
+          id: r.id,
+          label: r.name || r.device?.model || r.id,
+          provider: 'sumup_cloud',
+          status: r.status || 'unknown',
+          deviceType: r.device?.model || '',
+          serialNumber: r.device?.identifier || '',
+        }));
+        res.json({ readers });
+        return;
+      }
+
+      if (provider === 'square_terminal') {
+        const token = (process.env.SQUARE_ACCESS_TOKEN || '').trim();
+        if (!token) {
+          res.status(400).json({ error: 'SQUARE_NOT_CONFIGURED' });
+          return;
+        }
+        const apiRes = await fetch(`${getSquareApiBase()}/v2/devices?limit=25`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Square-Version': '2024-10-17',
+          },
+        });
+        const data = (await apiRes.json()) as {
+          devices?: Array<{ id: string; attributes?: { name?: string; model?: string; serial_number?: string }; status?: { category?: string } }>;
+          errors?: Array<{ detail?: string }>;
+        };
+        if (!apiRes.ok) {
+          res.status(502).json({ error: 'SQUARE_API_ERROR', message: data.errors?.[0]?.detail || 'Square error' });
+          return;
+        }
+        const readers = (data.devices || []).map((d) => ({
+          id: d.id,
+          label: d.attributes?.name || d.attributes?.model || d.id,
+          provider: 'square_terminal',
+          status: d.status?.category || 'unknown',
+          deviceType: d.attributes?.model || '',
+          serialNumber: d.attributes?.serial_number || '',
+        }));
+        res.json({ readers });
+        return;
+      }
+
+      if (provider === 'concert_local') {
+        const host = (process.env.TPE_CONCERT_HOST || '').trim();
+        const port = Number(process.env.TPE_CONCERT_PORT || 8888);
+        res.json({
+          readers: host
+            ? [{ id: `${host}:${port}`, label: `Concert TCP (${host}:${port})`, provider: 'concert_local', status: 'configured' }]
+            : [],
+        });
+        return;
+      }
+
+      res.json({ readers: [] });
+    } catch (err) {
+      res.status(502).json({
+        error: 'TPE_READERS_NETWORK_ERROR',
+        message: err instanceof Error ? err.message : 'TPE readers error',
+      });
+    }
+  });
+
+  app.post('/api/tpe/charge', async (req: Request, res: Response) => {
+    const body = req.body as {
+      provider?: string;
+      amountDisplay?: number;
+      currency?: string;
+      readerId?: string;
+      reference?: string;
+      description?: string;
+    };
+    const provider = String(body?.provider || '').trim();
+    const amountNum = Number(body?.amountDisplay);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      res.status(400).json({ error: 'INVALID_AMOUNT' });
+      return;
+    }
+    const amountMinor = Math.max(1, Math.round(amountNum * 100));
+    const currencyUpper = String(body?.currency || 'EUR').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'EUR';
+    const currencyLower = currencyUpper.toLowerCase();
+    const description = String(body?.description || 'Vente Antiquités').trim().slice(0, 120);
+    const reference = String(body?.reference || `BL-${Date.now()}`).trim().slice(0, 64);
+
+    try {
+      if (provider === 'stripe_terminal') {
+        const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+        const readerId = String(body?.readerId || process.env.STRIPE_TERMINAL_READER_ID || '').trim();
+        if (!stripeKey || !readerId) {
+          res.status(400).json({ error: 'STRIPE_TERMINAL_NOT_CONFIGURED' });
+          return;
+        }
+        const piBody = new URLSearchParams({
+          amount: String(amountMinor),
+          currency: currencyLower,
+          'payment_method_types[]': 'card_present',
+          capture_method: 'automatic',
+          description,
+          'metadata[bl_ref]': reference,
+        });
+        const piRes = await fetch('https://api.stripe.com/v1/payment_intents', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: piBody.toString(),
+        });
+        const piData = (await piRes.json()) as { id?: string; error?: { message?: string } };
+        if (!piRes.ok || !piData.id) {
+          res.status(502).json({ error: 'STRIPE_PI_FAILED', message: piData.error?.message || 'PaymentIntent failed' });
+          return;
+        }
+        const procRes = await fetch(
+          `https://api.stripe.com/v1/terminal/readers/${encodeURIComponent(readerId)}/process_payment_intent`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${stripeKey}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams({ payment_intent: piData.id }).toString(),
+          }
+        );
+        const procData = (await procRes.json()) as { error?: { message?: string } };
+        if (!procRes.ok) {
+          res.status(502).json({ error: 'STRIPE_READER_FAILED', message: procData.error?.message || 'Reader dispatch failed' });
+          return;
+        }
+        tpeSessionContext.set(piData.id, {
+          provider: 'stripe_terminal',
+          readerId,
+          currency: currencyUpper,
+          amountMinor,
+          createdAt: Date.now(),
+        });
+        res.json({ sessionId: piData.id, provider: 'stripe_terminal', readerId, status: 'pending' });
+        return;
+      }
+
+      if (provider === 'sumup_cloud') {
+        const apiKey = (process.env.SUMUP_API_KEY || '').trim();
+        const merchantCode = (process.env.SUMUP_MERCHANT_CODE || '').trim();
+        const readerId = String(body?.readerId || process.env.SUMUP_READER_ID || '').trim();
+        if (!apiKey || !merchantCode || !readerId) {
+          res.status(400).json({ error: 'SUMUP_TERMINAL_NOT_CONFIGURED' });
+          return;
+        }
+        const sumupRes = await fetch(
+          `https://api.sumup.com/v0.1/merchants/${encodeURIComponent(merchantCode)}/readers/${encodeURIComponent(readerId)}/checkout`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              total_amount: {
+                currency: currencyUpper,
+                minor_unit: 2,
+                value: amountMinor,
+              },
+              description,
+            }),
+          }
+        );
+        const sumupData = (await sumupRes.json()) as {
+          data?: { client_transaction_id?: string };
+          message?: string;
+        };
+        const clientTxId = sumupData.data?.client_transaction_id || `sumup-${crypto.randomUUID()}`;
+        if (!sumupRes.ok) {
+          res.status(502).json({ error: 'SUMUP_CHECKOUT_FAILED', message: sumupData.message || 'SumUp checkout failed' });
+          return;
+        }
+        tpeSessionContext.set(clientTxId, {
+          provider: 'sumup_cloud',
+          readerId,
+          currency: currencyUpper,
+          amountMinor,
+          clientTxId,
+          createdAt: Date.now(),
+        });
+        res.json({ sessionId: clientTxId, provider: 'sumup_cloud', readerId, status: 'pending' });
+        return;
+      }
+
+      if (provider === 'square_terminal') {
+        const token = (process.env.SQUARE_ACCESS_TOKEN || '').trim();
+        const deviceId = String(body?.readerId || process.env.SQUARE_TERMINAL_DEVICE_ID || '').trim();
+        if (!token || !deviceId) {
+          res.status(400).json({ error: 'SQUARE_TERMINAL_NOT_CONFIGURED' });
+          return;
+        }
+        const sqRes = await fetch(`${getSquareApiBase()}/v2/terminals/checkouts`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Square-Version': '2024-10-17',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            idempotency_key: crypto.randomUUID(),
+            checkout: {
+              amount_money: { amount: amountMinor, currency: currencyUpper },
+              reference_id: reference,
+              note: description,
+              device_options: { device_id: deviceId },
+            },
+          }),
+        });
+        const sqData = (await sqRes.json()) as {
+          checkout?: { id?: string; status?: string };
+          errors?: Array<{ detail?: string }>;
+        };
+        if (!sqRes.ok || !sqData.checkout?.id) {
+          res.status(502).json({ error: 'SQUARE_CHECKOUT_FAILED', message: sqData.errors?.[0]?.detail || 'Square checkout failed' });
+          return;
+        }
+        tpeSessionContext.set(sqData.checkout.id, {
+          provider: 'square_terminal',
+          readerId: deviceId,
+          currency: currencyUpper,
+          amountMinor,
+          createdAt: Date.now(),
+        });
+        res.json({ sessionId: sqData.checkout.id, provider: 'square_terminal', readerId: deviceId, status: 'pending' });
+        return;
+      }
+
+      if (provider === 'concert_local') {
+        const host = (process.env.TPE_CONCERT_HOST || '').trim();
+        const port = Math.max(1, Math.min(65535, Number(process.env.TPE_CONCERT_PORT || 8888)));
+        if (!host) {
+          res.status(400).json({ error: 'CONCERT_LOCAL_NOT_CONFIGURED' });
+          return;
+        }
+        const isoCurrMap: Record<string, string> = {
+          EUR: '978',
+          USD: '840',
+          GBP: '826',
+          CAD: '124',
+          CHF: '756',
+          MAD: '504',
+        };
+        const currNum = isoCurrMap[currencyUpper] || '978';
+        const amountStr = String(amountMinor).padStart(8, '0').slice(-8);
+        const payload = `011${amountStr}10${currNum}${'E+'.padEnd(10, ' ')}`;
+        const payloadBuf = Buffer.from(payload, 'ascii');
+        const bodyWithEtx = Buffer.concat([payloadBuf, Buffer.from([0x03])]);
+        let lrc = 0;
+        for (const b of bodyWithEtx) lrc ^= b;
+        const frame = Buffer.concat([Buffer.from([0x02]), bodyWithEtx, Buffer.from([lrc & 0xff])]);
+
+        const rawReply = await new Promise<Buffer>((resolve, reject) => {
+          const socket = net.createConnection({ host, port });
+          const chunks: Buffer[] = [];
+          let settled = false;
+          const finish = (err?: Error) => {
+            if (settled) return;
+            settled = true;
+            try {
+              socket.destroy();
+            } catch {
+              // ignore
+            }
+            if (err) reject(err);
+            else resolve(Buffer.concat(chunks));
+          };
+          socket.setTimeout(90_000, () => finish(new Error('TPE_CONCERT_TIMEOUT')));
+          socket.on('error', (e) => finish(e));
+          socket.on('connect', () => {
+            socket.write(Buffer.from([0x05]));
+            socket.write(frame);
+          });
+          socket.on('data', (chunk) => {
+            chunks.push(chunk);
+            const all = Buffer.concat(chunks);
+            const etxIdx = all.lastIndexOf(0x03);
+            if (etxIdx >= 0 && all.length >= etxIdx + 2) {
+              socket.write(Buffer.from([0x06]));
+              finish();
+            }
+          });
+          socket.on('end', () => finish());
+        });
+
+        const stxIdx = rawReply.indexOf(0x02);
+        const etxIdx = rawReply.lastIndexOf(0x03);
+        const bodySlice = stxIdx >= 0 && etxIdx > stxIdx ? rawReply.subarray(stxIdx + 1, etxIdx) : rawReply;
+        const bodyText = bodySlice.toString('ascii');
+        const statusChar = bodyText.length >= 3 ? bodyText.charAt(2) : '';
+        const status = statusChar === '0' ? 'accepted' : statusChar === '7' ? 'cancelled' : 'declined';
+        const authMatch = bodyText.match(/(?:AUTH|AUT|NA|APPR)[=:\s]*([A-Z0-9]{4,16})/i);
+        const refMatch = bodyText.match(/(?:REF|TXN|TRN|NUM)[=:\s]*([A-Z0-9\-_]{4,40})/i);
+        const panMatch = bodyText.match(/(?:PAN|MASK|CARD|CARTE)[=:\s]*[*Xx.\s-]*(\d{4})/i);
+        const brandMatch = bodyText.match(/(VISA|MASTERCARD|CB|CARTES\s*BANCAIRES|AMEX|MAESTRO|DISCOVER)/i);
+        const aidMatch = bodyText.match(/(?:AID)[=:\s]*(A[0-9A-F]{8,24})/i);
+        const cardDetails = sanitizeServerCardDetails({
+          status,
+          authorizationCode: authMatch?.[1] || '',
+          transactionReference: refMatch?.[1] || `CONCERT-${Date.now()}`,
+          cardBrand: brandMatch?.[1] || 'other',
+          maskedPanLast4: panMatch?.[1] || '',
+          terminalId: `${host}:${port}`,
+          provider: 'concert_local',
+          aid: aidMatch?.[1] || '',
+          capturedAt: new Date().toISOString(),
+        });
+        res.json({
+          sessionId: `concert-${Date.now()}`,
+          provider: 'concert_local',
+          readerId: `${host}:${port}`,
+          status,
+          ...(cardDetails ? { cardDetails } : {}),
+        });
+        return;
+      }
+
+      res.status(400).json({ error: 'UNSUPPORTED_TPE_PROVIDER' });
+    } catch (err) {
+      res.status(502).json({
+        error: 'TPE_CHARGE_ERROR',
+        message: err instanceof Error ? err.message : 'TPE error',
+      });
+    }
+  });
+
+  app.get('/api/tpe/charge/:sessionId', async (req: Request, res: Response) => {
+    const sessionId = String(req.params.sessionId || '').trim();
+    const ctx = tpeSessionContext.get(sessionId);
+    const provider = String(req.query.provider || ctx?.provider || '').trim();
+    const readerId = String(req.query.readerId || ctx?.readerId || '').trim();
+
+    try {
+      if (provider === 'stripe_terminal') {
+        const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+        if (!stripeKey) {
+          res.status(400).json({ error: 'STRIPE_NOT_CONFIGURED' });
+          return;
+        }
+        const piRes = await fetch(
+          `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(sessionId)}?expand[]=latest_charge`,
+          { headers: { Authorization: `Bearer ${stripeKey}` } }
+        );
+        const pi = (await piRes.json()) as {
+          id?: string;
+          status?: string;
+          last_payment_error?: { message?: string };
+          latest_charge?: {
+            id?: string;
+            payment_method_details?: {
+              card_present?: {
+                brand?: string;
+                last4?: string;
+                receipt?: { authorization_code?: string; application_preferred_name?: string; dedicated_file_name?: string };
+              };
+            };
+          };
+        };
+        if (!piRes.ok) {
+          res.status(502).json({ error: 'STRIPE_POLL_ERROR' });
+          return;
+        }
+        if (pi.status === 'succeeded') {
+          const cp = pi.latest_charge?.payment_method_details?.card_present;
+          const cardDetails = sanitizeServerCardDetails({
+            status: 'accepted',
+            authorizationCode: cp?.receipt?.authorization_code || pi.latest_charge?.id?.slice(-8).toUpperCase() || 'APPROVED',
+            transactionReference: pi.latest_charge?.id || pi.id || sessionId,
+            cardBrand: mapStripeBrand(cp?.brand),
+            maskedPanLast4: cp?.last4 || '',
+            terminalId: readerId,
+            provider: 'stripe_terminal',
+            aid: cp?.receipt?.dedicated_file_name || '',
+            capturedAt: new Date().toISOString(),
+          });
+          res.json({ sessionId, status: 'accepted', cardDetails });
+          return;
+        }
+        if (pi.status === 'canceled') {
+          res.json({ sessionId, status: 'cancelled' });
+          return;
+        }
+        if (pi.last_payment_error) {
+          res.json({ sessionId, status: 'declined', message: pi.last_payment_error.message || '' });
+          return;
+        }
+        res.json({ sessionId, status: 'pending' });
+        return;
+      }
+
+      if (provider === 'sumup_cloud') {
+        const apiKey = (process.env.SUMUP_API_KEY || '').trim();
+        const merchantCode = (process.env.SUMUP_MERCHANT_CODE || '').trim();
+        if (!apiKey || !merchantCode) {
+          res.status(400).json({ error: 'SUMUP_NOT_CONFIGURED' });
+          return;
+        }
+        const txRes = await fetch(
+          `https://api.sumup.com/v0.1/me/transactions?client_transaction_id=${encodeURIComponent(sessionId)}`,
+          { headers: { Authorization: `Bearer ${apiKey}` } }
+        );
+        if (txRes.ok) {
+          const tx = (await txRes.json()) as {
+            status?: string;
+            transaction_code?: string;
+            auth_code?: string;
+            card?: { last_4_digits?: string; type?: string };
+          };
+          const st = String(tx.status || '').toUpperCase();
+          if (st === 'SUCCESSFUL') {
+            const cardDetails = sanitizeServerCardDetails({
+              status: 'accepted',
+              authorizationCode: tx.auth_code || tx.transaction_code || 'APPROVED',
+              transactionReference: tx.transaction_code || sessionId,
+              cardBrand: normalizeServerCardBrand(tx.card?.type),
+              maskedPanLast4: tx.card?.last_4_digits || '',
+              terminalId: readerId,
+              provider: 'sumup_cloud',
+              capturedAt: new Date().toISOString(),
+            });
+            res.json({ sessionId, status: 'accepted', cardDetails });
+            return;
+          }
+          if (st === 'FAILED') {
+            res.json({ sessionId, status: 'declined' });
+            return;
+          }
+          if (st === 'CANCELLED') {
+            res.json({ sessionId, status: 'cancelled' });
+            return;
+          }
+        }
+        if (readerId) {
+          const statusRes = await fetch(
+            `https://api.sumup.com/v0.1/merchants/${encodeURIComponent(merchantCode)}/readers/${encodeURIComponent(readerId)}/status`,
+            { headers: { Authorization: `Bearer ${apiKey}` } }
+          );
+          if (statusRes.ok) {
+            const stData = (await statusRes.json()) as { data?: { state?: string } };
+            if (stData.data?.state === 'IDLE') {
+              res.json({ sessionId, status: 'pending' });
+              return;
+            }
+          }
+        }
+        res.json({ sessionId, status: 'pending' });
+        return;
+      }
+
+      if (provider === 'square_terminal') {
+        const token = (process.env.SQUARE_ACCESS_TOKEN || '').trim();
+        if (!token) {
+          res.status(400).json({ error: 'SQUARE_NOT_CONFIGURED' });
+          return;
+        }
+        const sqRes = await fetch(
+          `${getSquareApiBase()}/v2/terminals/checkouts/${encodeURIComponent(sessionId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Square-Version': '2024-10-17',
+            },
+          }
+        );
+        const sqData = (await sqRes.json()) as {
+          checkout?: { status?: string; payment_ids?: string[]; cancel_reason?: string };
+        };
+        if (!sqRes.ok || !sqData.checkout) {
+          res.status(502).json({ error: 'SQUARE_POLL_ERROR' });
+          return;
+        }
+        const st = sqData.checkout.status || 'PENDING';
+        if (st === 'COMPLETED' && sqData.checkout.payment_ids?.[0]) {
+          const payId = sqData.checkout.payment_ids[0];
+          const pRes = await fetch(`${getSquareApiBase()}/v2/payments/${encodeURIComponent(payId)}`, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Square-Version': '2024-10-17',
+            },
+          });
+          const pData = (await pRes.json()) as {
+            payment?: {
+              id?: string;
+              reference_id?: string;
+              card_details?: {
+                auth_result_code?: string;
+                card?: { card_brand?: string; last_4?: string };
+              };
+            };
+          };
+          const pay = pData.payment;
+          const cardDetails = sanitizeServerCardDetails({
+            status: 'accepted',
+            authorizationCode: pay?.card_details?.auth_result_code || payId.slice(-8).toUpperCase(),
+            transactionReference: pay?.id || pay?.reference_id || sessionId,
+            cardBrand: normalizeServerCardBrand(pay?.card_details?.card?.card_brand),
+            maskedPanLast4: pay?.card_details?.card?.last_4 || '',
+            terminalId: readerId,
+            provider: 'square_terminal',
+            capturedAt: new Date().toISOString(),
+          });
+          res.json({ sessionId, status: 'accepted', cardDetails });
+          return;
+        }
+        if (st === 'CANCELED' || st === 'CANCEL_REQUESTED') {
+          res.json({ sessionId, status: 'cancelled' });
+          return;
+        }
+        res.json({ sessionId, status: 'pending' });
+        return;
+      }
+
+      res.status(400).json({ error: 'UNSUPPORTED_TPE_PROVIDER' });
+    } catch (err) {
+      res.status(502).json({
+        error: 'TPE_POLL_NETWORK_ERROR',
+        message: err instanceof Error ? err.message : 'Poll error',
+      });
+    }
+  });
+
+  app.post('/api/tpe/cancel', async (req: Request, res: Response) => {
+    const body = req.body as { sessionId?: string; provider?: string; readerId?: string };
+    const sessionId = String(body?.sessionId || '').trim();
+    const ctx = tpeSessionContext.get(sessionId);
+    const provider = String(body?.provider || ctx?.provider || '').trim();
+    const readerId = String(body?.readerId || ctx?.readerId || '').trim();
+    try {
+      if (provider === 'stripe_terminal') {
+        const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+        if (stripeKey && readerId) {
+          await fetch(
+            `https://api.stripe.com/v1/terminal/readers/${encodeURIComponent(readerId)}/cancel_action`,
+            { method: 'POST', headers: { Authorization: `Bearer ${stripeKey}` } }
+          );
+        }
+        if (stripeKey && sessionId) {
+          await fetch(
+            `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(sessionId)}/cancel`,
+            { method: 'POST', headers: { Authorization: `Bearer ${stripeKey}` } }
+          );
+        }
+      } else if (provider === 'sumup_cloud') {
+        const apiKey = (process.env.SUMUP_API_KEY || '').trim();
+        const merchantCode = (process.env.SUMUP_MERCHANT_CODE || '').trim();
+        if (apiKey && merchantCode && readerId) {
+          await fetch(
+            `https://api.sumup.com/v0.1/merchants/${encodeURIComponent(merchantCode)}/readers/${encodeURIComponent(readerId)}/terminate`,
+            { method: 'POST', headers: { Authorization: `Bearer ${apiKey}` } }
+          );
+        }
+      } else if (provider === 'square_terminal') {
+        const token = (process.env.SQUARE_ACCESS_TOKEN || '').trim();
+        if (token && sessionId) {
+          await fetch(
+            `${getSquareApiBase()}/v2/terminals/checkouts/${encodeURIComponent(sessionId)}/cancel`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Square-Version': '2024-10-17',
+              },
+            }
+          );
+        }
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: false });
+    }
   });
 
   app.post('/api/pos/sales/:invoiceId/convert', (_req: Request, res: Response) => {
@@ -9073,6 +9885,13 @@ Fichiers generes :
       autoBackupEnabled: map.get('auto_backup_enabled') !== '0',
       autoBackupTime: normalizeBackupTime(map.get('auto_backup_time')),
       lastAutoBackupAt: map.get('last_auto_backup_at') ?? '',
+      tpeProvider: (VALID_SERVER_TPE_PROVIDERS.has(map.get('tpe_provider') || '')
+        ? map.get('tpe_provider')
+        : 'manual_tpe') as string,
+      tpeReaderId: map.get('tpe_reader_id') ?? '',
+      tpeReaderLabel: map.get('tpe_reader_label') ?? '',
+      tpeCurrency: map.get('tpe_currency') || 'EUR',
+      tpeSerialBaudRate: Number(map.get('tpe_serial_baud_rate')) === 115200 ? 115200 : 9600,
       adminConfigured: isAdminConfigured(),
       adminRecoveryQuestion: map.get('admin_recovery_question') ?? '',
     };
@@ -9114,6 +9933,11 @@ Fichiers generes :
       autoBackupEnabled?: boolean;
       autoBackupTime?: string;
       lastAutoBackupAt?: string;
+      tpeProvider?: string;
+      tpeReaderId?: string;
+      tpeReaderLabel?: string;
+      tpeCurrency?: string;
+      tpeSerialBaudRate?: number;
     };
     if (typeof body.customLogo === 'string') {
       db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('custom_logo', ?)").run(body.customLogo);
@@ -9246,6 +10070,30 @@ Fichiers generes :
       db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('last_auto_backup_at', ?)").run(
         body.lastAutoBackupAt.trim().slice(0, 64)
       );
+    }
+    if (typeof body.tpeProvider === 'string' && VALID_SERVER_TPE_PROVIDERS.has(body.tpeProvider.trim())) {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('tpe_provider', ?)").run(
+        body.tpeProvider.trim()
+      );
+    }
+    if (typeof body.tpeReaderId === 'string') {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('tpe_reader_id', ?)").run(
+        body.tpeReaderId.trim().slice(0, 120)
+      );
+    }
+    if (typeof body.tpeReaderLabel === 'string') {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('tpe_reader_label', ?)").run(
+        body.tpeReaderLabel.trim().slice(0, 120)
+      );
+    }
+    if (typeof body.tpeCurrency === 'string' && body.tpeCurrency.trim()) {
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('tpe_currency', ?)").run(
+        body.tpeCurrency.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4) || 'EUR'
+      );
+    }
+    if (body.tpeSerialBaudRate !== undefined) {
+      const baud = Number(body.tpeSerialBaudRate) === 115200 ? '115200' : '9600';
+      db.prepare("INSERT OR REPLACE INTO shop_settings (key, value) VALUES ('tpe_serial_baud_rate', ?)").run(baud);
     }
     res.json(buildSettingsPayload());
   });
@@ -9683,8 +10531,8 @@ Fichiers generes :
         `INSERT INTO customer_purchases (
           id, customer_id, product_id, product_code, product_name,
           quantity, unit_price, total_price, credit_amount, purchase_date,
-          payment_method, payment_details_json, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_method, payment_details_json, card_details_json, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertCustomerGallery = db.prepare(
         `INSERT INTO customer_gallery (id, customer_id, title, source, source_url, image_data, created_at)
@@ -9741,6 +10589,10 @@ Fichiers generes :
             (() => {
               const td = sanitizeServerPaymentDetails((cp as { paymentDetails?: unknown }).paymentDetails, safeStr(cp.paymentMethod, 'cash'));
               return td ? JSON.stringify(td) : '';
+            })(),
+            (() => {
+              const cd = sanitizeServerCardDetails((cp as { cardDetails?: unknown }).cardDetails);
+              return cd ? JSON.stringify(cd) : '';
             })(),
             safeStr(cp.notes),
             safeStr(cp.createdAt, now) || now
@@ -9890,14 +10742,17 @@ Fichiers generes :
           warehouse_id, warehouse_name, items_json,
           customer_id, customer_name, customer_address, customer_phone,
           quantity, unit_price, total_price, purchase_price,
-          payment_method, payment_breakdown_json, payment_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          payment_method, payment_breakdown_json, payment_details_json, card_details_json, converted_credit_slip_ids_json, sale_date, notes, print_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inv of payload.salesInvoices || []) {
         if (!inv || typeof inv !== 'object') continue;
         const invDetails = sanitizeServerPaymentDetails(
           (inv as { paymentDetails?: unknown }).paymentDetails,
           safeStr(inv.paymentMethod, 'cash')
+        );
+        const invCardDetails = sanitizeServerCardDetails(
+          (inv as { cardDetails?: unknown }).cardDetails
         );
         insertInvoice.run(
           ensureUnique(usedInvIds, inv.id, 'inv'),
@@ -9922,6 +10777,7 @@ Fichiers generes :
           safeStr(inv.paymentMethod, 'cash') || 'cash',
           JSON.stringify(Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : []),
           invDetails ? JSON.stringify(invDetails) : '',
+          invCardDetails ? JSON.stringify(invCardDetails) : '',
           JSON.stringify(Array.isArray(inv.convertedCreditSlipIds) ? inv.convertedCreditSlipIds : []),
           safeStr(inv.saleDate, now.slice(0, 10)) || now.slice(0, 10),
           safeStr(inv.notes),
@@ -10318,6 +11174,11 @@ Fichiers generes :
         insertSetting.run('auto_backup_enabled', s.autoBackupEnabled !== false ? '1' : '0');
         insertSetting.run('auto_backup_time', normalizeBackupTime(safeStr(s.autoBackupTime)));
         insertSetting.run('last_auto_backup_at', safeStr(s.lastAutoBackupAt));
+        insertSetting.run('tpe_provider', safeStr(s.tpeProvider, 'manual_tpe') || 'manual_tpe');
+        insertSetting.run('tpe_reader_id', safeStr(s.tpeReaderId));
+        insertSetting.run('tpe_reader_label', safeStr(s.tpeReaderLabel));
+        insertSetting.run('tpe_currency', safeStr(s.tpeCurrency, 'EUR') || 'EUR');
+        insertSetting.run('tpe_serial_baud_rate', String(Number(s.tpeSerialBaudRate) === 115200 ? 115200 : 9600));
       }
       insertSetting.run('seeded', '1');
 
@@ -12268,6 +13129,8 @@ Fichiers generes :
         : 'cash';
     const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
     const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
+    const cardDetails = sanitizeServerCardDetails((body as { cardDetails?: unknown }).cardDetails);
+    const cardDetailsJson = cardDetails ? JSON.stringify(cardDetails) : '';
     const creditAmount =
       paymentMethod === 'credit'
         ? totalPrice
@@ -12276,8 +13139,8 @@ Fichiers generes :
     db.prepare(
       `INSERT INTO customer_purchases (
         id, customer_id, product_id, product_code, product_name,
-        quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        quantity, unit_price, total_price, credit_amount, purchase_date, payment_method, payment_details_json, card_details_json, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       customer.id,
@@ -12291,6 +13154,7 @@ Fichiers generes :
       purchaseDate,
       paymentMethod,
       paymentDetailsJson,
+      cardDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
     );
@@ -12360,6 +13224,8 @@ Fichiers generes :
         : existingPurchase.payment_method;
     const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
     const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
+    const cardDetails = sanitizeServerCardDetails((body as { cardDetails?: unknown }).cardDetails);
+    const cardDetailsJson = cardDetails ? JSON.stringify(cardDetails) : '';
     const creditAmount =
       paymentMethod === 'credit'
         ? totalPrice
@@ -12370,7 +13236,7 @@ Fichiers generes :
       `UPDATE customer_purchases SET
         product_id = ?, product_code = ?, product_name = ?,
         quantity = ?, unit_price = ?, total_price = ?, credit_amount = ?,
-        purchase_date = ?, payment_method = ?, payment_details_json = ?, notes = ?
+        purchase_date = ?, payment_method = ?, payment_details_json = ?, card_details_json = ?, notes = ?
        WHERE id = ? AND customer_id = ?`
     ).run(
       typeof body.productId === 'string' ? body.productId.trim() : '',
@@ -12383,6 +13249,7 @@ Fichiers generes :
       purchaseDate,
       paymentMethod,
       paymentDetailsJson,
+      cardDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       req.params.purchaseId,
       req.params.id

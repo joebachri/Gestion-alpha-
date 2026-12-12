@@ -9,6 +9,7 @@ import type {
   BackupAdminSecurity,
   Branch,
   BranchPayload,
+  CardTerminalDetails,
   CashVoucher,
   CashVoucherPayload,
   CreditSlip,
@@ -82,6 +83,7 @@ import type {
   SyncDeletionTombstone,
   SyncEntityCollectionKey,
   SyncMergeStats,
+  TpeProviderKind,
   UserGender,
   UserPermissions,
   Warehouse,
@@ -117,6 +119,7 @@ import { extractPrefixLetter } from './image';
 import { createFullPermissions, normalizeUserPermissions } from './permissions';
 import { populateBilingualProductFields } from './productTranslation';
 import { deriveScryptHex } from './scrypt';
+import { sanitizeCardTerminalDetails, sanitizePaymentTransferDetails } from './paymentDetails';
 import lanternImg from '../assets/images/antique_copper_lantern_1794787509666.jpg';
 import chestImg from '../assets/images/antique_berber_chest_1794787509355.jpg';
 import ceramicImg from '../assets/images/antique_fez_ceramic_1794787509914.jpg';
@@ -1264,6 +1267,31 @@ export async function localGetSettings(): Promise<ShopSettings> {
     STORE_SETTINGS,
     'lastAutoBackupAt'
   );
+  const tpeProvider = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'tpeProvider'
+  );
+  const tpeReaderId = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'tpeReaderId'
+  );
+  const tpeReaderLabel = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'tpeReaderLabel'
+  );
+  const tpeCurrency = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'tpeCurrency'
+  );
+  const tpeSerialBaudRate = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'tpeSerialBaudRate'
+  );
   let savedPrinters: SavedPrinterProfile[] = [];
   if (savedPrintersRaw?.value) {
     try {
@@ -1273,6 +1301,7 @@ export async function localGetSettings(): Promise<ShopSettings> {
       savedPrinters = [];
     }
   }
+  const parsedBaud = Number(tpeSerialBaudRate?.value);
   return {
     customLogo: logo?.value ?? '',
     storeName: storeName?.value ?? '',
@@ -1298,6 +1327,11 @@ export async function localGetSettings(): Promise<ShopSettings> {
     autoBackupEnabled: autoBackupEnabled?.value !== '0',
     autoBackupTime: normalizeBackupTime(autoBackupTime?.value),
     lastAutoBackupAt: lastAutoBackupAt?.value ?? '',
+    tpeProvider: (tpeProvider?.value as TpeProviderKind) || 'manual_tpe',
+    tpeReaderId: tpeReaderId?.value ?? '',
+    tpeReaderLabel: tpeReaderLabel?.value ?? '',
+    tpeCurrency: tpeCurrency?.value || 'EUR',
+    tpeSerialBaudRate: Number.isFinite(parsedBaud) && parsedBaud > 0 ? parsedBaud : 9600,
   };
 }
 
@@ -1436,6 +1470,36 @@ export async function localSaveSettings(settings: ShopSettings): Promise<ShopSet
     await putInStore(db, STORE_SETTINGS, {
       key: 'lastAutoBackupAt',
       value: settings.lastAutoBackupAt.trim().slice(0, 64),
+    });
+  }
+  if (settings.tpeProvider) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'tpeProvider',
+      value: settings.tpeProvider,
+    });
+  }
+  if (typeof settings.tpeReaderId === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'tpeReaderId',
+      value: settings.tpeReaderId.trim().slice(0, 120),
+    });
+  }
+  if (typeof settings.tpeReaderLabel === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'tpeReaderLabel',
+      value: settings.tpeReaderLabel.trim().slice(0, 120),
+    });
+  }
+  if (typeof settings.tpeCurrency === 'string') {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'tpeCurrency',
+      value: settings.tpeCurrency.trim().toUpperCase().slice(0, 10) || 'EUR',
+    });
+  }
+  if (typeof settings.tpeSerialBaudRate === 'number' && Number.isFinite(settings.tpeSerialBaudRate)) {
+    await putInStore(db, STORE_SETTINGS, {
+      key: 'tpeSerialBaudRate',
+      value: String(Math.max(1200, Math.round(settings.tpeSerialBaudRate))),
     });
   }
   return localGetSettings();
@@ -1647,6 +1711,12 @@ export async function localAddPurchase(
     paymentMethod === 'credit'
       ? totalPrice
       : Math.min(totalPrice, Math.max(0, Math.round((Number(payload.creditAmount) || 0) * 100) / 100));
+  const sanitizedPaymentDetails = sanitizePaymentTransferDetails(
+    payload.paymentDetails,
+    paymentMethod
+  );
+  const sanitizedCardDetails =
+    paymentMethod === 'card' ? sanitizeCardTerminalDetails(payload.cardDetails) : undefined;
   const purchase: CustomerPurchase = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
     customerId,
@@ -1659,7 +1729,8 @@ export async function localAddPurchase(
     creditAmount,
     purchaseDate: payload.purchaseDate || now.slice(0, 10),
     paymentMethod,
-    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
+    ...(sanitizedPaymentDetails ? { paymentDetails: sanitizedPaymentDetails } : {}),
+    ...(sanitizedCardDetails ? { cardDetails: sanitizedCardDetails } : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -1689,6 +1760,12 @@ export async function localUpdatePurchase(
     paymentMethod === 'credit'
       ? totalPrice
       : Math.min(totalPrice, Math.max(0, Math.round((Number(payload.creditAmount) || 0) * 100) / 100));
+  const sanitizedPaymentDetails = sanitizePaymentTransferDetails(
+    payload.paymentDetails,
+    paymentMethod
+  );
+  const sanitizedCardDetails =
+    paymentMethod === 'card' ? sanitizeCardTerminalDetails(payload.cardDetails) : undefined;
   const purchases = (existing.purchases || []).map((p) =>
     p.id === purchaseId
       ? {
@@ -1702,7 +1779,8 @@ export async function localUpdatePurchase(
           creditAmount,
           purchaseDate: payload.purchaseDate || p.purchaseDate,
           paymentMethod,
-          paymentDetails: payload.paymentDetails,
+          paymentDetails: sanitizedPaymentDetails,
+          cardDetails: sanitizedCardDetails,
           notes: payload.notes.trim(),
         }
       : p
@@ -2033,11 +2111,26 @@ export async function localListPosSales(): Promise<{
   const db = await openDb();
   await ensureSeeded(db);
   const invoices: PosInvoice[] = (await getAllFromStore<PosInvoice>(db, STORE_INVOICES)).map((inv) => {
+    const cleanBreakdown: PosPaymentSplit[] = Array.isArray(inv.paymentBreakdown)
+      ? inv.paymentBreakdown.map((split) => ({
+          ...split,
+          ...(split.transferDetails
+            ? { transferDetails: sanitizePaymentTransferDetails(split.transferDetails, split.method) }
+            : {}),
+          ...(split.cardDetails
+            ? { cardDetails: sanitizeCardTerminalDetails(split.cardDetails) }
+            : {}),
+        }))
+      : [];
+    const normalizedCardDetails =
+      sanitizeCardTerminalDetails(inv.cardDetails) ||
+      cleanBreakdown.find((b) => b.method === 'card' && b.cardDetails)?.cardDetails;
     return {
       ...inv,
       documentType: 'bl' as const,
       blNumber: inv.blNumber || inv.invoiceNumber,
-      paymentBreakdown: Array.isArray(inv.paymentBreakdown) ? inv.paymentBreakdown : [],
+      paymentBreakdown: cleanBreakdown,
+      ...(normalizedCardDetails ? { cardDetails: normalizedCardDetails } : {}),
       printCount: Number(inv.printCount) || 0,
       items:
         Array.isArray(inv.items) && inv.items.length > 0
@@ -2226,6 +2319,18 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
       }
     }
 
+    const sanitizedTopCardDetails: CardTerminalDetails | undefined =
+      sanitizeCardTerminalDetails(payload.cardDetails) ||
+      (Array.isArray(payload.paymentBreakdown)
+        ? sanitizeCardTerminalDetails(
+            payload.paymentBreakdown.find((b) => b.method === 'card' && b.cardDetails)?.cardDetails
+          )
+        : undefined);
+    const sanitizedTopPaymentDetails = sanitizePaymentTransferDetails(
+      payload.paymentDetails,
+      payMethodForPurchases
+    );
+
     if (customerRecord) {
       newCustomerPurchases.push({
         id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
@@ -2239,6 +2344,8 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
         creditAmount: itemCreditMad,
         purchaseDate: payload.saleDate || now.slice(0, 10),
         paymentMethod: payMethodForPurchases,
+        ...(sanitizedTopPaymentDetails ? { paymentDetails: sanitizedTopPaymentDetails } : {}),
+        ...(sanitizedTopCardDetails ? { cardDetails: sanitizedTopCardDetails } : {}),
         notes: payload.notes ? `${invoiceNumber} · ${payload.notes}` : invoiceNumber,
         createdAt: now,
       });
@@ -2299,10 +2406,27 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
   const totalPurchaseCost = invoiceItems.reduce((s, i) => s + i.purchasePrice * i.quantity, 0);
   const avgPurchaseCost = totalQuantity > 0 ? Math.round((totalPurchaseCost / totalQuantity) * 100) / 100 : 0;
   const payMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
-  const cleanBreakdown: PosPaymentSplit[] =
+  const rawTopCard = sanitizeCardTerminalDetails(payload.cardDetails);
+  const rawTopTransfer = sanitizePaymentTransferDetails(payload.paymentDetails, payMethod);
+  const rawBreakdown: PosPaymentSplit[] =
     Array.isArray(payload.paymentBreakdown) && payload.paymentBreakdown.length > 0
       ? payload.paymentBreakdown.filter((b) => Number(b.amount) > 0)
       : [{ method: payMethod === 'mixed' ? 'cash' : payMethod, amount: grandTotalPrice }];
+  const cleanBreakdown: PosPaymentSplit[] = rawBreakdown.map((b) => {
+    const cleanTransfer = sanitizePaymentTransferDetails(b.transferDetails, b.method);
+    const cleanCard =
+      b.method === 'card'
+        ? sanitizeCardTerminalDetails(b.cardDetails) || rawTopCard
+        : undefined;
+    return {
+      method: b.method,
+      amount: Number(b.amount) || 0,
+      ...(cleanTransfer ? { transferDetails: cleanTransfer } : {}),
+      ...(cleanCard ? { cardDetails: cleanCard } : {}),
+    };
+  });
+  const finalCardDetails =
+    rawTopCard || cleanBreakdown.find((b) => b.method === 'card' && b.cardDetails)?.cardDetails;
 
   const invoice: PosInvoice = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
@@ -2330,7 +2454,8 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
     purchasePrice: avgPurchaseCost,
     paymentMethod: payMethod,
     paymentBreakdown: cleanBreakdown,
-    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
+    ...(rawTopTransfer ? { paymentDetails: rawTopTransfer } : {}),
+    ...(finalCardDetails ? { cardDetails: finalCardDetails } : {}),
     saleDate: payload.saleDate || now.slice(0, 10),
     notes: (payload.notes || '').trim(),
     printCount: 0,

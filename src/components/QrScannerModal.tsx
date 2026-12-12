@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CardTerminalDetails,
   CashAgencyPaymentMethod,
   Customer,
   Language,
@@ -30,13 +31,16 @@ import type {
   Product,
   ProductDigitalFile,
   PurchasePaymentMethod,
+  ShopSettings,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
 import { buildInvoiceReceiptBlob } from '../utils/qr';
 import { saveOrShareBlob } from '../utils/download';
 import {
+  formatCardTerminalDetailsInline,
   formatPaymentTransferDetailsInline,
+  hasCompleteCardTerminalDetails,
   hasCompletePaymentTransferDetails,
   isCashAgencyPaymentMethod,
 } from '../utils/paymentDetails';
@@ -44,6 +48,7 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
 
 export type QrScanMode = 'view' | 'sell' | 'pos_pick';
 
@@ -52,6 +57,7 @@ interface QrScannerModalProps {
   lang: Language;
   currency: string;
   storeName?: string;
+  shopSettings?: Partial<ShopSettings>;
   initialMode?: QrScanMode;
   clientOnly?: boolean;
   customers?: Customer[];
@@ -212,6 +218,7 @@ export function QrScannerModal({
   lang,
   currency,
   storeName = '',
+  shopSettings,
   initialMode = 'view',
   clientOnly = false,
   customers = [],
@@ -255,6 +262,8 @@ export function QrScannerModal({
   >({});
   const [activeTransferModalMethod, setActiveTransferModalMethod] =
     useState<CashAgencyPaymentMethod | null>(null);
+  const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
   const [saleCustomerId, setSaleCustomerId] = useState('');
   const [saleCustomerName, setSaleCustomerName] = useState('');
   const [saleCustomerPhone, setSaleCustomerPhone] = useState('');
@@ -493,6 +502,8 @@ export function QrScannerModal({
     setNoticeMsg('');
     setManualInput('');
     setSalePaymentMethod('cash');
+    setCardDetails(null);
+    setCardModalOpen(false);
     setSaleNotes('');
     setSaleCustomerId(lockedCustomer?.id || '');
     setSaleCustomerName(lockedCustomer?.name || '');
@@ -570,12 +581,15 @@ export function QrScannerModal({
     setErrorMsg('');
     if (isCashAgencyPaymentMethod(nextMethod)) {
       setActiveTransferModalMethod(nextMethod);
+    } else if (nextMethod === 'card') {
+      setCardModalOpen(true);
     }
   };
 
   const executeInvoiceItems = async (itemsToSell: QrCartItem[]) => {
     if (itemsToSell.length === 0 || saleSubmitting) return;
     let paymentDetails: PaymentTransferDetails | undefined;
+    let resolvedCardDetails: CardTerminalDetails | undefined;
     if (isCashAgencyPaymentMethod(salePaymentMethod)) {
       const details = transferDetailsByMethod[salePaymentMethod];
       if (!hasCompletePaymentTransferDetails(details, salePaymentMethod)) {
@@ -584,6 +598,13 @@ export function QrScannerModal({
         return;
       }
       paymentDetails = details;
+    } else if (salePaymentMethod === 'card') {
+      if (!hasCompleteCardTerminalDetails(cardDetails)) {
+        setErrorMsg(t.cardDetailsValidationRequired);
+        setCardModalOpen(true);
+        return;
+      }
+      resolvedCardDetails = cardDetails || undefined;
     }
     setSaleSubmitting(true);
     setErrorMsg('');
@@ -603,6 +624,7 @@ export function QrScannerModal({
         customerPhone: saleCustomerPhone.trim(),
         paymentMethod: salePaymentMethod,
         paymentDetails,
+        cardDetails: resolvedCardDetails,
         notes: saleNotes.trim(),
         source: 'qr_scan',
       });
@@ -610,6 +632,8 @@ export function QrScannerModal({
       setQrCart([]);
       setTransferDetailsByMethod({});
       setActiveTransferModalMethod(null);
+      setCardDetails(null);
+      setCardModalOpen(false);
       setNoticeMsg('');
       setSoldReceipt(result);
     } catch (err) {
@@ -934,6 +958,13 @@ export function QrScannerModal({
                   onEdit={() => setActiveTransferModalMethod(salePaymentMethod)}
                 />
               )}
+              {salePaymentMethod === 'card' && (
+                <CardPaymentSummaryBanner
+                  details={cardDetails}
+                  lang={lang}
+                  onEdit={() => setCardModalOpen(true)}
+                />
+              )}
 
               <button
                 type="button"
@@ -1003,6 +1034,11 @@ export function QrScannerModal({
                 {soldReceipt.invoice.paymentDetails && (
                   <div className="rounded-lg bg-[#F7FAF8] px-2.5 py-1.5 text-[11px] text-[#335947] dark:bg-[#0F2119] dark:text-[#9EC0AE]">
                     {formatPaymentTransferDetailsInline(soldReceipt.invoice.paymentDetails, lang)}
+                  </div>
+                )}
+                {soldReceipt.invoice.cardDetails && (
+                  <div className="rounded-lg bg-[#ECF7F1] px-2.5 py-1.5 text-[11px] font-medium text-[#115E3B] dark:bg-[#132B20] dark:text-[#34D399]">
+                    {formatCardTerminalDetailsInline(soldReceipt.invoice.cardDetails, lang)}
                   </div>
                 )}
                 <div className="flex items-center justify-between">
@@ -1213,6 +1249,13 @@ export function QrScannerModal({
                   details={transferDetailsByMethod[salePaymentMethod]}
                   lang={lang}
                   onEdit={() => setActiveTransferModalMethod(salePaymentMethod)}
+                />
+              )}
+              {salePaymentMethod === 'card' && (
+                <CardPaymentSummaryBanner
+                  details={cardDetails}
+                  lang={lang}
+                  onEdit={() => setCardModalOpen(true)}
                 />
               )}
 
@@ -1476,6 +1519,28 @@ export function QrScannerModal({
           }));
           setErrorMsg('');
           setActiveTransferModalMethod(null);
+        }}
+      />
+
+      <CardPaymentModal
+        isOpen={cardModalOpen}
+        lang={lang}
+        amountDisplay={
+          qrCartTotalDisplay +
+          (pendingSaleFile ? clampedSaleQty * Math.max(0, Number(saleUnitPrice) || 0) : 0)
+        }
+        currency={currency}
+        tpeProvider={shopSettings?.tpeProvider}
+        tpeReaderId={shopSettings?.tpeReaderId}
+        tpeReaderLabel={shopSettings?.tpeReaderLabel}
+        tpeCurrency={shopSettings?.tpeCurrency}
+        tpeSerialBaudRate={shopSettings?.tpeSerialBaudRate}
+        initialDetails={cardDetails}
+        onClose={() => setCardModalOpen(false)}
+        onSave={(details) => {
+          setCardDetails(details);
+          setErrorMsg('');
+          setCardModalOpen(false);
         }}
       />
     </div>

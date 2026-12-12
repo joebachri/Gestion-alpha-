@@ -1,7 +1,12 @@
 import QRCode from 'qrcode';
-import type { Language, PosInvoice, Product, ProductDigitalFile, ShopSettings } from '../types';
+import type { CardTerminalDetails, Language, PosInvoice, Product, ProductDigitalFile, ShopSettings } from '../types';
 import { formatCurrency } from '../i18n';
-import { formatPaymentTransferDetailsInline } from './paymentDetails';
+import {
+  formatMaskedPanLast4,
+  formatPaymentTransferDetailsInline,
+  getCardNetworkBrandLabel,
+  getCardPaymentStatusLabel,
+} from './paymentDetails';
 
 declare const __DEFAULT_PUBLIC_APP_URL__: string;
 
@@ -475,10 +480,34 @@ export async function buildInvoiceReceiptBlob(
           },
         ];
 
+  const formatCardReceiptLines = (cd: CardTerminalDetails): string[] => {
+    const brand = getCardNetworkBrandLabel(cd.cardBrand, cd.cardBrandLabel);
+    const pan = formatMaskedPanLast4(cd.maskedPanLast4);
+    const statusText = getCardPaymentStatusLabel(cd.status, lang);
+    const out: string[] = [
+      `${isAr ? 'الحالة' : isEn ? 'Status' : isEs ? 'Estado' : 'Statut'}: ${statusText} · ${brand}${pan ? ` ${pan}` : ''}`,
+    ];
+    const authRef = [
+      cd.authorizationCode ? `${isAr ? 'ترخيص' : isEn ? 'Auth' : 'Aut.'}: ${cd.authorizationCode}` : '',
+      cd.transactionReference ? `${isAr ? 'المرجع' : isEn ? 'Ref' : 'Réf.'}: ${cd.transactionReference}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (authRef) out.push(authRef);
+    return out;
+  };
+
   const activeSplits = (invoice.paymentBreakdown || []).filter((b) => (Number(b.amount) || 0) > 0);
   const extraDetailCount =
     activeSplits.filter((b) => Boolean(b.transferDetails)).length +
-    (activeSplits.length <= 1 && !activeSplits[0]?.transferDetails && invoice.paymentDetails ? 1 : 0);
+    (activeSplits.length <= 1 && !activeSplits[0]?.transferDetails && invoice.paymentDetails ? 1 : 0) +
+    activeSplits.reduce(
+      (sum, b) => sum + (b.cardDetails ? formatCardReceiptLines(b.cardDetails).length : 0),
+      0
+    ) +
+    (activeSplits.length <= 1 && !activeSplits[0]?.cardDetails && invoice.cardDetails
+      ? formatCardReceiptLines(invoice.cardDetails).length
+      : 0);
   const paymentBlockHeight =
     (activeSplits.length > 1 ? 150 + (activeSplits.length + 1) * 26 : 190) + extraDetailCount * 26;
   const metaCount =
@@ -718,6 +747,9 @@ export async function buildInvoiceReceiptBlob(
       if (b.transferDetails) {
         payLines.push(formatPaymentTransferDetailsInline(b.transferDetails, lang));
       }
+      if (b.cardDetails) {
+        payLines.push(...formatCardReceiptLines(b.cardDetails));
+      }
     }
   } else {
     payLines.push(
@@ -728,6 +760,10 @@ export async function buildInvoiceReceiptBlob(
     const singleDetails = activeSplits[0]?.transferDetails || invoice.paymentDetails;
     if (singleDetails) {
       payLines.push(formatPaymentTransferDetailsInline(singleDetails, lang));
+    }
+    const singleCardDetails = activeSplits[0]?.cardDetails || invoice.cardDetails;
+    if (singleCardDetails) {
+      payLines.push(...formatCardReceiptLines(singleCardDetails));
     }
   }
 

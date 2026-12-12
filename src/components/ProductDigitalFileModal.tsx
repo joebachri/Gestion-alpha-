@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CardTerminalDetails,
   CashAgencyPaymentMethod,
   Customer,
   Language,
@@ -36,6 +37,7 @@ import type {
   ProductHistoryEventType,
   PurchasePaymentMethod,
   Shipment,
+  ShopSettings,
 } from '../types';
 import { formatCurrency, formatNumber, translations } from '../i18n';
 import { convertFromMad, convertToMad } from '../utils/currency';
@@ -50,7 +52,9 @@ import { copyTextWithFallback, saveOrShareBlob } from '../utils/download';
 import { localizeProduct, localizeProductHistoryEvent } from '../utils/productTranslation';
 import { getShippingCarrierLabel, getShippingStatusLabel } from '../utils/businessDocsPrint';
 import {
+  formatCardTerminalDetailsInline,
   formatPaymentTransferDetailsInline,
+  hasCompleteCardTerminalDetails,
   hasCompletePaymentTransferDetails,
   isCashAgencyPaymentMethod,
 } from '../utils/paymentDetails';
@@ -58,6 +62,7 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
 
 interface ProductDigitalFileModalProps {
   digitalFile: ProductDigitalFile | null;
@@ -68,6 +73,7 @@ interface ProductDigitalFileModalProps {
   storeName?: string;
   whatsappPhone?: string;
   publicAppUrl?: string;
+  shopSettings?: Partial<ShopSettings>;
   customers: Customer[];
   onClose: () => void;
   onEditProduct: (product: Product) => void;
@@ -91,6 +97,7 @@ export function ProductDigitalFileModal({
   storeName = '',
   whatsappPhone = '',
   publicAppUrl = '',
+  shopSettings,
   customers,
   onClose,
   onEditProduct,
@@ -122,6 +129,8 @@ export function ProductDigitalFileModal({
   >({});
   const [activeTransferModalMethod, setActiveTransferModalMethod] =
     useState<CashAgencyPaymentMethod | null>(null);
+  const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
   const [sellNotes, setSellNotes] = useState('');
   const [submittingSale, setSubmittingSale] = useState(false);
   const [saleError, setSaleError] = useState('');
@@ -138,6 +147,8 @@ export function ProductDigitalFileModal({
     setCancelingInvoiceId(null);
     setTransferDetailsByMethod({});
     setActiveTransferModalMethod(null);
+    setCardDetails(null);
+    setCardModalOpen(false);
     if (digitalFile) {
       setSellQty('1');
       setSellPriceDisplay(String(convertFromMad(digitalFile.product.sellingPrice, currency)));
@@ -198,6 +209,7 @@ export function ProductDigitalFileModal({
   const handleQuickSellSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     let paymentDetails: PaymentTransferDetails | undefined;
+    let resolvedCardDetails: CardTerminalDetails | undefined;
     if (isCashAgencyPaymentMethod(sellPayment)) {
       const details = transferDetailsByMethod[sellPayment];
       if (!hasCompletePaymentTransferDetails(details, sellPayment)) {
@@ -206,6 +218,13 @@ export function ProductDigitalFileModal({
         return;
       }
       paymentDetails = details;
+    } else if (sellPayment === 'card') {
+      if (!hasCompleteCardTerminalDetails(cardDetails)) {
+        setSaleError(t.cardDetailsValidationRequired);
+        setCardModalOpen(true);
+        return;
+      }
+      resolvedCardDetails = cardDetails || undefined;
     }
     setSubmittingSale(true);
     setSaleError('');
@@ -223,12 +242,15 @@ export function ProductDigitalFileModal({
         customerName: sellCustomerName.trim(),
         paymentMethod: sellPayment,
         paymentDetails,
+        cardDetails: resolvedCardDetails,
         notes: sellNotes.trim(),
         source: 'pos_manual',
       });
       if (created) {
         setTransferDetailsByMethod({});
         setActiveTransferModalMethod(null);
+        setCardDetails(null);
+        setCardModalOpen(false);
         setShowQuickSell(false);
       }
     } catch (err) {
@@ -864,6 +886,8 @@ export function ProductDigitalFileModal({
                               setSaleError('');
                               if (isCashAgencyPaymentMethod(next)) {
                                 setActiveTransferModalMethod(next);
+                              } else if (next === 'card') {
+                                setCardModalOpen(true);
                               }
                             }}
                             className={inputClass}
@@ -953,6 +977,13 @@ export function ProductDigitalFileModal({
                           onEdit={() => setActiveTransferModalMethod(sellPayment)}
                         />
                       )}
+                      {sellPayment === 'card' && (
+                        <CardPaymentSummaryBanner
+                          details={cardDetails}
+                          lang={lang}
+                          onEdit={() => setCardModalOpen(true)}
+                        />
+                      )}
 
                       <button
                         type="submit"
@@ -1006,6 +1037,11 @@ export function ProductDigitalFileModal({
                           {inv.paymentDetails && (
                             <p className="mt-0.5 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
                               {formatPaymentTransferDetailsInline(inv.paymentDetails, lang)}
+                            </p>
+                          )}
+                          {inv.cardDetails && (
+                            <p className="mt-0.5 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
+                              {formatCardTerminalDetailsInline(inv.cardDetails, lang)}
                             </p>
                           )}
                         </div>
@@ -1304,6 +1340,30 @@ export function ProductDigitalFileModal({
           }));
           setSaleError('');
           setActiveTransferModalMethod(null);
+        }}
+      />
+
+      <CardPaymentModal
+        isOpen={cardModalOpen}
+        lang={lang}
+        amountDisplay={
+          Math.max(1, Math.floor(Number(sellQty) || 1)) *
+          (sellPriceDisplay.trim() !== ''
+            ? Math.max(0, Number(sellPriceDisplay) || 0)
+            : convertFromMad(product.sellingPrice, currency))
+        }
+        currency={currency}
+        tpeProvider={shopSettings?.tpeProvider}
+        tpeReaderId={shopSettings?.tpeReaderId}
+        tpeReaderLabel={shopSettings?.tpeReaderLabel}
+        tpeCurrency={shopSettings?.tpeCurrency}
+        tpeSerialBaudRate={shopSettings?.tpeSerialBaudRate}
+        initialDetails={cardDetails}
+        onClose={() => setCardModalOpen(false)}
+        onSave={(details) => {
+          setCardDetails(details);
+          setSaleError('');
+          setCardModalOpen(false);
         }}
       />
     </div>

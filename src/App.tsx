@@ -229,6 +229,11 @@ export default function App() {
     autoBackupEnabled: true,
     autoBackupTime: '23:00',
     lastAutoBackupAt: '',
+    tpeProvider: 'manual_tpe',
+    tpeReaderId: '',
+    tpeReaderLabel: '',
+    tpeCurrency: 'EUR',
+    tpeSerialBaudRate: 9600,
   });
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [metaStatus, setMetaStatus] = useState<MetaAuthStatus>({
@@ -3044,6 +3049,11 @@ export default function App() {
         autoBackupEnabled={settings.autoBackupEnabled !== false}
         autoBackupTime={settings.autoBackupTime || '23:00'}
         lastAutoBackupAt={settings.lastAutoBackupAt || ''}
+        tpeProvider={settings.tpeProvider || 'manual_tpe'}
+        tpeReaderId={settings.tpeReaderId || ''}
+        tpeReaderLabel={settings.tpeReaderLabel || ''}
+        tpeCurrency={settings.tpeCurrency || 'EUR'}
+        tpeSerialBaudRate={settings.tpeSerialBaudRate || 9600}
         metaStatus={metaStatus}
         authInfo={authInfo || undefined}
         warehouses={localizedWarehouses}
@@ -3292,6 +3302,7 @@ export default function App() {
         lang={lang}
         currency={settings.currency}
         storeName={settings.storeName || qrSnapshotExtras.storeName || ''}
+        shopSettings={settings}
         initialMode={qrScannerInitialMode}
         clientOnly={qrScannerClientOnly}
         customers={customers}
@@ -3364,6 +3375,7 @@ export default function App() {
         storeName={settings.storeName || qrSnapshotExtras.storeName || ''}
         whatsappPhone={settings.whatsappPhone || qrSnapshotExtras.whatsappPhone || ''}
         publicAppUrl={settings.publicAppUrl}
+        shopSettings={settings}
         customers={customers}
         onClose={() => {
           setDigitalFileData(null);

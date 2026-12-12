@@ -99,6 +99,11 @@ export interface ShopSettings {
   autoBackupEnabled?: boolean;
   autoBackupTime?: string;
   lastAutoBackupAt?: string;
+  tpeProvider?: TpeProviderKind;
+  tpeReaderId?: string;
+  tpeReaderLabel?: string;
+  tpeCurrency?: string;
+  tpeSerialBaudRate?: number;
   adminConfigured?: boolean;
   adminRecoveryQuestion?: string;
 }
@@ -190,6 +195,7 @@ export interface PosPaymentSplit {
   method: Exclude<PurchasePaymentMethod, 'mixed'>;
   amount: number;
   transferDetails?: PaymentTransferDetails;
+  cardDetails?: CardTerminalDetails;
 }
 
 export interface PosSummary {
@@ -242,6 +248,7 @@ export interface PosInvoice {
   paymentMethod: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
+  cardDetails?: CardTerminalDetails;
   saleDate: string;
   notes: string;
   printCount?: number;
@@ -272,6 +279,7 @@ export interface PosSalePayload {
   paymentMethod?: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
+  cardDetails?: CardTerminalDetails;
   paymentInstruments?: PosSaleInstrumentInput[];
   documentType?: PosDocumentType;
   blNumber?: string;
@@ -349,6 +357,56 @@ export interface PaymentTransferDetails {
   address: string;
   phone: string;
   depositNumber: string;
+}
+
+export type CardPaymentStatus = 'accepted' | 'declined' | 'pending' | 'cancelled';
+
+export type CardNetworkBrand =
+  | 'visa'
+  | 'mastercard'
+  | 'cb'
+  | 'amex'
+  | 'maestro'
+  | 'discover'
+  | 'diners'
+  | 'unionpay'
+  | 'other';
+
+export type TpeProviderKind =
+  | 'manual_tpe'
+  | 'stripe_terminal'
+  | 'sumup_cloud'
+  | 'square_terminal'
+  | 'concert_serial'
+  | 'concert_local';
+
+export interface CardTerminalDetails {
+  status: CardPaymentStatus;
+  authorizationCode: string;
+  transactionReference: string;
+  cardBrand: CardNetworkBrand;
+  cardBrandLabel?: string;
+  maskedPanLast4: string;
+  terminalId?: string;
+  provider?: TpeProviderKind;
+  aid?: string;
+  capturedAt?: string;
+}
+
+export interface TpeProviderStatus {
+  stripeTerminal: { configured: boolean; defaultReaderIdSet: boolean };
+  sumupCloud: { configured: boolean; merchantCodeSet: boolean; defaultReaderIdSet: boolean };
+  squareTerminal: { configured: boolean; defaultDeviceIdSet: boolean; environment: string };
+  concertLocal: { configured: boolean };
+}
+
+export interface TpeReaderDevice {
+  id: string;
+  label: string;
+  provider: TpeProviderKind;
+  status: string;
+  deviceType?: string;
+  serialNumber?: string;
 }
 
 export type PurchasePaymentMethod =
@@ -492,6 +550,7 @@ export interface CustomerPurchase {
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
   paymentDetails?: PaymentTransferDetails;
+  cardDetails?: CardTerminalDetails;
   notes: string;
   createdAt: string;
   createdByUserId?: string;
@@ -569,6 +628,7 @@ export interface CustomerPurchasePayload {
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
   paymentDetails?: PaymentTransferDetails;
+  cardDetails?: CardTerminalDetails;
   notes: string;
 }
 

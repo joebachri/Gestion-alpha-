@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CardTerminalDetails,
   CashAgencyPaymentMethod,
   CashVoucher,
   CashVoucherPayload,
@@ -70,7 +71,9 @@ import {
   type DailyCashBalanceReportData,
 } from '../utils/businessDocsPrint';
 import {
+  formatCardTerminalDetailsInline,
   formatPaymentTransferDetailsInline,
+  hasCompleteCardTerminalDetails,
   hasCompletePaymentTransferDetails,
   isCashAgencyPaymentMethod,
 } from '../utils/paymentDetails';
@@ -79,6 +82,7 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
 
 interface PosSalesModalProps {
   isOpen: boolean;
@@ -322,6 +326,9 @@ export function PosSalesModal({
   >({});
   const [activeTransferModalMethod, setActiveTransferModalMethod] =
     useState<CashAgencyPaymentMethod | null>(null);
+  const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [cardModalAmountDisplay, setCardModalAmountDisplay] = useState(0);
   const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [createShipmentAfterBl, setCreateShipmentAfterBl] = useState(false);
@@ -1072,6 +1079,13 @@ export function PosSalesModal({
       !hasCompletePaymentTransferDetails(transferDetailsByMethod[method], method)
     ) {
       setActiveTransferModalMethod(method);
+    } else if (
+      fill > 0 &&
+      method === 'card' &&
+      !hasCompleteCardTerminalDetails(cardDetails)
+    ) {
+      setCardModalAmountDisplay(fill);
+      setCardModalOpen(true);
     }
   };
 
@@ -1082,6 +1096,7 @@ export function PosSalesModal({
     let finalMethod: PurchasePaymentMethod = singlePaymentMethod;
     let breakdown: PosPaymentSplit[] | undefined;
     let finalPaymentDetails: PaymentTransferDetails | undefined;
+    let finalCardDetails: CardTerminalDetails | undefined;
 
     if (paymentMode === 'single') {
       if (isCashAgencyPaymentMethod(singlePaymentMethod)) {
@@ -1092,6 +1107,14 @@ export function PosSalesModal({
           return;
         }
         finalPaymentDetails = details;
+      } else if (singlePaymentMethod === 'card') {
+        if (!hasCompleteCardTerminalDetails(cardDetails)) {
+          setErrorMsg(t.cardDetailsValidationRequired);
+          setCardModalAmountDisplay(cartGrandTotalDisplay);
+          setCardModalOpen(true);
+          return;
+        }
+        finalCardDetails = cardDetails || undefined;
       }
     } else {
       const entries: PosPaymentSplit[] = SPLIT_METHOD_LIST
@@ -1104,10 +1127,12 @@ export function PosSalesModal({
           const details = isCashAgencyPaymentMethod(x.method)
             ? transferDetailsByMethod[x.method]
             : undefined;
+          const cardInfo = x.method === 'card' && cardDetails ? cardDetails : undefined;
           return {
             method: x.method,
             amount: Math.round(convertToMad(x.amountDisplay, currency) * 100) / 100,
             ...(details ? { transferDetails: details } : {}),
+            ...(cardInfo ? { cardDetails: cardInfo } : {}),
           };
         });
 
@@ -1127,13 +1152,25 @@ export function PosSalesModal({
         return;
       }
 
+      const cardEntry = entries.find((entry) => entry.method === 'card');
+      if (cardEntry && !hasCompleteCardTerminalDetails(cardEntry.cardDetails)) {
+        setErrorMsg(t.cardDetailsValidationRequired);
+        setCardModalAmountDisplay(
+          Math.max(0, Number(splitAmounts.card) || 0) || cartGrandTotalDisplay
+        );
+        setCardModalOpen(true);
+        return;
+      }
+
       if (entries.length === 1) {
         finalMethod = entries[0].method;
         finalPaymentDetails = entries[0].transferDetails;
+        finalCardDetails = entries[0].cardDetails;
       } else {
         finalMethod = 'mixed';
         breakdown = entries;
         finalPaymentDetails = entries.find((entry) => entry.transferDetails)?.transferDetails;
+        finalCardDetails = entries.find((entry) => entry.cardDetails)?.cardDetails;
       }
     }
 
@@ -1159,6 +1196,7 @@ export function PosSalesModal({
         paymentMethod: finalMethod,
         paymentBreakdown: breakdown,
         paymentDetails: finalPaymentDetails,
+        cardDetails: finalCardDetails,
         documentType: 'bl',
         blNumber: currentBlLabel,
         saleDate: saleDate || new Date().toISOString().slice(0, 10),
@@ -1179,6 +1217,8 @@ export function PosSalesModal({
         setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
         setTransferDetailsByMethod({});
         setActiveTransferModalMethod(null);
+        setCardDetails(null);
+        setCardModalOpen(false);
         setPaymentModalOpen(false);
         setPriceEditMode(false);
 
@@ -2428,8 +2468,19 @@ export function PosSalesModal({
                               {inv.paymentBreakdown && inv.paymentBreakdown.length > 0
                                 ? inv.paymentBreakdown
                                     .map((s) => {
-                                      const extra = s.transferDetails
-                                        ? ` [${formatPaymentTransferDetailsInline(s.transferDetails, lang)}]`
+                                      const extraParts: string[] = [];
+                                      if (s.transferDetails) {
+                                        extraParts.push(
+                                          formatPaymentTransferDetailsInline(s.transferDetails, lang)
+                                        );
+                                      }
+                                      if (s.cardDetails) {
+                                        extraParts.push(
+                                          formatCardTerminalDetailsInline(s.cardDetails, lang)
+                                        );
+                                      }
+                                      const extra = extraParts.length
+                                        ? ` [${extraParts.join(' · ')}]`
                                         : '';
                                       return `${paymentLabel(s.method)} (${formatCurrency(s.amount, currency, lang)})${extra}`;
                                     })
@@ -2437,7 +2488,9 @@ export function PosSalesModal({
                                 : `${paymentLabel(inv.paymentMethod)}${
                                     inv.paymentDetails
                                       ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
-                                      : ''
+                                      : inv.cardDetails
+                                        ? ` (${formatCardTerminalDetailsInline(inv.cardDetails, lang)})`
+                                        : ''
                                   }`}
                             </span>
                             {inv.customerName && (
@@ -3121,6 +3174,9 @@ export function PosSalesModal({
                             setErrorMsg('');
                             if (isCashAgencyPaymentMethod(pm)) {
                               setActiveTransferModalMethod(pm);
+                            } else if (pm === 'card') {
+                              setCardModalAmountDisplay(cartGrandTotalDisplay);
+                              setCardModalOpen(true);
                             }
                           }}
                           className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-colors ${
@@ -3143,6 +3199,16 @@ export function PosSalesModal({
                       onEdit={() => setActiveTransferModalMethod(singlePaymentMethod)}
                     />
                   )}
+                  {singlePaymentMethod === 'card' && (
+                    <CardPaymentSummaryBanner
+                      details={cardDetails}
+                      lang={lang}
+                      onEdit={() => {
+                        setCardModalAmountDisplay(cartGrandTotalDisplay);
+                        setCardModalOpen(true);
+                      }}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -3160,17 +3226,31 @@ export function PosSalesModal({
                     ] as const
                   ).map(([method, label]) => {
                     const isAgency = isCashAgencyPaymentMethod(method);
+                    const isCard = method === 'card';
                     const amtNum = Math.max(0, Number(splitAmounts[method]) || 0);
                     const hasDetails = isAgency
                       ? hasCompletePaymentTransferDetails(transferDetailsByMethod[method], method)
-                      : false;
+                      : isCard
+                        ? hasCompleteCardTerminalDetails(cardDetails)
+                        : false;
                     return (
                       <div key={method} className="space-y-1.5">
                         <div className="flex items-center gap-2">
-                          {isAgency ? (
+                          {isAgency || isCard ? (
                             <button
                               type="button"
-                              onClick={() => setActiveTransferModalMethod(method)}
+                              onClick={() => {
+                                if (isAgency) {
+                                  setActiveTransferModalMethod(method);
+                                } else {
+                                  setCardModalAmountDisplay(
+                                    amtNum > 0
+                                      ? amtNum
+                                      : Math.max(0, splitRemainingDisplay) || cartGrandTotalDisplay
+                                  );
+                                  setCardModalOpen(true);
+                                }
+                              }}
                               className="flex w-32 shrink-0 items-center justify-between gap-1 rounded-lg px-1.5 py-1 text-start text-xs font-bold text-[#115E3B] hover:bg-[#ECF7F1] dark:text-[#34D399] dark:hover:bg-[#132B20]"
                             >
                               <span className="truncate">{label}</span>
@@ -3210,6 +3290,20 @@ export function PosSalesModal({
                             details={transferDetailsByMethod[method]}
                             lang={lang}
                             onEdit={() => setActiveTransferModalMethod(method)}
+                          />
+                        )}
+                        {isCard && (amtNum > 0 || hasDetails) && (
+                          <CardPaymentSummaryBanner
+                            details={cardDetails}
+                            lang={lang}
+                            onEdit={() => {
+                              setCardModalAmountDisplay(
+                                amtNum > 0
+                                  ? amtNum
+                                  : Math.max(0, splitRemainingDisplay) || cartGrandTotalDisplay
+                              );
+                              setCardModalOpen(true);
+                            }}
                           />
                         )}
                       </div>
@@ -3504,8 +3598,19 @@ export function PosSalesModal({
                             {inv.paymentBreakdown && inv.paymentBreakdown.length > 0
                               ? inv.paymentBreakdown
                                   .map((s) => {
-                                    const extra = s.transferDetails
-                                      ? ` [${formatPaymentTransferDetailsInline(s.transferDetails, lang)}]`
+                                    const extraParts: string[] = [];
+                                    if (s.transferDetails) {
+                                      extraParts.push(
+                                        formatPaymentTransferDetailsInline(s.transferDetails, lang)
+                                      );
+                                    }
+                                    if (s.cardDetails) {
+                                      extraParts.push(
+                                        formatCardTerminalDetailsInline(s.cardDetails, lang)
+                                      );
+                                    }
+                                    const extra = extraParts.length
+                                      ? ` [${extraParts.join(' · ')}]`
                                       : '';
                                     return `${paymentLabel(s.method)}: ${formatCurrency(s.amount, currency, lang)}${extra}`;
                                   })
@@ -3513,7 +3618,9 @@ export function PosSalesModal({
                               : `${paymentLabel(inv.paymentMethod)}${
                                   inv.paymentDetails
                                     ? ` (${formatPaymentTransferDetailsInline(inv.paymentDetails, lang)})`
-                                    : ''
+                                    : inv.cardDetails
+                                      ? ` (${formatCardTerminalDetailsInline(inv.cardDetails, lang)})`
+                                      : ''
                                 }`}
                             {(inv.createdByUserName || inv.branchName) && (
                               <span className="ms-2 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
@@ -3649,6 +3756,26 @@ export function PosSalesModal({
           }));
           setErrorMsg('');
           setActiveTransferModalMethod(null);
+        }}
+      />
+
+      <CardPaymentModal
+        isOpen={cardModalOpen}
+        lang={lang}
+        amountDisplay={cardModalAmountDisplay || cartGrandTotalDisplay}
+        currency={currency}
+        referenceHint={currentBlLabel}
+        tpeProvider={shopSettings?.tpeProvider}
+        tpeReaderId={shopSettings?.tpeReaderId}
+        tpeReaderLabel={shopSettings?.tpeReaderLabel}
+        tpeCurrency={shopSettings?.tpeCurrency}
+        tpeSerialBaudRate={shopSettings?.tpeSerialBaudRate}
+        initialDetails={cardDetails}
+        onClose={() => setCardModalOpen(false)}
+        onSave={(details) => {
+          setCardDetails(details);
+          setErrorMsg('');
+          setCardModalOpen(false);
         }}
       />
     </div>
