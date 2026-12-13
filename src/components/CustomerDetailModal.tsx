@@ -30,6 +30,7 @@ import type {
   Language,
   PaymentTransferDetails,
   PosInvoice,
+  PosSaleInstrumentInput,
   PosSalePayload,
   Product,
   PurchasePaymentMethod,
@@ -59,6 +60,12 @@ import {
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
 import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
+import {
+  createDefaultInstrumentDraft,
+  isPortfolioInstrumentMethod,
+  PaymentInstrumentInputs,
+  validatePortfolioInstrumentDrafts,
+} from './PaymentInstrumentInputs';
 import {
   getShippingCarrierLabel,
   getShippingStatusLabel,
@@ -111,6 +118,8 @@ const PAYMENT_METHODS: PurchasePaymentMethod[] = [
   'damancash',
   'transfer',
   'card',
+  'check',
+  'bill_of_exchange',
   'credit',
   'other',
 ];
@@ -176,6 +185,7 @@ export function CustomerDetailModal({
     useState<CashAgencyPaymentMethod | null>(null);
   const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
   const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [instrumentDrafts, setInstrumentDrafts] = useState<PosSaleInstrumentInput[]>([]);
   const [notes, setNotes] = useState('');
   const [draftItems, setDraftItems] = useState<DraftPurchaseItem[]>([]);
   const [lastMultiInvoice, setLastMultiInvoice] = useState<PosInvoice | null>(null);
@@ -197,6 +207,7 @@ export function CustomerDetailModal({
     setActiveTransferModalMethod(null);
     setCardDetails(null);
     setCardModalOpen(false);
+    setInstrumentDrafts([]);
     setNotes('');
     setDraftItems([]);
     setError('');
@@ -256,6 +267,21 @@ export function CustomerDetailModal({
     setCardDetails(purchase.cardDetails || null);
     setCardModalOpen(false);
     setActiveTransferModalMethod(null);
+    if (Array.isArray(purchase.paymentInstruments) && purchase.paymentInstruments.length > 0) {
+      setInstrumentDrafts(purchase.paymentInstruments);
+    } else if (isPortfolioInstrumentMethod(pm)) {
+      setInstrumentDrafts([
+        createDefaultInstrumentDraft(pm, {
+          holderName: customer?.name || '',
+          customerPhone: customer?.phone || '',
+          amountMad: Number(purchase.totalPrice) || 0,
+          receiptDate: purchase.purchaseDate,
+          dueDate: purchase.purchaseDate,
+        }),
+      ]);
+    } else {
+      setInstrumentDrafts([]);
+    }
     setNotes(purchase.notes || '');
     setError('');
     setFormOpen(true);
@@ -290,12 +316,63 @@ export function CustomerDetailModal({
     setDraftItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const liveLineTotalDisplay =
+    Math.max(1, Math.floor(Number(quantity) || 1)) * Math.max(0, Number(unitPrice) || 0);
+  const draftCartTotalDisplay =
+    draftItems.reduce((sum, it) => sum + it.quantity * it.unitPriceDisplay, 0) +
+    (productName.trim() ? liveLineTotalDisplay : 0);
+  const activePurchaseTotalMad =
+    Math.round(
+      convertToMad(editingPurchase ? liveLineTotalDisplay : draftCartTotalDisplay, currency) * 100
+    ) / 100;
+
+  useEffect(() => {
+    if (!formOpen || !customer || !isPortfolioInstrumentMethod(paymentMethod)) {
+      setInstrumentDrafts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const effectiveReceipt = purchaseDate || new Date().toISOString().slice(0, 10);
+    setInstrumentDrafts((prev) => {
+      const existing = prev.find((d) => d.instrumentType === paymentMethod);
+      if (existing) {
+        return [
+          {
+            ...existing,
+            amount: activePurchaseTotalMad,
+            holderName: existing.holderName || customer.name,
+            customerPhone: existing.customerPhone || customer.phone || '',
+            receiptDate: existing.receiptDate || effectiveReceipt,
+          },
+        ];
+      }
+      return [
+        createDefaultInstrumentDraft(paymentMethod, {
+          holderName: customer.name,
+          customerPhone: customer.phone || '',
+          amountMad: activePurchaseTotalMad,
+          receiptDate: effectiveReceipt,
+          dueDate: effectiveReceipt,
+        }),
+      ];
+    });
+  }, [
+    formOpen,
+    paymentMethod,
+    activePurchaseTotalMad,
+    purchaseDate,
+    customer?.id,
+    customer?.name,
+    customer?.phone,
+  ]);
+
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!customer) return;
     const effectiveDate = purchaseDate || new Date().toISOString().slice(0, 10);
 
     let resolvedPaymentDetails: PaymentTransferDetails | undefined;
     let resolvedCardDetails: CardTerminalDetails | undefined;
+    let resolvedInstruments: PosSaleInstrumentInput[] | undefined;
     if (isCashAgencyPaymentMethod(paymentMethod)) {
       const details = transferDetailsByMethod[paymentMethod];
       if (!hasCompletePaymentTransferDetails(details, paymentMethod)) {
@@ -311,6 +388,13 @@ export function CustomerDetailModal({
         return;
       }
       resolvedCardDetails = cardDetails || undefined;
+    } else if (isPortfolioInstrumentMethod(paymentMethod)) {
+      const instErr = validatePortfolioInstrumentDrafts(instrumentDrafts, lang);
+      if (instErr) {
+        setError(instErr);
+        return;
+      }
+      resolvedInstruments = instrumentDrafts.length > 0 ? instrumentDrafts : undefined;
     }
 
     if (editingPurchase) {
@@ -335,6 +419,7 @@ export function CustomerDetailModal({
             paymentMethod,
             paymentDetails: resolvedPaymentDetails,
             cardDetails: resolvedCardDetails,
+            paymentInstruments: resolvedInstruments,
             notes: notes.trim(),
           },
           editingPurchase.id
@@ -377,6 +462,13 @@ export function CustomerDetailModal({
       const manualItems = itemsToProcess.filter((item) => !inventoryItems.includes(item));
 
       if (inventoryItems.length > 0 && onCreateMultiSale) {
+        const invTotalMad =
+          Math.round(
+            inventoryItems.reduce(
+              (s, it) => s + it.quantity * convertToMad(it.unitPriceDisplay, currency),
+              0
+            ) * 100
+          ) / 100;
         const createdInvoice = await onCreateMultiSale({
           items: inventoryItems.map((it) => ({
             productId: it.productId,
@@ -389,6 +481,10 @@ export function CustomerDetailModal({
           paymentMethod,
           paymentDetails: resolvedPaymentDetails,
           cardDetails: resolvedCardDetails,
+          paymentInstruments: resolvedInstruments?.map((inst) => ({
+            ...inst,
+            amount: manualItems.length === 0 ? inst.amount : invTotalMad,
+          })),
           saleDate: effectiveDate,
           notes: notes.trim(),
           source: 'pos_manual',
@@ -399,6 +495,9 @@ export function CustomerDetailModal({
       }
 
       for (const customItem of manualItems) {
+        const lineMad =
+          Math.round(customItem.quantity * convertToMad(customItem.unitPriceDisplay, currency) * 100) /
+          100;
         await onSavePurchase(customer.id, {
           productId: customItem.productId,
           productCode: customItem.productCode,
@@ -409,6 +508,10 @@ export function CustomerDetailModal({
           paymentMethod,
           paymentDetails: resolvedPaymentDetails,
           cardDetails: resolvedCardDetails,
+          paymentInstruments: resolvedInstruments?.map((inst) => ({
+            ...inst,
+            amount: inventoryItems.length === 0 && manualItems.length === 1 ? inst.amount : lineMad,
+          })),
           notes: notes.trim(),
         });
       }
@@ -425,12 +528,6 @@ export function CustomerDetailModal({
       setSaving(false);
     }
   };
-
-  const liveLineTotalDisplay =
-    Math.max(1, Math.floor(Number(quantity) || 1)) * Math.max(0, Number(unitPrice) || 0);
-  const draftCartTotalDisplay =
-    draftItems.reduce((sum, it) => sum + it.quantity * it.unitPriceDisplay, 0) +
-    (productName.trim() ? liveLineTotalDisplay : 0);
 
   return (
     <div
@@ -913,6 +1010,16 @@ export function CustomerDetailModal({
                   onEdit={() => setCardModalOpen(true)}
                 />
               )}
+              {isPortfolioInstrumentMethod(paymentMethod) && instrumentDrafts.length > 0 && (
+                <PaymentInstrumentInputs
+                  lang={lang}
+                  currency={currency}
+                  partyRole="client"
+                  drafts={instrumentDrafts}
+                  onChange={setInstrumentDrafts}
+                  compact
+                />
+              )}
 
               {!editingPurchase && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1093,6 +1200,25 @@ export function CustomerDetailModal({
                             <p className="mt-1 text-[11px] font-medium text-[#115E3B] dark:text-[#34D399]">
                               {formatCardTerminalDetailsInline(p.cardDetails, lang)}
                             </p>
+                          )}
+                          {p.paymentInstruments && p.paymentInstruments.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {p.paymentInstruments.map((inst, idx) => (
+                                <span
+                                  key={`${p.id}-inst-${idx}`}
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300"
+                                >
+                                  <span>
+                                    {inst.instrumentType === 'bill_of_exchange'
+                                      ? t.portfolioTypeBillOfExchange
+                                      : t.portfolioTypeCheck}
+                                  </span>
+                                  <span>#{inst.instrumentNumber}</span>
+                                  {inst.bankName && <span>· {inst.bankName}</span>}
+                                  <span>· {t.portfolioDueDateLabel}: {inst.dueDate}</span>
+                                </span>
+                              ))}
+                            </div>
                           )}
 
                           {p.notes && (

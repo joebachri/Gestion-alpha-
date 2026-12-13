@@ -22,6 +22,7 @@ import type {
   Language,
   PaymentTransferDetails,
   PosPaymentSplit,
+  PosSaleInstrumentInput,
   Product,
   PurchasePaymentMethod,
   Supplier,
@@ -51,11 +52,18 @@ import {
   PaymentTransferDetailsModal,
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
+import {
+  createDefaultInstrumentDraft,
+  isPortfolioInstrumentMethod,
+  PaymentInstrumentInputs,
+  validatePortfolioInstrumentDrafts,
+} from './PaymentInstrumentInputs';
 
 interface SupplierDetailModalProps {
   supplier: Supplier | null;
   lang: Language;
   currency: string;
+  storeName?: string;
   products: Product[];
   warehouses: Warehouse[];
   initialAddPurchase?: boolean;
@@ -84,6 +92,8 @@ const SPLIT_PAYMENT_METHODS: SupplierSplitMethod[] = [
   'damancash',
   'transfer',
   'card',
+  'check',
+  'bill_of_exchange',
   'credit',
   'other',
 ];
@@ -100,6 +110,8 @@ function createEmptySplitAmounts(): Record<SupplierSplitMethod, string> {
     damancash: '',
     transfer: '',
     card: '',
+    check: '',
+    bill_of_exchange: '',
     credit: '',
     other: '',
   };
@@ -109,6 +121,7 @@ export function SupplierDetailModal({
   supplier,
   lang,
   currency,
+  storeName = '',
   products,
   warehouses,
   initialAddPurchase = false,
@@ -142,6 +155,7 @@ export function SupplierDetailModal({
   >({});
   const [activeTransferModalMethod, setActiveTransferModalMethod] =
     useState<CashAgencyPaymentMethod | null>(null);
+  const [instrumentDrafts, setInstrumentDrafts] = useState<PosSaleInstrumentInput[]>([]);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -163,6 +177,7 @@ export function SupplierDetailModal({
     setSplitAmounts(createEmptySplitAmounts());
     setTransferDetailsByMethod({});
     setActiveTransferModalMethod(null);
+    setInstrumentDrafts([]);
     setNotes('');
     setError('');
   };
@@ -229,6 +244,21 @@ export function SupplierDetailModal({
     setSplitAmounts(nextSplits);
     setTransferDetailsByMethod(nextTransfers);
     setActiveTransferModalMethod(null);
+    if (Array.isArray(purchase.paymentInstruments) && purchase.paymentInstruments.length > 0) {
+      setInstrumentDrafts(purchase.paymentInstruments);
+    } else if (isPortfolioInstrumentMethod(pm)) {
+      setInstrumentDrafts([
+        createDefaultInstrumentDraft(pm, {
+          holderName: storeName.trim() || 'Administration',
+          customerPhone: supplier?.phone || '',
+          amountMad: Number(purchase.totalCost) || 0,
+          receiptDate: purchase.purchaseDate,
+          dueDate: purchase.purchaseDate,
+        }),
+      ]);
+    } else {
+      setInstrumentDrafts([]);
+    }
     setNotes(purchase.notes || '');
     setError('');
     setFormOpen(true);
@@ -251,6 +281,66 @@ export function SupplierDetailModal({
   const activeSplitCount = SPLIT_PAYMENT_METHODS.filter(
     (m) => (Number(splitAmounts[m]) || 0) > 0
   ).length;
+
+  useEffect(() => {
+    if (!formOpen || !supplier) {
+      setInstrumentDrafts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const targets: Array<{ type: 'check' | 'bill_of_exchange'; amountMad: number }> = [];
+    if (paymentMethod === 'mixed') {
+      for (const m of ['check', 'bill_of_exchange'] as const) {
+        const amtDisplay = Math.max(0, Number(splitAmounts[m]) || 0);
+        if (amtDisplay > 0) {
+          targets.push({
+            type: m,
+            amountMad: Math.round(convertToMad(amtDisplay, currency) * 100) / 100,
+          });
+        }
+      }
+    } else if (isPortfolioInstrumentMethod(paymentMethod)) {
+      targets.push({
+        type: paymentMethod,
+        amountMad: Math.max(0, Math.round(convertToMad(liveLineTotalDisplay, currency) * 100) / 100),
+      });
+    }
+
+    setInstrumentDrafts((prev) => {
+      if (targets.length === 0) return prev.length === 0 ? prev : [];
+      const defaultHolder = storeName.trim() || 'Administration';
+      const defaultPhone = supplier.phone || '';
+      const effectiveReceipt = purchaseDate || new Date().toISOString().slice(0, 10);
+      return targets.map((tgt) => {
+        const existing = prev.find((d) => d.instrumentType === tgt.type);
+        if (existing) {
+          return {
+            ...existing,
+            amount: tgt.amountMad,
+            holderName: existing.holderName || defaultHolder,
+            customerPhone: existing.customerPhone || defaultPhone,
+            receiptDate: existing.receiptDate || effectiveReceipt,
+          };
+        }
+        return createDefaultInstrumentDraft(tgt.type, {
+          holderName: defaultHolder,
+          customerPhone: defaultPhone,
+          amountMad: tgt.amountMad,
+          receiptDate: effectiveReceipt,
+          dueDate: effectiveReceipt,
+        });
+      });
+    });
+  }, [
+    formOpen,
+    paymentMethod,
+    splitAmounts,
+    liveLineTotalDisplay,
+    purchaseDate,
+    currency,
+    storeName,
+    supplier?.id,
+    supplier?.phone,
+  ]);
 
   const handleFillSplitRemaining = (method: SupplierSplitMethod) => {
     const current = Math.max(0, Number(splitAmounts[method]) || 0);
@@ -328,6 +418,14 @@ export function SupplierDetailModal({
       resolvedPaymentDetails = details;
     }
 
+    if (instrumentDrafts.length > 0) {
+      const instErr = validatePortfolioInstrumentDrafts(instrumentDrafts, lang);
+      if (instErr) {
+        setError(instErr);
+        return;
+      }
+    }
+
     const qtyNum = Math.max(1, Math.floor(Number(quantity) || 1));
     const displayUnitCost = Math.max(0, Number(unitCost) || 0);
     const madUnitCost = convertToMad(displayUnitCost, currency);
@@ -351,6 +449,7 @@ export function SupplierDetailModal({
           paymentMethod,
           paymentBreakdown: resolvedPaymentBreakdown,
           paymentDetails: resolvedPaymentDetails,
+          paymentInstruments: instrumentDrafts.length > 0 ? instrumentDrafts : undefined,
           notes: notes.trim(),
         },
         editingPurchase?.id
@@ -872,6 +971,17 @@ export function SupplierDetailModal({
                           })}
                         </div>
 
+                        {instrumentDrafts.length > 0 && (
+                          <PaymentInstrumentInputs
+                            lang={lang}
+                            currency={currency}
+                            partyRole="administration"
+                            drafts={instrumentDrafts}
+                            onChange={setInstrumentDrafts}
+                            compact
+                          />
+                        )}
+
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DCE7E0] pt-2 text-xs font-bold dark:border-[#1E3A2D]">
                           <span className="text-[#335947] dark:text-[#9EC0AE]">
                             {t.supplierSplitSelectedCount}: {formatNumber(activeSplitCount, lang)}
@@ -893,14 +1003,26 @@ export function SupplierDetailModal({
                         </div>
                       </div>
                     ) : (
-                      isCashAgencyPaymentMethod(paymentMethod) && (
-                        <PaymentTransferSummaryBanner
-                          method={paymentMethod}
-                          details={transferDetailsByMethod[paymentMethod]}
-                          lang={lang}
-                          onEdit={() => setActiveTransferModalMethod(paymentMethod)}
-                        />
-                      )
+                      <>
+                        {isCashAgencyPaymentMethod(paymentMethod) && (
+                          <PaymentTransferSummaryBanner
+                            method={paymentMethod}
+                            details={transferDetailsByMethod[paymentMethod]}
+                            lang={lang}
+                            onEdit={() => setActiveTransferModalMethod(paymentMethod)}
+                          />
+                        )}
+                        {isPortfolioInstrumentMethod(paymentMethod) && instrumentDrafts.length > 0 && (
+                          <PaymentInstrumentInputs
+                            lang={lang}
+                            currency={currency}
+                            partyRole="administration"
+                            drafts={instrumentDrafts}
+                            onChange={setInstrumentDrafts}
+                            compact
+                          />
+                        )}
+                      </>
                     )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
@@ -1027,6 +1149,25 @@ export function SupplierDetailModal({
                                 )
                               )}
 
+                              {p.paymentInstruments && p.paymentInstruments.length > 0 && (
+                                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                  {p.paymentInstruments.map((inst, idx) => (
+                                    <span
+                                      key={`${p.id}-inst-${idx}`}
+                                      className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
+                                    >
+                                      <span>
+                                        {inst.instrumentType === 'bill_of_exchange'
+                                          ? t.portfolioTypeBillOfExchange
+                                          : t.portfolioTypeCheck}
+                                      </span>
+                                      <span>#{inst.instrumentNumber}</span>
+                                      {inst.bankName && <span>· {inst.bankName}</span>}
+                                      <span>· {t.portfolioDueDateLabel}: {inst.dueDate}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               {p.notes && (
                                 <p className="mt-1 text-xs text-[#335947] dark:text-[#9EC0AE]">
                                   {p.notes}

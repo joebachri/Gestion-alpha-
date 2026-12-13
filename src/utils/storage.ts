@@ -39,13 +39,17 @@ import type {
   LicensePlanKind,
   LicenseStatusKind,
   PaymentInstrument,
+  PaymentInstrumentDirection,
+  PaymentInstrumentPartyRole,
   PaymentInstrumentPayload,
+  PaymentInstrumentSourceType,
   PaymentInstrumentStatus,
   PaymentInstrumentType,
   PaymentPortfolioSummary,
   PosInvoice,
   PosInvoiceItem,
   PosPaymentSplit,
+  PosSaleInstrumentInput,
   PosSalePayload,
   PosSummary,
   Product,
@@ -1731,6 +1735,9 @@ export async function localAddPurchase(
     paymentMethod,
     ...(sanitizedPaymentDetails ? { paymentDetails: sanitizedPaymentDetails } : {}),
     ...(sanitizedCardDetails ? { cardDetails: sanitizedCardDetails } : {}),
+    ...(Array.isArray(payload.paymentInstruments) && payload.paymentInstruments.length > 0
+      ? { paymentInstruments: payload.paymentInstruments }
+      : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -1740,6 +1747,22 @@ export async function localAddPurchase(
     purchases: [purchase, ...(existing.purchases || [])],
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'customer_purchase',
+    sourceId: purchase.id,
+    direction: 'incoming',
+    partyRole: 'client',
+    customerId: existing.id,
+    customerName: existing.name,
+    customerPhone: existing.phone,
+    paymentMethod,
+    totalAmount: totalPrice,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: purchase.purchaseDate,
+    defaultReference: purchase.productCode || existing.code,
+    defaultNotes: `${purchase.productName}${purchase.notes ? ` · ${purchase.notes}` : ''}`,
+    now,
+  });
   return updated;
 }
 
@@ -1766,31 +1789,52 @@ export async function localUpdatePurchase(
   );
   const sanitizedCardDetails =
     paymentMethod === 'card' ? sanitizeCardTerminalDetails(payload.cardDetails) : undefined;
-  const purchases = (existing.purchases || []).map((p) =>
-    p.id === purchaseId
-      ? {
-          ...p,
-          productId: payload.productId || '',
-          productCode: payload.productCode.trim(),
-          productName: payload.productName.trim(),
-          quantity: qty,
-          unitPrice,
-          totalPrice,
-          creditAmount,
-          purchaseDate: payload.purchaseDate || p.purchaseDate,
-          paymentMethod,
-          paymentDetails: sanitizedPaymentDetails,
-          cardDetails: sanitizedCardDetails,
-          notes: payload.notes.trim(),
-        }
-      : p
-  );
+  let updatedPurchaseDate = now.slice(0, 10);
+  const purchases = (existing.purchases || []).map((p) => {
+    if (p.id !== purchaseId) return p;
+    updatedPurchaseDate = payload.purchaseDate || p.purchaseDate;
+    return {
+      ...p,
+      productId: payload.productId || '',
+      productCode: payload.productCode.trim(),
+      productName: payload.productName.trim(),
+      quantity: qty,
+      unitPrice,
+      totalPrice,
+      creditAmount,
+      purchaseDate: updatedPurchaseDate,
+      paymentMethod,
+      paymentDetails: sanitizedPaymentDetails,
+      cardDetails: sanitizedCardDetails,
+      paymentInstruments:
+        Array.isArray(payload.paymentInstruments) && payload.paymentInstruments.length > 0
+          ? payload.paymentInstruments
+          : undefined,
+      notes: payload.notes.trim(),
+    };
+  });
   const updated: Customer = {
     ...existing,
     updatedAt: now,
     purchases,
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'customer_purchase',
+    sourceId: purchaseId,
+    direction: 'incoming',
+    partyRole: 'client',
+    customerId: existing.id,
+    customerName: existing.name,
+    customerPhone: existing.phone,
+    paymentMethod,
+    totalAmount: totalPrice,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: updatedPurchaseDate,
+    defaultReference: payload.productCode.trim() || existing.code,
+    defaultNotes: `${payload.productName.trim()}${payload.notes.trim() ? ` · ${payload.notes.trim()}` : ''}`,
+    now,
+  });
   return updated;
 }
 
@@ -1808,6 +1852,7 @@ export async function localDeletePurchase(
     gallery: existing.gallery || [],
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
+  await deleteLocalLinkedPaymentInstrumentsBySource(db, purchaseId);
   return updated;
 }
 
@@ -1838,6 +1883,22 @@ export async function localAddCustomerCreditTransaction(
     creditTransactions: [tx, ...(existing.creditTransactions || [])],
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'customer_credit',
+    sourceId: tx.id,
+    direction: tx.txType === 'repayment' ? 'incoming' : 'outgoing',
+    partyRole: tx.txType === 'repayment' ? 'client' : 'administration',
+    customerId: existing.id,
+    customerName: existing.name,
+    customerPhone: existing.phone,
+    paymentMethod: tx.paymentMethod,
+    totalAmount: amount,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: tx.txDate,
+    defaultReference: tx.reference || existing.code,
+    defaultNotes: tx.notes,
+    now,
+  });
   return updated;
 }
 
@@ -1854,6 +1915,7 @@ export async function localDeleteCustomerCreditTransaction(
     creditTransactions: (existing.creditTransactions || []).filter((tx) => tx.id !== txId),
   };
   await putInStore(db, STORE_CUSTOMERS, updated);
+  await deleteLocalLinkedPaymentInstrumentsBySource(db, txId);
   return updated;
 }
 
@@ -2464,6 +2526,27 @@ export async function localCreatePosSale(payload: PosSalePayload): Promise<{
   };
   await putInStore(db, STORE_INVOICES, invoice);
 
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'sale',
+    sourceId: invoice.id,
+    direction: 'incoming',
+    partyRole: 'client',
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    blNumber: invoice.blNumber || invoice.invoiceNumber,
+    customerId: invoice.customerId,
+    customerName: invoice.customerName,
+    customerPhone: invoice.customerPhone,
+    paymentMethod: payMethod,
+    totalAmount: grandTotalPrice,
+    paymentBreakdown: cleanBreakdown,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: invoice.saleDate,
+    defaultReference: invoice.blNumber || invoice.invoiceNumber,
+    defaultNotes: invoice.notes,
+    now,
+  });
+
   const nextProducts = allProducts.map((p) => updatedProductsMap.get(p.id) || p);
   const primaryUpdated = updatedProductsMap.get(primaryProduct.id) || primaryProduct;
   return {
@@ -2542,10 +2625,168 @@ export async function localDeletePosSale(invoiceId: string): Promise<void> {
       });
     }
   }
+  await deleteLocalLinkedPaymentInstrumentsBySource(db, invoiceId, invoiceId);
+}
+
+async function deleteLocalLinkedPaymentInstrumentsBySource(
+  db: IDBDatabase,
+  sourceId: string,
+  invoiceId?: string
+): Promise<PaymentInstrument[]> {
   const allInst = await getAllFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS);
+  const removed: PaymentInstrument[] = [];
   for (const inst of allInst) {
-    if (inst.invoiceId === invoiceId) {
+    if (inst.sourceId === sourceId || (invoiceId && inst.invoiceId === invoiceId)) {
+      removed.push(inst);
       await deleteFromStore(db, STORE_PAYMENT_INSTRUMENTS, inst.id);
+    }
+  }
+  return removed;
+}
+
+async function syncLocalAutoPaymentInstruments(
+  db: IDBDatabase,
+  opts: {
+    sourceType: PaymentInstrumentSourceType;
+    sourceId: string;
+    direction: PaymentInstrumentDirection;
+    partyRole: PaymentInstrumentPartyRole;
+    invoiceId?: string;
+    invoiceNumber?: string;
+    blNumber?: string;
+    customerId?: string;
+    customerName?: string;
+    customerPhone?: string;
+    supplierId?: string;
+    supplierName?: string;
+    supplierPhone?: string;
+    paymentMethod: PurchasePaymentMethod;
+    totalAmount: number;
+    paymentBreakdown?: PosPaymentSplit[];
+    providedInstruments?: PosSaleInstrumentInput[];
+    defaultDate: string;
+    defaultReference?: string;
+    defaultNotes?: string;
+    now?: string;
+  }
+): Promise<void> {
+  const now = opts.now || new Date().toISOString();
+  const prevRemoved = await deleteLocalLinkedPaymentInstrumentsBySource(
+    db,
+    opts.sourceId,
+    opts.invoiceId
+  );
+
+  const targetAmounts = new Map<'check' | 'bill_of_exchange', number>();
+  if (opts.paymentMethod === 'check' || opts.paymentMethod === 'bill_of_exchange') {
+    targetAmounts.set(
+      opts.paymentMethod,
+      Math.max(0, Math.round((Number(opts.totalAmount) || 0) * 100) / 100)
+    );
+  } else if (opts.paymentMethod === 'mixed' && Array.isArray(opts.paymentBreakdown)) {
+    for (const entry of opts.paymentBreakdown) {
+      if (
+        (entry?.method === 'check' || entry?.method === 'bill_of_exchange') &&
+        Number(entry.amount) > 0
+      ) {
+        const prevAmt = targetAmounts.get(entry.method) || 0;
+        targetAmounts.set(
+          entry.method,
+          Math.round((prevAmt + Number(entry.amount)) * 100) / 100
+        );
+      }
+    }
+  }
+
+  if (targetAmounts.size === 0) return;
+
+  const storeNameRow = await getFromStore<{ key: string; value: string }>(
+    db,
+    STORE_SETTINGS,
+    'storeName'
+  );
+  const defaultAdminHolder =
+    typeof storeNameRow?.value === 'string' && storeNameRow.value.trim()
+      ? storeNameRow.value.trim()
+      : 'Administration';
+  const defaultHolder =
+    opts.partyRole === 'administration'
+      ? defaultAdminHolder
+      : (opts.customerName || '').trim() || 'Client';
+  const defaultPhone =
+    opts.partyRole === 'administration'
+      ? (opts.supplierPhone || '').trim()
+      : (opts.customerPhone || '').trim();
+  const providedList = Array.isArray(opts.providedInstruments) ? opts.providedInstruments : [];
+
+  for (const [instType, expectedAmount] of targetAmounts.entries()) {
+    const matching = providedList.filter((item) => item?.instrumentType === instType);
+    const itemsToInsert: PosSaleInstrumentInput[] =
+      matching.length > 0
+        ? matching
+        : [
+            {
+              instrumentType: instType,
+              holderName: defaultHolder,
+              customerPhone: defaultPhone,
+              bankName: '',
+              instrumentNumber: opts.blNumber || opts.defaultReference || '',
+              amount: expectedAmount,
+              blNumber: opts.blNumber || opts.defaultReference || '',
+              receiptDate: opts.defaultDate,
+              dueDate: opts.defaultDate,
+              notes: opts.defaultNotes || '',
+            },
+          ];
+
+    const perFallbackAmt =
+      itemsToInsert.length > 0
+        ? Math.round((expectedAmount / itemsToInsert.length) * 100) / 100
+        : expectedAmount;
+
+    for (let idx = 0; idx < itemsToInsert.length; idx++) {
+      const rawItem = itemsToInsert[idx];
+      const prevSameType = prevRemoved.find((r) => r.instrumentType === instType);
+      const rawAmt = Number(rawItem.amount);
+      const finalAmount =
+        Number.isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : perFallbackAmt;
+      const receiptDate = (rawItem.receiptDate || '').trim() || opts.defaultDate;
+      const dueDate = (rawItem.dueDate || '').trim() || receiptDate;
+      const status: PaymentInstrumentStatus =
+        rawItem.status || (idx === 0 && prevSameType ? prevSameType.status : 'pending');
+      const phone = (rawItem.customerPhone || '').trim() || defaultPhone;
+
+      const instrument: PaymentInstrument = {
+        id: crypto.randomUUID ? crypto.randomUUID() : `pi-${Date.now()}-${Math.random()}`,
+        instrumentType: instType,
+        direction: opts.direction,
+        partyRole: opts.partyRole,
+        sourceType: opts.sourceType,
+        sourceId: opts.sourceId,
+        invoiceId: opts.invoiceId || '',
+        invoiceNumber: opts.invoiceNumber || '',
+        blNumber: (rawItem.blNumber || opts.blNumber || opts.defaultReference || '').trim(),
+        customerId: opts.customerId || '',
+        customerName: opts.customerName || '',
+        customerPhone: opts.partyRole === 'client' ? phone : opts.customerPhone || '',
+        supplierId: opts.supplierId || '',
+        supplierName: opts.supplierName || '',
+        supplierPhone: opts.partyRole === 'administration' ? phone : opts.supplierPhone || '',
+        holderName: (rawItem.holderName || '').trim() || defaultHolder,
+        bankName: (rawItem.bankName || '').trim(),
+        instrumentNumber:
+          (rawItem.instrumentNumber || '').trim() ||
+          (opts.blNumber || opts.defaultReference || '').trim(),
+        amount: finalAmount,
+        receiptDate,
+        dueDate,
+        status,
+        notes: (rawItem.notes || opts.defaultNotes || '').trim(),
+        createdAt: now,
+        updatedAt: now,
+        ...getLocalAuditStamp(),
+      };
+      await putInStore(db, STORE_PAYMENT_INSTRUMENTS, instrument);
     }
   }
 }
@@ -2559,6 +2800,14 @@ function computeLocalPortfolioSummary(instruments: PaymentInstrument[]): Payment
   let pendingAmountMad = 0;
   let dueSoonCount = 0;
   let dueSoonAmountMad = 0;
+  let overdueCount = 0;
+  let overdueAmountMad = 0;
+  let dueTodayCount = 0;
+  let dueTodayAmountMad = 0;
+  let incomingPendingCount = 0;
+  let incomingPendingAmountMad = 0;
+  let outgoingPendingCount = 0;
+  let outgoingPendingAmountMad = 0;
   let collectedCount = 0;
   let collectedAmountMad = 0;
   let bouncedCount = 0;
@@ -2569,7 +2818,21 @@ function computeLocalPortfolioSummary(instruments: PaymentInstrument[]): Payment
     if (inst.status === 'pending' || inst.status === 'deposited') {
       pendingCount += 1;
       pendingAmountMad += amt;
+      if (inst.direction === 'outgoing' || inst.partyRole === 'administration') {
+        outgoingPendingCount += 1;
+        outgoingPendingAmountMad += amt;
+      } else {
+        incomingPendingCount += 1;
+        incomingPendingAmountMad += amt;
+      }
       const due = (inst.dueDate || inst.receiptDate || today).slice(0, 10);
+      if (due < today) {
+        overdueCount += 1;
+        overdueAmountMad += amt;
+      } else if (due === today) {
+        dueTodayCount += 1;
+        dueTodayAmountMad += amt;
+      }
       if (due <= in7Iso) {
         dueSoonCount += 1;
         dueSoonAmountMad += amt;
@@ -2589,6 +2852,14 @@ function computeLocalPortfolioSummary(instruments: PaymentInstrument[]): Payment
     pendingAmountMad: Math.round(pendingAmountMad * 100) / 100,
     dueSoonCount,
     dueSoonAmountMad: Math.round(dueSoonAmountMad * 100) / 100,
+    overdueCount,
+    overdueAmountMad: Math.round(overdueAmountMad * 100) / 100,
+    dueTodayCount,
+    dueTodayAmountMad: Math.round(dueTodayAmountMad * 100) / 100,
+    incomingPendingCount,
+    incomingPendingAmountMad: Math.round(incomingPendingAmountMad * 100) / 100,
+    outgoingPendingCount,
+    outgoingPendingAmountMad: Math.round(outgoingPendingAmountMad * 100) / 100,
     collectedCount,
     collectedAmountMad: Math.round(collectedAmountMad * 100) / 100,
     bouncedCount,
@@ -2619,15 +2890,28 @@ export async function localCreatePaymentInstrument(
   const now = new Date().toISOString();
   const recDate = (payload.receiptDate || '').trim() || now.slice(0, 10);
   const dueDate = (payload.dueDate || '').trim() || recDate;
+  const partyRole: PaymentInstrumentPartyRole =
+    payload.partyRole === 'administration' || payload.direction === 'outgoing'
+      ? 'administration'
+      : 'client';
+  const direction: PaymentInstrumentDirection =
+    payload.direction === 'outgoing' || partyRole === 'administration' ? 'outgoing' : 'incoming';
   const instrument: PaymentInstrument = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
     instrumentType: payload.instrumentType,
+    direction,
+    partyRole,
+    sourceType: payload.sourceType || 'manual',
+    sourceId: (payload.sourceId || '').trim(),
     invoiceId: (payload.invoiceId || '').trim(),
     invoiceNumber: (payload.invoiceNumber || '').trim(),
     blNumber: (payload.blNumber || '').trim(),
     customerId: (payload.customerId || '').trim(),
-    customerName: (payload.customerName || payload.holderName || '').trim(),
+    customerName: (payload.customerName || (partyRole === 'client' ? payload.holderName : '') || '').trim(),
     customerPhone: (payload.customerPhone || '').trim(),
+    supplierId: (payload.supplierId || '').trim(),
+    supplierName: (payload.supplierName || '').trim(),
+    supplierPhone: (payload.supplierPhone || '').trim(),
     holderName: (payload.holderName || '').trim(),
     bankName: (payload.bankName || '').trim(),
     instrumentNumber: (payload.instrumentNumber || '').trim(),
@@ -2652,12 +2936,20 @@ export async function localUpdatePaymentInstrument(
   const db = await openDb();
   const existing = await getFromStore<PaymentInstrument>(db, STORE_PAYMENT_INSTRUMENTS, id);
   if (!existing) throw new Error('Payment instrument not found');
+  const nextPartyRole = payload.partyRole ?? existing.partyRole ?? 'client';
+  const nextDirection =
+    payload.direction ??
+    (nextPartyRole === 'administration' ? 'outgoing' : existing.direction ?? 'incoming');
   const updated: PaymentInstrument = {
     ...existing,
     instrumentType: payload.instrumentType ?? existing.instrumentType,
+    direction: nextDirection,
+    partyRole: nextPartyRole,
     blNumber: payload.blNumber !== undefined ? payload.blNumber.trim() : existing.blNumber,
     customerName: payload.customerName !== undefined ? payload.customerName.trim() : existing.customerName,
     customerPhone: payload.customerPhone !== undefined ? payload.customerPhone.trim() : existing.customerPhone,
+    supplierName: payload.supplierName !== undefined ? payload.supplierName.trim() : existing.supplierName,
+    supplierPhone: payload.supplierPhone !== undefined ? payload.supplierPhone.trim() : existing.supplierPhone,
     holderName: payload.holderName !== undefined ? payload.holderName.trim() : existing.holderName,
     bankName: payload.bankName !== undefined ? payload.bankName.trim() : existing.bankName,
     instrumentNumber:
@@ -2951,6 +3243,9 @@ export async function localAddSupplierPurchase(
     paymentMethod: payMethod,
     ...(cleanBreakdown ? { paymentBreakdown: cleanBreakdown } : {}),
     ...(cleanDetails ? { paymentDetails: cleanDetails } : {}),
+    ...(Array.isArray(payload.paymentInstruments) && payload.paymentInstruments.length > 0
+      ? { paymentInstruments: payload.paymentInstruments }
+      : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -2960,6 +3255,23 @@ export async function localAddSupplierPurchase(
     purchases: [purchase, ...(existing.purchases || [])],
   };
   await putInStore(db, STORE_SUPPLIERS, updated);
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'supplier_purchase',
+    sourceId: purchase.id,
+    direction: 'outgoing',
+    partyRole: 'administration',
+    supplierId: existing.id,
+    supplierName: existing.name,
+    supplierPhone: existing.phone,
+    paymentMethod: payMethod,
+    totalAmount: purchase.totalCost,
+    paymentBreakdown: cleanBreakdown,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: purchase.purchaseDate,
+    defaultReference: purchase.productCode || existing.code,
+    defaultNotes: `${purchase.productName}${purchase.notes ? ` · ${purchase.notes}` : ''}`,
+    now,
+  });
   return updated;
 }
 
@@ -2974,38 +3286,61 @@ export async function localUpdateSupplierPurchase(
   const now = new Date().toISOString();
   const qty = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitCost = Math.max(0, Number(payload.unitCost) || 0);
+  const totalCost = Math.round(qty * unitCost * 100) / 100;
   const payMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
   const cleanBreakdown = sanitizeLocalSupplierPaymentBreakdown(payload.paymentBreakdown);
   const cleanDetails =
     sanitizePaymentTransferDetails(payload.paymentDetails, payMethod) ||
     cleanBreakdown?.find((b) => b.transferDetails)?.transferDetails;
-  const purchases = (existing.purchases || []).map((p) =>
-    p.id === purchaseId
-      ? {
-          ...p,
-          productId: payload.productId || '',
-          productCode: payload.productCode.trim(),
-          productName: payload.productName.trim(),
-          category: (payload.category || '').trim(),
-          warehouseId: payload.warehouseId || '',
-          warehouseName: (payload.warehouseName || '').trim(),
-          quantity: qty,
-          unitCost,
-          totalCost: Math.round(qty * unitCost * 100) / 100,
-          purchaseDate: payload.purchaseDate || p.purchaseDate,
-          paymentMethod: payMethod,
-          paymentBreakdown: cleanBreakdown,
-          paymentDetails: cleanDetails,
-          notes: payload.notes.trim(),
-        }
-      : p
-  );
+  let updatedPurchaseDate = now.slice(0, 10);
+  const purchases = (existing.purchases || []).map((p) => {
+    if (p.id !== purchaseId) return p;
+    updatedPurchaseDate = payload.purchaseDate || p.purchaseDate;
+    return {
+      ...p,
+      productId: payload.productId || '',
+      productCode: payload.productCode.trim(),
+      productName: payload.productName.trim(),
+      category: (payload.category || '').trim(),
+      warehouseId: payload.warehouseId || '',
+      warehouseName: (payload.warehouseName || '').trim(),
+      quantity: qty,
+      unitCost,
+      totalCost,
+      purchaseDate: updatedPurchaseDate,
+      paymentMethod: payMethod,
+      paymentBreakdown: cleanBreakdown,
+      paymentDetails: cleanDetails,
+      paymentInstruments:
+        Array.isArray(payload.paymentInstruments) && payload.paymentInstruments.length > 0
+          ? payload.paymentInstruments
+          : undefined,
+      notes: payload.notes.trim(),
+    };
+  });
   const updated: Supplier = {
     ...existing,
     updatedAt: now,
     purchases,
   };
   await putInStore(db, STORE_SUPPLIERS, updated);
+  await syncLocalAutoPaymentInstruments(db, {
+    sourceType: 'supplier_purchase',
+    sourceId: purchaseId,
+    direction: 'outgoing',
+    partyRole: 'administration',
+    supplierId: existing.id,
+    supplierName: existing.name,
+    supplierPhone: existing.phone,
+    paymentMethod: payMethod,
+    totalAmount: totalCost,
+    paymentBreakdown: cleanBreakdown,
+    providedInstruments: payload.paymentInstruments,
+    defaultDate: updatedPurchaseDate,
+    defaultReference: payload.productCode.trim() || existing.code,
+    defaultNotes: `${payload.productName.trim()}${payload.notes.trim() ? ` · ${payload.notes.trim()}` : ''}`,
+    now,
+  });
   return updated;
 }
 
@@ -3023,6 +3358,7 @@ export async function localDeleteSupplierPurchase(
     gallery: existing.gallery || [],
   };
   await putInStore(db, STORE_SUPPLIERS, updated);
+  await deleteLocalLinkedPaymentInstrumentsBySource(db, purchaseId);
   return updated;
 }
 

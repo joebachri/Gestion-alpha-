@@ -44,6 +44,7 @@ import type {
   PosInvoice,
   PosInvoiceItem,
   PosPaymentSplit,
+  PosSaleInstrumentInput,
   PosSalePayload,
   PosSummary,
   Product,
@@ -83,6 +84,12 @@ import {
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
 import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
+import {
+  createDefaultInstrumentDraft,
+  isPortfolioInstrumentMethod,
+  PaymentInstrumentInputs,
+  validatePortfolioInstrumentDrafts,
+} from './PaymentInstrumentInputs';
 
 interface PosSalesModalProps {
   isOpen: boolean;
@@ -157,6 +164,8 @@ type SplitMethod =
   | 'damancash'
   | 'transfer'
   | 'card'
+  | 'check'
+  | 'bill_of_exchange'
   | 'credit';
 
 const SPLIT_METHOD_LIST: SplitMethod[] = [
@@ -168,6 +177,8 @@ const SPLIT_METHOD_LIST: SplitMethod[] = [
   'damancash',
   'transfer',
   'card',
+  'check',
+  'bill_of_exchange',
   'credit',
 ];
 
@@ -180,6 +191,8 @@ const EMPTY_SPLIT_AMOUNTS: Record<SplitMethod, string> = {
   damancash: '',
   transfer: '',
   card: '',
+  check: '',
+  bill_of_exchange: '',
   credit: '',
 };
 
@@ -329,6 +342,7 @@ export function PosSalesModal({
   const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
   const [cardModalOpen, setCardModalOpen] = useState(false);
   const [cardModalAmountDisplay, setCardModalAmountDisplay] = useState(0);
+  const [instrumentDrafts, setInstrumentDrafts] = useState<PosSaleInstrumentInput[]>([]);
   const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [createShipmentAfterBl, setCreateShipmentAfterBl] = useState(false);
@@ -402,6 +416,7 @@ export function PosSalesModal({
     setPaymentMode('single');
     setSinglePaymentMethod('cash');
     setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
+    setInstrumentDrafts([]);
     setSaleDate(todayStr);
     setNotes('');
     setDailySummaryOpen(false);
@@ -582,7 +597,7 @@ export function PosSalesModal({
         : allSalesRows.filter((r) => r.key === salesCatFilter);
     const salesTotal = salesRows.reduce((s, r) => s + r.total, 0);
 
-    // Mode de paiement (espèces, transferts agence, carte, virement, crédit, autre)
+    // Mode de paiement (espèces, transferts agence, carte, chèque, lettre de change, virement, crédit, autre)
     const payBuckets: Record<string, { qnt: number; total: number }> = {
       cash: { qnt: 0, total: 0 },
       wafacash: { qnt: 0, total: 0 },
@@ -591,6 +606,8 @@ export function PosSalesModal({
       baridcash: { qnt: 0, total: 0 },
       damancash: { qnt: 0, total: 0 },
       card: { qnt: 0, total: 0 },
+      check: { qnt: 0, total: 0 },
+      bill_of_exchange: { qnt: 0, total: 0 },
       transfer: { qnt: 0, total: 0 },
       credit: { qnt: 0, total: 0 },
       other: { qnt: 0, total: 0 },
@@ -618,6 +635,8 @@ export function PosSalesModal({
       { key: 'baridcash', designation: t.paymentBaridcash },
       { key: 'damancash', designation: t.paymentDamancash },
       { key: 'card', designation: t.paymentCard },
+      { key: 'check', designation: t.paymentCheck },
+      { key: 'bill_of_exchange', designation: t.paymentBillOfExchange },
       { key: 'transfer', designation: t.paymentTransfer },
       { key: 'credit', designation: t.paymentCredit },
       { key: 'other', designation: t.paymentOther },
@@ -1089,6 +1108,75 @@ export function PosSalesModal({
     }
   };
 
+  const currentBlLabelForSync = useMemo(() => {
+    const raw = (blSeqInput || '').trim();
+    if (raw) return raw;
+    return formatBlCode(summary.nextBlSeq || 1, saleDate);
+  }, [blSeqInput, saleDate, summary.nextBlSeq]);
+
+  useEffect(() => {
+    if (!paymentModalOpen) return;
+    const targets: Array<{ type: 'check' | 'bill_of_exchange'; amountMad: number }> = [];
+    if (paymentMode === 'single') {
+      if (isPortfolioInstrumentMethod(singlePaymentMethod)) {
+        targets.push({
+          type: singlePaymentMethod,
+          amountMad: Math.max(0, Math.round(convertToMad(cartGrandTotalDisplay, currency) * 100) / 100),
+        });
+      }
+    } else {
+      for (const m of ['check', 'bill_of_exchange'] as const) {
+        const amtDisplay = Math.max(0, Number(splitAmounts[m]) || 0);
+        if (amtDisplay > 0) {
+          targets.push({
+            type: m,
+            amountMad: Math.round(convertToMad(amtDisplay, currency) * 100) / 100,
+          });
+        }
+      }
+    }
+
+    setInstrumentDrafts((prev) => {
+      if (targets.length === 0) return prev.length === 0 ? prev : [];
+      const defaultHolder = customerName.trim() || t.posWalkInShort;
+      const defaultPhone = customerPhone.trim();
+      const effectiveReceipt = saleDate || new Date().toISOString().slice(0, 10);
+      return targets.map((tgt) => {
+        const existing = prev.find((d) => d.instrumentType === tgt.type);
+        if (existing) {
+          return {
+            ...existing,
+            amount: tgt.amountMad,
+            holderName: existing.holderName || defaultHolder,
+            customerPhone: existing.customerPhone || defaultPhone,
+            blNumber: currentBlLabelForSync,
+            receiptDate: existing.receiptDate || effectiveReceipt,
+          };
+        }
+        return createDefaultInstrumentDraft(tgt.type, {
+          holderName: defaultHolder,
+          customerPhone: defaultPhone,
+          amountMad: tgt.amountMad,
+          receiptDate: effectiveReceipt,
+          dueDate: effectiveReceipt,
+          blNumber: currentBlLabelForSync,
+        });
+      });
+    });
+  }, [
+    paymentModalOpen,
+    paymentMode,
+    singlePaymentMethod,
+    splitAmounts,
+    cartGrandTotalDisplay,
+    currency,
+    customerName,
+    customerPhone,
+    saleDate,
+    currentBlLabelForSync,
+    t.posWalkInShort,
+  ]);
+
   const handleConfirmPaymentAndPrint = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cartItems.length === 0 || submitting) return;
@@ -1174,6 +1262,14 @@ export function PosSalesModal({
       }
     }
 
+    if (instrumentDrafts.length > 0) {
+      const instErr = validatePortfolioInstrumentDrafts(instrumentDrafts, lang);
+      if (instErr) {
+        setErrorMsg(instErr);
+        return;
+      }
+    }
+
     setSubmitting(true);
     setErrorMsg('');
     try {
@@ -1197,6 +1293,7 @@ export function PosSalesModal({
         paymentBreakdown: breakdown,
         paymentDetails: finalPaymentDetails,
         cardDetails: finalCardDetails,
+        paymentInstruments: instrumentDrafts.length > 0 ? instrumentDrafts : undefined,
         documentType: 'bl',
         blNumber: currentBlLabel,
         saleDate: saleDate || new Date().toISOString().slice(0, 10),
@@ -1215,6 +1312,7 @@ export function PosSalesModal({
         setNotes('');
         setCreateShipmentAfterBl(false);
         setSplitAmounts({ ...EMPTY_SPLIT_AMOUNTS });
+        setInstrumentDrafts([]);
         setTransferDetailsByMethod({});
         setActiveTransferModalMethod(null);
         setCardDetails(null);
@@ -2839,6 +2937,8 @@ export function PosSalesModal({
                           <option value="baridcash">{t.paymentBaridcash}</option>
                           <option value="damancash">{t.paymentDamancash}</option>
                           <option value="card">{t.paymentCard}</option>
+                          <option value="check">{t.paymentCheck}</option>
+                          <option value="bill_of_exchange">{t.paymentBillOfExchange}</option>
                           <option value="transfer">{t.paymentTransfer}</option>
                           <option value="credit">{t.paymentCredit}</option>
                           <option value="other">{t.paymentOther}</option>
@@ -3159,6 +3259,8 @@ export function PosSalesModal({
                         ['baridcash', t.paymentBaridcash, Banknote],
                         ['damancash', t.paymentDamancash, Banknote],
                         ['card', t.paymentCard, CreditCard],
+                        ['check', t.paymentCheck, Landmark],
+                        ['bill_of_exchange', t.paymentBillOfExchange, FileText],
                         ['transfer', t.paymentTransfer, Landmark],
                         ['credit', t.paymentCredit, FileText],
                         ['other', t.paymentOther, FileText],
@@ -3209,6 +3311,15 @@ export function PosSalesModal({
                       }}
                     />
                   )}
+                  {isPortfolioInstrumentMethod(singlePaymentMethod) && instrumentDrafts.length > 0 && (
+                    <PaymentInstrumentInputs
+                      lang={lang}
+                      currency={currency}
+                      partyRole="client"
+                      drafts={instrumentDrafts}
+                      onChange={setInstrumentDrafts}
+                    />
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5 rounded-2xl border border-[#DCE7E0] bg-[#F7FAF8] p-3.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
@@ -3222,6 +3333,8 @@ export function PosSalesModal({
                       ['damancash', t.paymentDamancash],
                       ['transfer', t.paymentTransfer],
                       ['card', t.paymentCard],
+                      ['check', t.paymentCheck],
+                      ['bill_of_exchange', t.paymentBillOfExchange],
                       ['credit', t.paymentCredit],
                     ] as const
                   ).map(([method, label]) => {
@@ -3309,6 +3422,16 @@ export function PosSalesModal({
                       </div>
                     );
                   })}
+                  {instrumentDrafts.length > 0 && (
+                    <PaymentInstrumentInputs
+                      lang={lang}
+                      currency={currency}
+                      partyRole="client"
+                      drafts={instrumentDrafts}
+                      onChange={setInstrumentDrafts}
+                      compact
+                    />
+                  )}
                   <div className="flex items-center justify-between border-t border-[#DCE7E0] pt-2 text-xs font-bold dark:border-[#1E3A2D]">
                     <span className="text-[#335947] dark:text-[#9EC0AE]">
                       {t.posSplitRemaining}

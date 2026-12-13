@@ -27,6 +27,7 @@ import type {
   Language,
   PaymentTransferDetails,
   PosInvoice,
+  PosSaleInstrumentInput,
   PosSalePayload,
   Product,
   ProductDigitalFile,
@@ -49,6 +50,12 @@ import {
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
 import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
+import {
+  createDefaultInstrumentDraft,
+  isPortfolioInstrumentMethod,
+  PaymentInstrumentInputs,
+  validatePortfolioInstrumentDrafts,
+} from './PaymentInstrumentInputs';
 
 export type QrScanMode = 'view' | 'sell' | 'pos_pick';
 
@@ -94,6 +101,8 @@ const PAYMENT_METHODS: PurchasePaymentMethod[] = [
   'damancash',
   'transfer',
   'card',
+  'check',
+  'bill_of_exchange',
   'credit',
   'other',
 ];
@@ -264,6 +273,7 @@ export function QrScannerModal({
     useState<CashAgencyPaymentMethod | null>(null);
   const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
   const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [instrumentDrafts, setInstrumentDrafts] = useState<PosSaleInstrumentInput[]>([]);
   const [saleCustomerId, setSaleCustomerId] = useState('');
   const [saleCustomerName, setSaleCustomerName] = useState('');
   const [saleCustomerPhone, setSaleCustomerPhone] = useState('');
@@ -504,12 +514,71 @@ export function QrScannerModal({
     setSalePaymentMethod('cash');
     setCardDetails(null);
     setCardModalOpen(false);
+    setInstrumentDrafts([]);
     setSaleNotes('');
     setSaleCustomerId(lockedCustomer?.id || '');
     setSaleCustomerName(lockedCustomer?.name || '');
     setSaleCustomerPhone(lockedCustomer?.phone || '');
     busyScanRef.current = false;
   }, [isOpen, initialMode, clientOnly, lockedCustomer, stopCamera]);
+
+  const maxStockForSync = pendingSaleFile
+    ? Math.max(1, Number(pendingSaleFile.product.quantity) || 1)
+    : 1;
+  const clampedQtyForSync = Math.min(
+    maxStockForSync,
+    Math.max(1, Math.floor(Number(saleQuantity) || 1))
+  );
+  const cartTotalDisplayForSync = qrCart.reduce(
+    (sum, item) => sum + item.quantity * item.unitPriceDisplay,
+    0
+  );
+  const pendingTotalDisplayForSync = pendingSaleFile
+    ? clampedQtyForSync * Math.max(0, Number(saleUnitPrice) || 0)
+    : 0;
+  const combinedSaleTotalMadForSync =
+    Math.round(convertToMad(cartTotalDisplayForSync + pendingTotalDisplayForSync, currency) * 100) /
+    100;
+
+  useEffect(() => {
+    if (!isOpen || !isPortfolioInstrumentMethod(salePaymentMethod)) {
+      setInstrumentDrafts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultHolder = saleCustomerName.trim() || t.posWalkInShort;
+    const defaultPhone = saleCustomerPhone.trim();
+    setInstrumentDrafts((prev) => {
+      const existing = prev.find((d) => d.instrumentType === salePaymentMethod);
+      if (existing) {
+        return [
+          {
+            ...existing,
+            amount: combinedSaleTotalMadForSync,
+            holderName: existing.holderName || defaultHolder,
+            customerPhone: existing.customerPhone || defaultPhone,
+            receiptDate: existing.receiptDate || today,
+          },
+        ];
+      }
+      return [
+        createDefaultInstrumentDraft(salePaymentMethod, {
+          holderName: defaultHolder,
+          customerPhone: defaultPhone,
+          amountMad: combinedSaleTotalMadForSync,
+          receiptDate: today,
+          dueDate: today,
+        }),
+      ];
+    });
+  }, [
+    isOpen,
+    salePaymentMethod,
+    combinedSaleTotalMadForSync,
+    saleCustomerName,
+    saleCustomerPhone,
+    t.posWalkInShort,
+  ]);
 
   useEffect(() => {
     if (!isOpen || soldReceipt || pendingSaleFile) {
@@ -605,6 +674,12 @@ export function QrScannerModal({
         return;
       }
       resolvedCardDetails = cardDetails || undefined;
+    } else if (isPortfolioInstrumentMethod(salePaymentMethod)) {
+      const instErr = validatePortfolioInstrumentDrafts(instrumentDrafts, lang);
+      if (instErr) {
+        setErrorMsg(instErr);
+        return;
+      }
     }
     setSaleSubmitting(true);
     setErrorMsg('');
@@ -625,6 +700,10 @@ export function QrScannerModal({
         paymentMethod: salePaymentMethod,
         paymentDetails,
         cardDetails: resolvedCardDetails,
+        paymentInstruments:
+          isPortfolioInstrumentMethod(salePaymentMethod) && instrumentDrafts.length > 0
+            ? instrumentDrafts
+            : undefined,
         notes: saleNotes.trim(),
         source: 'qr_scan',
       });
@@ -634,6 +713,7 @@ export function QrScannerModal({
       setActiveTransferModalMethod(null);
       setCardDetails(null);
       setCardModalOpen(false);
+      setInstrumentDrafts([]);
       setNoticeMsg('');
       setSoldReceipt(result);
     } catch (err) {
@@ -965,6 +1045,16 @@ export function QrScannerModal({
                   onEdit={() => setCardModalOpen(true)}
                 />
               )}
+              {isPortfolioInstrumentMethod(salePaymentMethod) && instrumentDrafts.length > 0 && (
+                <PaymentInstrumentInputs
+                  lang={lang}
+                  currency={currency}
+                  partyRole="client"
+                  drafts={instrumentDrafts}
+                  onChange={setInstrumentDrafts}
+                  compact
+                />
+              )}
 
               <button
                 type="button"
@@ -1256,6 +1346,16 @@ export function QrScannerModal({
                   details={cardDetails}
                   lang={lang}
                   onEdit={() => setCardModalOpen(true)}
+                />
+              )}
+              {isPortfolioInstrumentMethod(salePaymentMethod) && instrumentDrafts.length > 0 && (
+                <PaymentInstrumentInputs
+                  lang={lang}
+                  currency={currency}
+                  partyRole="client"
+                  drafts={instrumentDrafts}
+                  onChange={setInstrumentDrafts}
+                  compact
                 />
               )}
 

@@ -31,6 +31,7 @@ import type {
   Language,
   PaymentTransferDetails,
   PosInvoice,
+  PosSaleInstrumentInput,
   PosSalePayload,
   Product,
   ProductDigitalFile,
@@ -63,6 +64,12 @@ import {
   PaymentTransferSummaryBanner,
 } from './PaymentTransferDetailsModal';
 import { CardPaymentModal, CardPaymentSummaryBanner } from './CardPaymentModal';
+import {
+  createDefaultInstrumentDraft,
+  isPortfolioInstrumentMethod,
+  PaymentInstrumentInputs,
+  validatePortfolioInstrumentDrafts,
+} from './PaymentInstrumentInputs';
 
 interface ProductDigitalFileModalProps {
   digitalFile: ProductDigitalFile | null;
@@ -131,6 +138,7 @@ export function ProductDigitalFileModal({
     useState<CashAgencyPaymentMethod | null>(null);
   const [cardDetails, setCardDetails] = useState<CardTerminalDetails | null>(null);
   const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [instrumentDrafts, setInstrumentDrafts] = useState<PosSaleInstrumentInput[]>([]);
   const [sellNotes, setSellNotes] = useState('');
   const [submittingSale, setSubmittingSale] = useState(false);
   const [saleError, setSaleError] = useState('');
@@ -149,6 +157,7 @@ export function ProductDigitalFileModal({
     setActiveTransferModalMethod(null);
     setCardDetails(null);
     setCardModalOpen(false);
+    setInstrumentDrafts([]);
     if (digitalFile) {
       setSellQty('1');
       setSellPriceDisplay(String(convertFromMad(digitalFile.product.sellingPrice, currency)));
@@ -159,6 +168,55 @@ export function ProductDigitalFileModal({
       setSellNotes('');
     }
   }, [digitalFile?.product.id, currency]);
+
+  const quickSellQtyNum = Math.max(1, Math.floor(Number(sellQty) || 1));
+  const quickSellUnitMad =
+    sellPriceDisplay.trim() !== ''
+      ? convertToMad(Number(sellPriceDisplay) || 0, currency)
+      : Number(digitalFile?.product.sellingPrice) || 0;
+  const quickSellTotalMad = Math.round(quickSellQtyNum * quickSellUnitMad * 100) / 100;
+
+  useEffect(() => {
+    if (!showQuickSell || !isPortfolioInstrumentMethod(sellPayment)) {
+      setInstrumentDrafts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const matchedCust = customers.find((c) => c.id === sellCustomerId);
+    const defaultHolder = matchedCust?.name || sellCustomerName.trim() || t.posWalkInShort;
+    const defaultPhone = matchedCust?.phone || '';
+    setInstrumentDrafts((prev) => {
+      const existing = prev.find((d) => d.instrumentType === sellPayment);
+      if (existing) {
+        return [
+          {
+            ...existing,
+            amount: quickSellTotalMad,
+            holderName: existing.holderName || defaultHolder,
+            customerPhone: existing.customerPhone || defaultPhone,
+            receiptDate: existing.receiptDate || today,
+          },
+        ];
+      }
+      return [
+        createDefaultInstrumentDraft(sellPayment, {
+          holderName: defaultHolder,
+          customerPhone: defaultPhone,
+          amountMad: quickSellTotalMad,
+          receiptDate: today,
+          dueDate: today,
+        }),
+      ];
+    });
+  }, [
+    showQuickSell,
+    sellPayment,
+    quickSellTotalMad,
+    sellCustomerId,
+    sellCustomerName,
+    customers,
+    t.posWalkInShort,
+  ]);
 
   useEffect(() => {
     if (!digitalFile) {
@@ -225,6 +283,12 @@ export function ProductDigitalFileModal({
         return;
       }
       resolvedCardDetails = cardDetails || undefined;
+    } else if (isPortfolioInstrumentMethod(sellPayment)) {
+      const instErr = validatePortfolioInstrumentDrafts(instrumentDrafts, lang);
+      if (instErr) {
+        setSaleError(instErr);
+        return;
+      }
     }
     setSubmittingSale(true);
     setSaleError('');
@@ -243,6 +307,10 @@ export function ProductDigitalFileModal({
         paymentMethod: sellPayment,
         paymentDetails,
         cardDetails: resolvedCardDetails,
+        paymentInstruments:
+          isPortfolioInstrumentMethod(sellPayment) && instrumentDrafts.length > 0
+            ? instrumentDrafts
+            : undefined,
         notes: sellNotes.trim(),
         source: 'pos_manual',
       });
@@ -251,6 +319,7 @@ export function ProductDigitalFileModal({
         setActiveTransferModalMethod(null);
         setCardDetails(null);
         setCardModalOpen(false);
+        setInstrumentDrafts([]);
         setShowQuickSell(false);
       }
     } catch (err) {
@@ -900,6 +969,8 @@ export function ProductDigitalFileModal({
                             <option value="damancash">{t.paymentDamancash}</option>
                             <option value="transfer">{t.paymentTransfer}</option>
                             <option value="card">{t.paymentCard}</option>
+                            <option value="check">{t.paymentCheck}</option>
+                            <option value="bill_of_exchange">{t.paymentBillOfExchange}</option>
                             <option value="other">{t.paymentOther}</option>
                           </select>
                         </div>
@@ -982,6 +1053,16 @@ export function ProductDigitalFileModal({
                           details={cardDetails}
                           lang={lang}
                           onEdit={() => setCardModalOpen(true)}
+                        />
+                      )}
+                      {isPortfolioInstrumentMethod(sellPayment) && instrumentDrafts.length > 0 && (
+                        <PaymentInstrumentInputs
+                          lang={lang}
+                          currency={currency}
+                          partyRole="client"
+                          drafts={instrumentDrafts}
+                          onChange={setInstrumentDrafts}
+                          compact
                         />
                       )}
 

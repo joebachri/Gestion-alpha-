@@ -524,12 +524,19 @@ interface ProductHistoryRow {
 interface PaymentInstrumentRow {
   id: string;
   instrument_type: string;
+  direction?: string;
+  party_role?: string;
+  source_type?: string;
+  source_id?: string;
   invoice_id: string;
   invoice_number: string;
   bl_number: string;
   customer_id: string;
   customer_name: string;
   customer_phone: string;
+  supplier_id?: string;
+  supplier_name?: string;
+  supplier_phone?: string;
   holder_name: string;
   bank_name: string;
   instrument_number: string;
@@ -1299,6 +1306,32 @@ const shipmentColumns = (
 if (!shipmentColumns.includes('include_product_qr')) {
   db.exec('ALTER TABLE shipments ADD COLUMN include_product_qr INTEGER NOT NULL DEFAULT 1');
 }
+
+const paymentInstrumentColumns = (
+  db.prepare('PRAGMA table_info(payment_instruments)').all() as Array<{ name: string }>
+).map((col) => col.name);
+if (!paymentInstrumentColumns.includes('direction')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN direction TEXT NOT NULL DEFAULT 'incoming'");
+}
+if (!paymentInstrumentColumns.includes('party_role')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN party_role TEXT NOT NULL DEFAULT 'client'");
+}
+if (!paymentInstrumentColumns.includes('source_type')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN source_type TEXT NOT NULL DEFAULT 'manual'");
+}
+if (!paymentInstrumentColumns.includes('source_id')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN source_id TEXT NOT NULL DEFAULT ''");
+}
+if (!paymentInstrumentColumns.includes('supplier_id')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN supplier_id TEXT NOT NULL DEFAULT ''");
+}
+if (!paymentInstrumentColumns.includes('supplier_name')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN supplier_name TEXT NOT NULL DEFAULT ''");
+}
+if (!paymentInstrumentColumns.includes('supplier_phone')) {
+  db.exec("ALTER TABLE payment_instruments ADD COLUMN supplier_phone TEXT NOT NULL DEFAULT ''");
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_payment_instruments_source ON payment_instruments(source_id)');
 
 const AUDIT_TABLES = [
   'products',
@@ -3080,30 +3113,53 @@ function mapSuppliersWithPurchases(rows: SupplierRow[]) {
   const galleryStmt = db.prepare(
     'SELECT * FROM supplier_gallery WHERE supplier_id = ? ORDER BY created_at DESC'
   );
+  const instStmt = db.prepare(
+    'SELECT * FROM payment_instruments WHERE source_id = ? ORDER BY created_at ASC'
+  );
   return rows.map((row) => {
-    const purchases = (purchaseStmt.all(row.id) as SupplierPurchaseRow[]).map((p) => ({
-      id: p.id,
-      supplierId: p.supplier_id,
-      productId: p.product_id || '',
-      productCode: p.product_code,
-      productName: p.product_name,
-      category: p.category || '',
-      warehouseId: p.warehouse_id || '',
-      warehouseName: p.warehouse_name || '',
-      quantity: p.quantity,
-      unitCost: p.unit_cost,
-      totalCost: p.total_cost,
-      purchaseDate: p.purchase_date,
-      paymentMethod: p.payment_method || 'cash',
-      paymentBreakdown: parsePaymentBreakdownJson(p.payment_breakdown_json),
-      paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
-      notes: p.notes || '',
-      createdAt: p.created_at,
-      createdByUserId: p.created_by_user_id || '',
-      createdByUserName: p.created_by_user_name || '',
-      branchId: p.branch_id || '',
-      branchName: p.branch_name || '',
-    }));
+    const purchases = (purchaseStmt.all(row.id) as SupplierPurchaseRow[]).map((p) => {
+      const linkedInsts = (instStmt.all(p.id) as PaymentInstrumentRow[]).map((inst) => ({
+        instrumentType: (['check', 'bill_of_exchange', 'card'].includes(inst.instrument_type)
+          ? inst.instrument_type
+          : 'check') as 'check' | 'bill_of_exchange' | 'card',
+        holderName: inst.holder_name || '',
+        customerPhone: inst.supplier_phone || inst.customer_phone || '',
+        bankName: inst.bank_name || '',
+        instrumentNumber: inst.instrument_number || '',
+        amount: Number(inst.amount) || 0,
+        blNumber: inst.bl_number || '',
+        receiptDate: inst.receipt_date || '',
+        dueDate: inst.due_date || '',
+        status: (['pending', 'deposited', 'collected', 'bounced', 'cancelled'].includes(inst.status)
+          ? inst.status
+          : 'pending') as 'pending' | 'deposited' | 'collected' | 'bounced' | 'cancelled',
+        notes: inst.notes || '',
+      }));
+      return {
+        id: p.id,
+        supplierId: p.supplier_id,
+        productId: p.product_id || '',
+        productCode: p.product_code,
+        productName: p.product_name,
+        category: p.category || '',
+        warehouseId: p.warehouse_id || '',
+        warehouseName: p.warehouse_name || '',
+        quantity: p.quantity,
+        unitCost: p.unit_cost,
+        totalCost: p.total_cost,
+        purchaseDate: p.purchase_date,
+        paymentMethod: p.payment_method || 'cash',
+        paymentBreakdown: parsePaymentBreakdownJson(p.payment_breakdown_json),
+        paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
+        ...(linkedInsts.length > 0 ? { paymentInstruments: linkedInsts } : {}),
+        notes: p.notes || '',
+        createdAt: p.created_at,
+        createdByUserId: p.created_by_user_id || '',
+        createdByUserName: p.created_by_user_name || '',
+        branchId: p.branch_id || '',
+        branchName: p.branch_name || '',
+      };
+    });
     const gallery = (galleryStmt.all(row.id) as SupplierGalleryRow[]).map((g) => ({
       id: g.id,
       supplierId: g.supplier_id,
@@ -3675,17 +3731,47 @@ function mapShipmentRow(row: ShipmentRow): Shipment {
 }
 
 function mapPaymentInstrumentRow(row: PaymentInstrumentRow) {
+  const direction = row.direction === 'outgoing' ? 'outgoing' : 'incoming';
+  const partyRole = row.party_role === 'administration' ? 'administration' : 'client';
+  const validSourceTypes = new Set([
+    'sale',
+    'customer_purchase',
+    'customer_credit',
+    'supplier_purchase',
+    'purchase_order',
+    'manual',
+  ]);
+  const sourceType = (
+    typeof row.source_type === 'string' && validSourceTypes.has(row.source_type)
+      ? row.source_type
+      : row.invoice_id
+        ? 'sale'
+        : 'manual'
+  ) as
+    | 'sale'
+    | 'customer_purchase'
+    | 'customer_credit'
+    | 'supplier_purchase'
+    | 'purchase_order'
+    | 'manual';
   return {
     id: row.id,
     instrumentType: (['check', 'bill_of_exchange', 'card'].includes(row.instrument_type)
       ? row.instrument_type
       : 'check') as 'check' | 'bill_of_exchange' | 'card',
+    direction: direction as 'incoming' | 'outgoing',
+    partyRole: partyRole as 'client' | 'administration',
+    sourceType,
+    sourceId: row.source_id || row.invoice_id || '',
     invoiceId: row.invoice_id || '',
     invoiceNumber: row.invoice_number || '',
     blNumber: row.bl_number || '',
     customerId: row.customer_id || '',
     customerName: row.customer_name || '',
     customerPhone: row.customer_phone || '',
+    supplierId: row.supplier_id || '',
+    supplierName: row.supplier_name || '',
+    supplierPhone: row.supplier_phone || '',
     holderName: row.holder_name || '',
     bankName: row.bank_name || '',
     instrumentNumber: row.instrument_number || '',
@@ -3717,6 +3803,14 @@ function computePaymentPortfolioSummary(
   let pendingAmountMad = 0;
   let dueSoonCount = 0;
   let dueSoonAmountMad = 0;
+  let overdueCount = 0;
+  let overdueAmountMad = 0;
+  let dueTodayCount = 0;
+  let dueTodayAmountMad = 0;
+  let incomingPendingCount = 0;
+  let incomingPendingAmountMad = 0;
+  let outgoingPendingCount = 0;
+  let outgoingPendingAmountMad = 0;
   let collectedCount = 0;
   let collectedAmountMad = 0;
   let bouncedCount = 0;
@@ -3727,7 +3821,21 @@ function computePaymentPortfolioSummary(
     if (inst.status === 'pending' || inst.status === 'deposited') {
       pendingCount += 1;
       pendingAmountMad += amt;
+      if (inst.direction === 'outgoing') {
+        outgoingPendingCount += 1;
+        outgoingPendingAmountMad += amt;
+      } else {
+        incomingPendingCount += 1;
+        incomingPendingAmountMad += amt;
+      }
       const due = (inst.dueDate || inst.receiptDate || today).slice(0, 10);
+      if (due < today) {
+        overdueCount += 1;
+        overdueAmountMad += amt;
+      } else if (due === today) {
+        dueTodayCount += 1;
+        dueTodayAmountMad += amt;
+      }
       if (due <= in7Days) {
         dueSoonCount += 1;
         dueSoonAmountMad += amt;
@@ -3747,11 +3855,237 @@ function computePaymentPortfolioSummary(
     pendingAmountMad: Math.round(pendingAmountMad * 100) / 100,
     dueSoonCount,
     dueSoonAmountMad: Math.round(dueSoonAmountMad * 100) / 100,
+    overdueCount,
+    overdueAmountMad: Math.round(overdueAmountMad * 100) / 100,
+    dueTodayCount,
+    dueTodayAmountMad: Math.round(dueTodayAmountMad * 100) / 100,
+    incomingPendingCount,
+    incomingPendingAmountMad: Math.round(incomingPendingAmountMad * 100) / 100,
+    outgoingPendingCount,
+    outgoingPendingAmountMad: Math.round(outgoingPendingAmountMad * 100) / 100,
     collectedCount,
     collectedAmountMad: Math.round(collectedAmountMad * 100) / 100,
     bouncedCount,
     bouncedAmountMad: Math.round(bouncedAmountMad * 100) / 100,
   };
+}
+
+function deleteLinkedPaymentInstrumentsBySource(sourceId: string, invoiceId?: string): string[] {
+  const existing = invoiceId
+    ? (db
+        .prepare('SELECT id FROM payment_instruments WHERE source_id = ? OR invoice_id = ?')
+        .all(sourceId, invoiceId) as Array<{ id: string }>)
+    : (db
+        .prepare('SELECT id FROM payment_instruments WHERE source_id = ?')
+        .all(sourceId) as Array<{ id: string }>);
+  if (existing.length === 0) return [];
+  if (invoiceId) {
+    db.prepare('DELETE FROM payment_instruments WHERE source_id = ? OR invoice_id = ?').run(
+      sourceId,
+      invoiceId
+    );
+  } else {
+    db.prepare('DELETE FROM payment_instruments WHERE source_id = ?').run(sourceId);
+  }
+  return existing.map((r) => r.id);
+}
+
+function syncAutoPaymentInstrumentsForSource(opts: {
+  sourceType: 'sale' | 'customer_purchase' | 'customer_credit' | 'supplier_purchase';
+  sourceId: string;
+  direction: 'incoming' | 'outgoing';
+  partyRole: 'client' | 'administration';
+  invoiceId?: string;
+  invoiceNumber?: string;
+  blNumber?: string;
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  supplierId?: string;
+  supplierName?: string;
+  supplierPhone?: string;
+  paymentMethod: string;
+  totalAmount: number;
+  paymentBreakdown?: Array<{ method?: string; amount?: number }>;
+  providedInstruments?: Array<{
+    instrumentType?: string;
+    holderName?: string;
+    customerPhone?: string;
+    bankName?: string;
+    instrumentNumber?: string;
+    amount?: number;
+    blNumber?: string;
+    receiptDate?: string;
+    dueDate?: string;
+    status?: string;
+    notes?: string;
+  }>;
+  defaultDate: string;
+  defaultReference?: string;
+  defaultNotes?: string;
+  now?: string;
+}): { deletedIds: string[]; createdIds: string[] } {
+  const now = opts.now || new Date().toISOString();
+  const prevRows = (opts.invoiceId
+    ? db
+        .prepare('SELECT * FROM payment_instruments WHERE source_id = ? OR invoice_id = ?')
+        .all(opts.sourceId, opts.invoiceId)
+    : db
+        .prepare('SELECT * FROM payment_instruments WHERE source_id = ?')
+        .all(opts.sourceId)) as PaymentInstrumentRow[];
+
+  const deletedIds = deleteLinkedPaymentInstrumentsBySource(opts.sourceId, opts.invoiceId);
+  const createdIds: string[] = [];
+
+  const targetAmounts = new Map<'check' | 'bill_of_exchange', number>();
+  if (opts.paymentMethod === 'check' || opts.paymentMethod === 'bill_of_exchange') {
+    targetAmounts.set(
+      opts.paymentMethod,
+      Math.max(0, Math.round((Number(opts.totalAmount) || 0) * 100) / 100)
+    );
+  } else if (opts.paymentMethod === 'mixed' && Array.isArray(opts.paymentBreakdown)) {
+    for (const entry of opts.paymentBreakdown) {
+      if (
+        (entry?.method === 'check' || entry?.method === 'bill_of_exchange') &&
+        Number(entry.amount) > 0
+      ) {
+        const prevAmt = targetAmounts.get(entry.method) || 0;
+        targetAmounts.set(
+          entry.method,
+          Math.round((prevAmt + Number(entry.amount)) * 100) / 100
+        );
+      }
+    }
+  }
+
+  if (targetAmounts.size === 0) {
+    return { deletedIds, createdIds };
+  }
+
+  const providedList = Array.isArray(opts.providedInstruments) ? opts.providedInstruments : [];
+  const defaultAdminHolder = getShopSetting('store_name').trim() || 'Administration';
+  const defaultHolder =
+    opts.partyRole === 'administration'
+      ? defaultAdminHolder
+      : (opts.customerName || '').trim() || 'Client';
+  const defaultPhone =
+    opts.partyRole === 'administration'
+      ? (opts.supplierPhone || '').trim()
+      : (opts.customerPhone || '').trim();
+  const validStatuses = new Set(['pending', 'deposited', 'collected', 'bounced', 'cancelled']);
+
+  const insertStmt = db.prepare(
+    `INSERT INTO payment_instruments (
+      id, instrument_type, direction, party_role, source_type, source_id,
+      invoice_id, invoice_number, bl_number,
+      customer_id, customer_name, customer_phone,
+      supplier_id, supplier_name, supplier_phone,
+      holder_name, bank_name, instrument_number, amount,
+      receipt_date, due_date, status, notes, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const [instType, expectedAmount] of targetAmounts.entries()) {
+    const matchingProvided = providedList.filter((item) => item?.instrumentType === instType);
+    const itemsToInsert =
+      matchingProvided.length > 0
+        ? matchingProvided
+        : [
+            {
+              instrumentType: instType,
+              holderName: defaultHolder,
+              customerPhone: defaultPhone,
+              bankName: '',
+              instrumentNumber: opts.blNumber || opts.defaultReference || '',
+              amount: expectedAmount,
+              blNumber: opts.blNumber || opts.defaultReference || '',
+              receiptDate: opts.defaultDate,
+              dueDate: opts.defaultDate,
+              notes: opts.defaultNotes || '',
+            },
+          ];
+
+    const perFallbackAmt =
+      itemsToInsert.length > 0
+        ? Math.round((expectedAmount / itemsToInsert.length) * 100) / 100
+        : expectedAmount;
+
+    itemsToInsert.forEach((rawItem, idx) => {
+      const prevSameType = prevRows.find((r) => r.instrument_type === instType);
+      const id = crypto.randomUUID();
+      const rawAmt = Number(rawItem?.amount);
+      const finalAmount =
+        Number.isFinite(rawAmt) && rawAmt > 0 ? Math.round(rawAmt * 100) / 100 : perFallbackAmt;
+      const receiptDate =
+        typeof rawItem?.receiptDate === 'string' && rawItem.receiptDate.trim()
+          ? rawItem.receiptDate.trim().slice(0, 30)
+          : opts.defaultDate;
+      const dueDate =
+        typeof rawItem?.dueDate === 'string' && rawItem.dueDate.trim()
+          ? rawItem.dueDate.trim().slice(0, 30)
+          : receiptDate;
+      const requestedStatus =
+        typeof rawItem?.status === 'string' && validStatuses.has(rawItem.status)
+          ? rawItem.status
+          : prevSameType && idx === 0 && validStatuses.has(prevSameType.status)
+            ? prevSameType.status
+            : 'pending';
+      const holderName =
+        typeof rawItem?.holderName === 'string' && rawItem.holderName.trim()
+          ? rawItem.holderName.trim().slice(0, 160)
+          : defaultHolder;
+      const phone =
+        typeof rawItem?.customerPhone === 'string' && rawItem.customerPhone.trim()
+          ? rawItem.customerPhone.trim().slice(0, 60)
+          : defaultPhone;
+      const bankName =
+        typeof rawItem?.bankName === 'string' ? rawItem.bankName.trim().slice(0, 120) : '';
+      const instrumentNumber =
+        typeof rawItem?.instrumentNumber === 'string' && rawItem.instrumentNumber.trim()
+          ? rawItem.instrumentNumber.trim().slice(0, 120)
+          : (opts.blNumber || opts.defaultReference || '').slice(0, 120);
+      const blNumber =
+        typeof rawItem?.blNumber === 'string' && rawItem.blNumber.trim()
+          ? rawItem.blNumber.trim().slice(0, 80)
+          : (opts.blNumber || opts.defaultReference || '').slice(0, 80);
+      const notes =
+        typeof rawItem?.notes === 'string' && rawItem.notes.trim()
+          ? rawItem.notes.trim().slice(0, 500)
+          : (opts.defaultNotes || '').slice(0, 500);
+
+      insertStmt.run(
+        id,
+        instType,
+        opts.direction,
+        opts.partyRole,
+        opts.sourceType,
+        opts.sourceId,
+        opts.invoiceId || '',
+        opts.invoiceNumber || '',
+        blNumber,
+        opts.customerId || '',
+        opts.customerName || '',
+        opts.partyRole === 'client' ? phone : opts.customerPhone || '',
+        opts.supplierId || '',
+        opts.supplierName || '',
+        opts.partyRole === 'administration' ? phone : opts.supplierPhone || '',
+        holderName,
+        bankName,
+        instrumentNumber,
+        finalAmount,
+        receiptDate,
+        dueDate,
+        requestedStatus,
+        notes,
+        now,
+        now
+      );
+      stampAudit('payment_instruments', id);
+      createdIds.push(id);
+    });
+  }
+
+  return { deletedIds, createdIds };
 }
 
 function computePosSalesSummary(invoices: ReturnType<typeof mapSalesInvoiceRow>[]) {
@@ -4063,28 +4397,51 @@ function mapCustomersWithPurchases(rows: CustomerRow[]) {
   const creditTxStmt = db.prepare(
     'SELECT * FROM customer_credit_transactions WHERE customer_id = ? ORDER BY tx_date DESC, created_at DESC'
   );
+  const instStmt = db.prepare(
+    'SELECT * FROM payment_instruments WHERE source_id = ? ORDER BY created_at ASC'
+  );
   return rows.map((row) => {
-    const purchases = (purchaseStmt.all(row.id) as CustomerPurchaseRow[]).map((p) => ({
-      id: p.id,
-      customerId: p.customer_id,
-      productId: p.product_id || '',
-      productCode: p.product_code,
-      productName: p.product_name,
-      quantity: p.quantity,
-      unitPrice: p.unit_price,
-      totalPrice: p.total_price,
-      creditAmount: Number(p.credit_amount) || 0,
-      purchaseDate: p.purchase_date,
-      paymentMethod: p.payment_method || 'cash',
-      paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
-      cardDetails: parseCardDetailsJson(p.card_details_json),
-      notes: p.notes || '',
-      createdAt: p.created_at,
-      createdByUserId: p.created_by_user_id || '',
-      createdByUserName: p.created_by_user_name || '',
-      branchId: p.branch_id || '',
-      branchName: p.branch_name || '',
-    }));
+    const purchases = (purchaseStmt.all(row.id) as CustomerPurchaseRow[]).map((p) => {
+      const linkedInsts = (instStmt.all(p.id) as PaymentInstrumentRow[]).map((inst) => ({
+        instrumentType: (['check', 'bill_of_exchange', 'card'].includes(inst.instrument_type)
+          ? inst.instrument_type
+          : 'check') as 'check' | 'bill_of_exchange' | 'card',
+        holderName: inst.holder_name || '',
+        customerPhone: inst.customer_phone || '',
+        bankName: inst.bank_name || '',
+        instrumentNumber: inst.instrument_number || '',
+        amount: Number(inst.amount) || 0,
+        blNumber: inst.bl_number || '',
+        receiptDate: inst.receipt_date || '',
+        dueDate: inst.due_date || '',
+        status: (['pending', 'deposited', 'collected', 'bounced', 'cancelled'].includes(inst.status)
+          ? inst.status
+          : 'pending') as 'pending' | 'deposited' | 'collected' | 'bounced' | 'cancelled',
+        notes: inst.notes || '',
+      }));
+      return {
+        id: p.id,
+        customerId: p.customer_id,
+        productId: p.product_id || '',
+        productCode: p.product_code,
+        productName: p.product_name,
+        quantity: p.quantity,
+        unitPrice: p.unit_price,
+        totalPrice: p.total_price,
+        creditAmount: Number(p.credit_amount) || 0,
+        purchaseDate: p.purchase_date,
+        paymentMethod: p.payment_method || 'cash',
+        paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
+        cardDetails: parseCardDetailsJson(p.card_details_json),
+        ...(linkedInsts.length > 0 ? { paymentInstruments: linkedInsts } : {}),
+        notes: p.notes || '',
+        createdAt: p.created_at,
+        createdByUserId: p.created_by_user_id || '',
+        createdByUserName: p.created_by_user_name || '',
+        branchId: p.branch_id || '',
+        branchName: p.branch_name || '',
+      };
+    });
     const gallery = (galleryStmt.all(row.id) as CustomerGalleryRow[]).map((g) => ({
       id: g.id,
       customerId: g.customer_id,
@@ -8825,6 +9182,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'mixed',
@@ -9047,6 +9406,27 @@ Fichiers generes :
         now
       );
       stampAudit('sales_invoices', invoiceId);
+
+      syncAutoPaymentInstrumentsForSource({
+        sourceType: 'sale',
+        sourceId: invoiceId,
+        direction: 'incoming',
+        partyRole: 'client',
+        invoiceId,
+        invoiceNumber,
+        blNumber,
+        customerId,
+        customerName,
+        customerPhone,
+        paymentMethod,
+        totalAmount: grandTotalPrice,
+        paymentBreakdown: finalBreakdown,
+        providedInstruments: body.paymentInstruments,
+        defaultDate: saleDate,
+        defaultReference: blNumber,
+        defaultNotes: notes,
+        now,
+      });
     });
 
     tx();
@@ -9767,9 +10147,10 @@ Fichiers generes :
 
     const lineItems = parseInvoiceItemsJson(invoice);
     const now = new Date().toISOString();
+    let deletedInstrumentIds: string[] = [];
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM sales_invoices WHERE id = ?').run(invoice.id);
-      db.prepare('DELETE FROM payment_instruments WHERE invoice_id = ?').run(invoice.id);
+      deletedInstrumentIds = deleteLinkedPaymentInstrumentsBySource(invoice.id, invoice.id);
       for (const item of lineItems) {
         const product = db
           .prepare('SELECT * FROM products WHERE id = ?')
@@ -9796,6 +10177,9 @@ Fichiers generes :
     });
 
     tx();
+    for (const delId of deletedInstrumentIds) {
+      recordServerDeletionTombstone('paymentInstruments', delId);
+    }
     res.json({ ok: true, summary: getInventorySummary() });
   });
 
@@ -9810,12 +10194,247 @@ Fichiers generes :
     });
   });
 
-  app.post('/api/payment-instruments', (_req: Request, res: Response) => {
-    res.status(410).json({ error: 'FEATURE_DISABLED' });
+  app.post('/api/payment-instruments', (req: Request, res: Response) => {
+    const body = req.body as {
+      instrumentType?: string;
+      direction?: string;
+      partyRole?: string;
+      sourceType?: string;
+      sourceId?: string;
+      invoiceId?: string;
+      invoiceNumber?: string;
+      blNumber?: string;
+      customerId?: string;
+      customerName?: string;
+      customerPhone?: string;
+      supplierId?: string;
+      supplierName?: string;
+      supplierPhone?: string;
+      holderName?: string;
+      bankName?: string;
+      instrumentNumber?: string;
+      amount?: number;
+      receiptDate?: string;
+      dueDate?: string;
+      status?: string;
+      notes?: string;
+    };
+
+    const instrumentType = ['check', 'bill_of_exchange', 'card'].includes(
+      String(body?.instrumentType || '')
+    )
+      ? String(body.instrumentType)
+      : 'check';
+    const holderName = typeof body?.holderName === 'string' ? body.holderName.trim().slice(0, 160) : '';
+    const bankName = typeof body?.bankName === 'string' ? body.bankName.trim().slice(0, 120) : '';
+    const instrumentNumber =
+      typeof body?.instrumentNumber === 'string' ? body.instrumentNumber.trim().slice(0, 120) : '';
+    const amount = Math.round(toNumber(body?.amount, 0) * 100) / 100;
+    if (!(amount > 0) || !holderName) {
+      res.status(400).json({ error: 'Holder name and positive amount are required' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const receiptDate =
+      typeof body?.receiptDate === 'string' && body.receiptDate.trim()
+        ? body.receiptDate.trim().slice(0, 30)
+        : now.slice(0, 10);
+    const dueDate =
+      typeof body?.dueDate === 'string' && body.dueDate.trim()
+        ? body.dueDate.trim().slice(0, 30)
+        : receiptDate;
+    const validStatuses = new Set(['pending', 'deposited', 'collected', 'bounced', 'cancelled']);
+    const status =
+      typeof body?.status === 'string' && validStatuses.has(body.status) ? body.status : 'pending';
+    const partyRole =
+      body?.partyRole === 'administration' || body?.direction === 'outgoing'
+        ? 'administration'
+        : 'client';
+    const direction =
+      body?.direction === 'outgoing' || partyRole === 'administration' ? 'outgoing' : 'incoming';
+    const validSourceTypes = new Set([
+      'sale',
+      'customer_purchase',
+      'customer_credit',
+      'supplier_purchase',
+      'purchase_order',
+      'manual',
+    ]);
+    const sourceType =
+      typeof body?.sourceType === 'string' && validSourceTypes.has(body.sourceType)
+        ? body.sourceType
+        : 'manual';
+
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO payment_instruments (
+        id, instrument_type, direction, party_role, source_type, source_id,
+        invoice_id, invoice_number, bl_number,
+        customer_id, customer_name, customer_phone,
+        supplier_id, supplier_name, supplier_phone,
+        holder_name, bank_name, instrument_number, amount,
+        receipt_date, due_date, status, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      instrumentType,
+      direction,
+      partyRole,
+      sourceType,
+      typeof body?.sourceId === 'string' ? body.sourceId.trim().slice(0, 80) : '',
+      typeof body?.invoiceId === 'string' ? body.invoiceId.trim().slice(0, 80) : '',
+      typeof body?.invoiceNumber === 'string' ? body.invoiceNumber.trim().slice(0, 80) : '',
+      typeof body?.blNumber === 'string' ? body.blNumber.trim().slice(0, 80) : '',
+      typeof body?.customerId === 'string' ? body.customerId.trim().slice(0, 80) : '',
+      typeof body?.customerName === 'string' && body.customerName.trim()
+        ? body.customerName.trim().slice(0, 160)
+        : partyRole === 'client'
+          ? holderName
+          : '',
+      typeof body?.customerPhone === 'string' ? body.customerPhone.trim().slice(0, 60) : '',
+      typeof body?.supplierId === 'string' ? body.supplierId.trim().slice(0, 80) : '',
+      typeof body?.supplierName === 'string' ? body.supplierName.trim().slice(0, 160) : '',
+      typeof body?.supplierPhone === 'string' ? body.supplierPhone.trim().slice(0, 60) : '',
+      holderName,
+      bankName,
+      instrumentNumber,
+      amount,
+      receiptDate,
+      dueDate,
+      status,
+      typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
+      now,
+      now
+    );
+    stampAudit('payment_instruments', id);
+
+    const createdRow = db
+      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
+      .get(id) as PaymentInstrumentRow;
+    const allRows = db
+      .prepare('SELECT * FROM payment_instruments ORDER BY due_date ASC, receipt_date DESC, created_at DESC')
+      .all() as PaymentInstrumentRow[];
+    res.status(201).json({
+      instrument: mapPaymentInstrumentRow(createdRow),
+      summary: computePaymentPortfolioSummary(allRows.map(mapPaymentInstrumentRow)),
+    });
   });
 
-  app.put('/api/payment-instruments/:id', (_req: Request, res: Response) => {
-    res.status(410).json({ error: 'FEATURE_DISABLED' });
+  app.put('/api/payment-instruments/:id', (req: Request, res: Response) => {
+    const existing = db
+      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
+      .get(req.params.id) as PaymentInstrumentRow | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Payment instrument not found' });
+      return;
+    }
+
+    const body = req.body as {
+      instrumentType?: string;
+      direction?: string;
+      partyRole?: string;
+      blNumber?: string;
+      customerName?: string;
+      customerPhone?: string;
+      supplierName?: string;
+      supplierPhone?: string;
+      holderName?: string;
+      bankName?: string;
+      instrumentNumber?: string;
+      amount?: number;
+      receiptDate?: string;
+      dueDate?: string;
+      status?: string;
+      notes?: string;
+    };
+
+    const instrumentType =
+      body?.instrumentType && ['check', 'bill_of_exchange', 'card'].includes(body.instrumentType)
+        ? body.instrumentType
+        : existing.instrument_type;
+    const validStatuses = new Set(['pending', 'deposited', 'collected', 'bounced', 'cancelled']);
+    const status =
+      typeof body?.status === 'string' && validStatuses.has(body.status)
+        ? body.status
+        : existing.status;
+    const partyRole =
+      body?.partyRole === 'administration'
+        ? 'administration'
+        : body?.partyRole === 'client'
+          ? 'client'
+          : existing.party_role || 'client';
+    const direction =
+      body?.direction === 'outgoing'
+        ? 'outgoing'
+        : body?.direction === 'incoming'
+          ? 'incoming'
+          : partyRole === 'administration'
+            ? 'outgoing'
+            : existing.direction || 'incoming';
+    const nextAmount =
+      typeof body?.amount === 'number' && Number.isFinite(body.amount) && body.amount > 0
+        ? Math.round(body.amount * 100) / 100
+        : existing.amount;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE payment_instruments SET
+        instrument_type = ?, direction = ?, party_role = ?,
+        bl_number = ?, customer_name = ?, customer_phone = ?,
+        supplier_name = ?, supplier_phone = ?,
+        holder_name = ?, bank_name = ?, instrument_number = ?,
+        amount = ?, receipt_date = ?, due_date = ?, status = ?, notes = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      instrumentType,
+      direction,
+      partyRole,
+      typeof body?.blNumber === 'string' ? body.blNumber.trim().slice(0, 80) : existing.bl_number,
+      typeof body?.customerName === 'string'
+        ? body.customerName.trim().slice(0, 160)
+        : existing.customer_name,
+      typeof body?.customerPhone === 'string'
+        ? body.customerPhone.trim().slice(0, 60)
+        : existing.customer_phone,
+      typeof body?.supplierName === 'string'
+        ? body.supplierName.trim().slice(0, 160)
+        : existing.supplier_name || '',
+      typeof body?.supplierPhone === 'string'
+        ? body.supplierPhone.trim().slice(0, 60)
+        : existing.supplier_phone || '',
+      typeof body?.holderName === 'string'
+        ? body.holderName.trim().slice(0, 160)
+        : existing.holder_name,
+      typeof body?.bankName === 'string'
+        ? body.bankName.trim().slice(0, 120)
+        : existing.bank_name,
+      typeof body?.instrumentNumber === 'string'
+        ? body.instrumentNumber.trim().slice(0, 120)
+        : existing.instrument_number,
+      nextAmount,
+      typeof body?.receiptDate === 'string' && body.receiptDate.trim()
+        ? body.receiptDate.trim().slice(0, 30)
+        : existing.receipt_date,
+      typeof body?.dueDate === 'string' && body.dueDate.trim()
+        ? body.dueDate.trim().slice(0, 30)
+        : existing.due_date,
+      status,
+      typeof body?.notes === 'string' ? body.notes.trim().slice(0, 500) : existing.notes,
+      now,
+      req.params.id
+    );
+
+    const updatedRow = db
+      .prepare('SELECT * FROM payment_instruments WHERE id = ?')
+      .get(req.params.id) as PaymentInstrumentRow;
+    const allRows = db
+      .prepare('SELECT * FROM payment_instruments ORDER BY due_date ASC, receipt_date DESC, created_at DESC')
+      .all() as PaymentInstrumentRow[];
+    res.json({
+      instrument: mapPaymentInstrumentRow(updatedRow),
+      summary: computePaymentPortfolioSummary(allRows.map(mapPaymentInstrumentRow)),
+    });
   });
 
   app.delete('/api/payment-instruments/:id', (req: Request, res: Response) => {
@@ -10811,23 +11430,32 @@ Fichiers generes :
       const usedInstIds = new Set<string>();
       const insertInstrument = db.prepare(
         `INSERT INTO payment_instruments (
-          id, instrument_type, invoice_id, invoice_number, bl_number,
+          id, instrument_type, direction, party_role, source_type, source_id,
+          invoice_id, invoice_number, bl_number,
           customer_id, customer_name, customer_phone,
+          supplier_id, supplier_name, supplier_phone,
           holder_name, bank_name, instrument_number, amount,
           receipt_date, due_date, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const inst of payload.paymentInstruments || []) {
         if (!inst || typeof inst !== 'object') continue;
         insertInstrument.run(
           ensureUnique(usedInstIds, inst.id, 'inst'),
           safeStr(inst.instrumentType, 'check') || 'check',
+          inst.direction === 'outgoing' ? 'outgoing' : 'incoming',
+          inst.partyRole === 'administration' ? 'administration' : 'client',
+          safeStr(inst.sourceType, inst.invoiceId ? 'sale' : 'manual') || 'manual',
+          safeStr(inst.sourceId, safeStr(inst.invoiceId)),
           safeStr(inst.invoiceId),
           safeStr(inst.invoiceNumber),
           safeStr(inst.blNumber),
           safeStr(inst.customerId),
           safeStr(inst.customerName),
           safeStr(inst.customerPhone),
+          safeStr(inst.supplierId),
+          safeStr(inst.supplierName),
+          safeStr(inst.supplierPhone),
           safeStr(inst.holderName),
           safeStr(inst.bankName),
           safeStr(inst.instrumentNumber),
@@ -13115,6 +13743,19 @@ Fichiers generes :
       purchaseDate?: string;
       paymentMethod?: string;
       paymentDetails?: unknown;
+      paymentInstruments?: Array<{
+        instrumentType?: string;
+        holderName?: string;
+        customerPhone?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        blNumber?: string;
+        receiptDate?: string;
+        dueDate?: string;
+        status?: string;
+        notes?: string;
+      }>;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -13140,6 +13781,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'mixed',
@@ -13182,6 +13825,23 @@ Fichiers generes :
     );
     stampAudit('customer_purchases', id);
 
+    syncAutoPaymentInstrumentsForSource({
+      sourceType: 'customer_purchase',
+      sourceId: id,
+      direction: 'incoming',
+      partyRole: 'client',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      paymentMethod,
+      totalAmount: totalPrice,
+      providedInstruments: body.paymentInstruments,
+      defaultDate: purchaseDate,
+      defaultReference: typeof body.productCode === 'string' ? body.productCode.trim() : customer.code,
+      defaultNotes: `${productName}${typeof body.notes === 'string' && body.notes.trim() ? ` · ${body.notes.trim()}` : ''}`,
+      now,
+    });
+
     db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
 
     const updated = db
@@ -13212,6 +13872,19 @@ Fichiers generes :
       purchaseDate?: string;
       paymentMethod?: string;
       paymentDetails?: unknown;
+      paymentInstruments?: Array<{
+        instrumentType?: string;
+        holderName?: string;
+        customerPhone?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        blNumber?: string;
+        receiptDate?: string;
+        dueDate?: string;
+        status?: string;
+        notes?: string;
+      }>;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -13235,6 +13908,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'mixed',
@@ -13277,6 +13952,31 @@ Fichiers generes :
       req.params.id
     );
 
+    const customerRow = db
+      .prepare('SELECT * FROM customers WHERE id = ?')
+      .get(req.params.id) as CustomerRow | undefined;
+    const syncRes = syncAutoPaymentInstrumentsForSource({
+      sourceType: 'customer_purchase',
+      sourceId: req.params.purchaseId,
+      direction: 'incoming',
+      partyRole: 'client',
+      customerId: req.params.id,
+      customerName: customerRow?.name || '',
+      customerPhone: customerRow?.phone || '',
+      paymentMethod,
+      totalAmount: totalPrice,
+      providedInstruments: body.paymentInstruments,
+      defaultDate: purchaseDate,
+      defaultReference: typeof body.productCode === 'string' ? body.productCode.trim() : customerRow?.code || '',
+      defaultNotes: `${productName}${typeof body.notes === 'string' && body.notes.trim() ? ` · ${body.notes.trim()}` : ''}`,
+      now,
+    });
+    for (const delId of syncRes.deletedIds) {
+      if (!syncRes.createdIds.includes(delId)) {
+        recordServerDeletionTombstone('paymentInstruments', delId);
+      }
+    }
+
     db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, req.params.id);
 
     const updated = db
@@ -13295,6 +13995,10 @@ Fichiers generes :
     if (result.changes === 0) {
       res.status(404).json({ error: 'Purchase record not found' });
       return;
+    }
+    const deletedInstIds = deleteLinkedPaymentInstrumentsBySource(req.params.purchaseId);
+    for (const delId of deletedInstIds) {
+      recordServerDeletionTombstone('paymentInstruments', delId);
     }
 
     const updated = db
@@ -13320,6 +14024,19 @@ Fichiers generes :
       amount?: number;
       txDate?: string;
       paymentMethod?: string;
+      paymentInstruments?: Array<{
+        instrumentType?: string;
+        holderName?: string;
+        customerPhone?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        blNumber?: string;
+        receiptDate?: string;
+        dueDate?: string;
+        status?: string;
+        notes?: string;
+      }>;
       reference?: string;
       notes?: string;
     };
@@ -13343,6 +14060,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'other',
@@ -13370,6 +14089,23 @@ Fichiers generes :
     );
     stampAudit('customer_credit_transactions', creditTxId);
 
+    syncAutoPaymentInstrumentsForSource({
+      sourceType: 'customer_credit',
+      sourceId: creditTxId,
+      direction: txType === 'repayment' ? 'incoming' : 'outgoing',
+      partyRole: txType === 'repayment' ? 'client' : 'administration',
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      paymentMethod,
+      totalAmount: amount,
+      providedInstruments: body.paymentInstruments,
+      defaultDate: txDate,
+      defaultReference: typeof body.reference === 'string' ? body.reference.trim() : customer.code,
+      defaultNotes: typeof body.notes === 'string' ? body.notes.trim() : '',
+      now,
+    });
+
     db.prepare('UPDATE customers SET updated_at = ? WHERE id = ?').run(now, customer.id);
 
     const updated = db
@@ -13388,6 +14124,10 @@ Fichiers generes :
     if (result.changes === 0) {
       res.status(404).json({ error: 'Credit transaction not found' });
       return;
+    }
+    const deletedInstIds = deleteLinkedPaymentInstrumentsBySource(req.params.txId);
+    for (const delId of deletedInstIds) {
+      recordServerDeletionTombstone('paymentInstruments', delId);
     }
 
     const now = new Date().toISOString();
@@ -14322,6 +15062,19 @@ Fichiers generes :
         transferDetails?: unknown;
       }>;
       paymentDetails?: unknown;
+      paymentInstruments?: Array<{
+        instrumentType?: string;
+        holderName?: string;
+        customerPhone?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        blNumber?: string;
+        receiptDate?: string;
+        dueDate?: string;
+        status?: string;
+        notes?: string;
+      }>;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -14347,6 +15100,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'mixed',
@@ -14409,6 +15164,24 @@ Fichiers generes :
     );
     stampAudit('supplier_purchases', id);
 
+    syncAutoPaymentInstrumentsForSource({
+      sourceType: 'supplier_purchase',
+      sourceId: id,
+      direction: 'outgoing',
+      partyRole: 'administration',
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      supplierPhone: supplier.phone,
+      paymentMethod,
+      totalAmount: totalCost,
+      paymentBreakdown: cleanBreakdown,
+      providedInstruments: body.paymentInstruments,
+      defaultDate: purchaseDate,
+      defaultReference: typeof body.productCode === 'string' ? body.productCode.trim() : supplier.code,
+      defaultNotes: `${productName}${typeof body.notes === 'string' && body.notes.trim() ? ` · ${body.notes.trim()}` : ''}`,
+      now,
+    });
+
     db.prepare('UPDATE suppliers SET updated_at = ? WHERE id = ?').run(now, supplier.id);
     const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplier.id) as SupplierRow;
     res.status(201).json({
@@ -14443,6 +15216,19 @@ Fichiers generes :
         transferDetails?: unknown;
       }>;
       paymentDetails?: unknown;
+      paymentInstruments?: Array<{
+        instrumentType?: string;
+        holderName?: string;
+        customerPhone?: string;
+        bankName?: string;
+        instrumentNumber?: string;
+        amount?: number;
+        blNumber?: string;
+        receiptDate?: string;
+        dueDate?: string;
+        status?: string;
+        notes?: string;
+      }>;
       notes?: string;
     };
     const productName = typeof body?.productName === 'string' ? body.productName.trim() : '';
@@ -14466,6 +15252,8 @@ Fichiers generes :
       'chaabicash',
       'baridcash',
       'damancash',
+      'check',
+      'bill_of_exchange',
       'card',
       'credit',
       'mixed',
@@ -14528,6 +15316,32 @@ Fichiers generes :
       req.params.id
     );
 
+    const supplierRow = db
+      .prepare('SELECT * FROM suppliers WHERE id = ?')
+      .get(req.params.id) as SupplierRow | undefined;
+    const syncRes = syncAutoPaymentInstrumentsForSource({
+      sourceType: 'supplier_purchase',
+      sourceId: req.params.purchaseId,
+      direction: 'outgoing',
+      partyRole: 'administration',
+      supplierId: req.params.id,
+      supplierName: supplierRow?.name || '',
+      supplierPhone: supplierRow?.phone || '',
+      paymentMethod,
+      totalAmount: totalCost,
+      paymentBreakdown: cleanBreakdown,
+      providedInstruments: body.paymentInstruments,
+      defaultDate: purchaseDate,
+      defaultReference: typeof body.productCode === 'string' ? body.productCode.trim() : supplierRow?.code || '',
+      defaultNotes: `${productName}${typeof body.notes === 'string' && body.notes.trim() ? ` · ${body.notes.trim()}` : ''}`,
+      now,
+    });
+    for (const delId of syncRes.deletedIds) {
+      if (!syncRes.createdIds.includes(delId)) {
+        recordServerDeletionTombstone('paymentInstruments', delId);
+      }
+    }
+
     db.prepare('UPDATE suppliers SET updated_at = ? WHERE id = ?').run(now, req.params.id);
     const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.id) as SupplierRow;
     res.json({
@@ -14543,6 +15357,10 @@ Fichiers generes :
     if (result.changes === 0) {
       res.status(404).json({ error: 'Purchase record not found' });
       return;
+    }
+    const deletedInstIds = deleteLinkedPaymentInstrumentsBySource(req.params.purchaseId);
+    for (const delId of deletedInstIds) {
+      recordServerDeletionTombstone('paymentInstruments', delId);
     }
     const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.id) as SupplierRow;
     res.json({

@@ -427,6 +427,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       | 'chaabicash'
       | 'baridcash'
       | 'damancash'
+      | 'check'
+      | 'bill_of_exchange'
       | 'card'
       | 'credit'
       | 'transfer'
@@ -439,6 +441,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
       chaabicash: 0,
       baridcash: 0,
       damancash: 0,
+      check: 0,
+      bill_of_exchange: 0,
       card: 0,
       credit: 0,
       transfer: 0,
@@ -470,6 +474,8 @@ export function buildReportSpec(filters: ReportFilters, ctx: ReportContextData):
 
     const paymentRows: Array<string[]> = [
       [t.paymentCash, formatCurrency(paymentTotals.cash, currency, lang)],
+      [t.paymentCheck, formatCurrency(paymentTotals.check, currency, lang)],
+      [t.paymentBillOfExchange, formatCurrency(paymentTotals.bill_of_exchange, currency, lang)],
       [t.paymentWafacash, formatCurrency(paymentTotals.wafacash, currency, lang)],
       [t.paymentCashplus, formatCurrency(paymentTotals.cashplus, currency, lang)],
       [t.paymentChaabicash, formatCurrency(paymentTotals.chaabicash, currency, lang)],

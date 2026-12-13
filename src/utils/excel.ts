@@ -3,11 +3,13 @@ import type {
   Customer,
   InventorySummary,
   Language,
+  PaymentInstrument,
   PosInvoice,
   Product,
   ProductPayload,
   Supplier,
 } from '../types';
+import { translations } from '../i18n';
 import { convertFromMad, convertToMad } from './currency';
 
 export function buildExcelBlob(
@@ -2082,4 +2084,135 @@ export function buildSuppliersExcelBlob(
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 }
+
+export function buildPaymentPortfolioExcelBlob(
+  instruments: PaymentInstrument[],
+  currency: string,
+  lang: Language
+): Blob {
+  const isAr = lang === 'ar';
+  const isEn = lang === 'en';
+  const isEs = lang === 'es';
+  const t = translations[lang];
+
+  const getTypeLabel = (type: PaymentInstrument['instrumentType']) => {
+    if (type === 'bill_of_exchange') return t.portfolioTypeBillOfExchange;
+    if (type === 'card') return t.portfolioTypeCard;
+    return t.portfolioTypeCheck;
+  };
+
+  const getStatusLabel = (status: PaymentInstrument['status']) => {
+    switch (status) {
+      case 'deposited':
+        return t.portfolioStatusDeposited;
+      case 'collected':
+        return t.portfolioStatusCollected;
+      case 'bounced':
+        return t.portfolioStatusBounced;
+      case 'cancelled':
+        return t.portfolioStatusCancelled;
+      default:
+        return t.portfolioStatusPending;
+    }
+  };
+
+  const headers = [
+    t.portfolioTypeAll,
+    t.portfolioPartyRoleLabel,
+    t.customerNameLabel,
+    t.portfolioBlNumberLabel,
+    t.portfolioBankLabel,
+    t.portfolioNumberLabel,
+    t.portfolioHolderLabel,
+    t.portfolioCustomerPhoneLabel,
+    `${t.portfolioAmountLabel} (${currency})`,
+    t.portfolioReceiptDateLabel,
+    t.portfolioDueDateLabel,
+    t.portfolioStatusLabel,
+    t.warehouseNotesLabel,
+  ];
+
+  let totalAmountMad = 0;
+  const rows: Array<Array<string | number>> = [headers];
+  for (const inst of instruments) {
+    const amt = Number(inst.amount) || 0;
+    totalAmountMad += amt;
+    const isAdmin = inst.direction === 'outgoing' || inst.partyRole === 'administration';
+    const partyLabel = isAdmin ? t.portfolioDirectionOutgoing : t.portfolioDirectionIncoming;
+    const counterparty = isAdmin
+      ? inst.supplierName || inst.customerName || inst.holderName
+      : inst.customerName || inst.holderName;
+    const phone = isAdmin
+      ? inst.supplierPhone || inst.customerPhone || ''
+      : inst.customerPhone || '';
+    rows.push([
+      getTypeLabel(inst.instrumentType),
+      partyLabel,
+      counterparty || '',
+      inst.blNumber || inst.invoiceNumber || '',
+      inst.bankName || '',
+      inst.instrumentNumber || '',
+      inst.holderName || '',
+      phone,
+      convertFromMad(amt, currency),
+      inst.receiptDate || '',
+      inst.dueDate || '',
+      getStatusLabel(inst.status),
+      inst.notes || '',
+    ]);
+  }
+
+  rows.push([
+    isAr ? 'المجموع' : 'TOTAL',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    convertFromMad(totalAmountMad, currency),
+    '',
+    '',
+    '',
+    '',
+  ]);
+
+  const workbook = XLSX.utils.book_new();
+  if (isAr) {
+    workbook.Workbook = { Views: [{ RTL: true }] };
+  }
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet['!cols'] = [
+    { wch: 18 },
+    { wch: 24 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 28 },
+  ];
+  XLSX.utils.book_append_sheet(
+    workbook,
+    sheet,
+    isAr ? 'المحفظة' : isEn ? 'Portfolio' : isEs ? 'Cartera' : 'Portefeuille'
+  );
+
+  const out = XLSX.write(workbook, {
+    bookType: 'xlsx',
+    type: 'array',
+    compression: true,
+  }) as ArrayBuffer;
+
+  return new Blob([out], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
 

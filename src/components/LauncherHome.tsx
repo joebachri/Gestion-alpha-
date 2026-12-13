@@ -1,7 +1,9 @@
 import {
+  AlertTriangle,
   Banknote,
   BookOpen,
   Calculator,
+  Landmark,
   Package,
   PlusSquare,
   Printer,
@@ -23,11 +25,14 @@ interface LauncherHomeProps {
   totalSuppliers: number;
   totalInvoices: number;
   totalShipments?: number;
+  portfolioPendingCount?: number;
+  portfolioUrgentCount?: number;
   visibleSections?: Record<AppSectionKey, boolean>;
   onOpenInventory: () => void;
   onOpenAddProduct: () => void;
   onOpenCaisse: () => void;
   onOpenInvoices: () => void;
+  onOpenPortfolio?: (urgentOnly?: boolean) => void;
   onOpenShipments?: () => void;
   onOpenQrScanner: () => void;
   onOpenCustomers: () => void;
@@ -43,6 +48,7 @@ interface LauncherAppItem {
   sectionKey?: AppSectionKey;
   label: string;
   subtitle?: string;
+  badgeCount?: number;
   icon: LucideIcon;
   toneClass: string;
   disabled?: boolean;
@@ -56,11 +62,14 @@ export function LauncherHome({
   totalSuppliers,
   totalInvoices,
   totalShipments = 0,
+  portfolioPendingCount = 0,
+  portfolioUrgentCount = 0,
   visibleSections,
   onOpenInventory,
   onOpenAddProduct,
   onOpenCaisse,
   onOpenInvoices,
+  onOpenPortfolio,
   onOpenShipments,
   onOpenQrScanner,
   onOpenCustomers,
@@ -112,6 +121,24 @@ export function LauncherHome({
         'border-[#B45309]/25 bg-[#FEF3C7] text-[#92400E] dark:border-[#F59E0B]/30 dark:bg-[#2B1F0B] dark:text-[#FBBF24]',
       onClick: onOpenInvoices,
     },
+    ...(onOpenPortfolio
+      ? [
+          {
+            id: 'portfolio',
+            sectionKey: 'portfolio' as AppSectionKey,
+            label: t.portfolioNavLabel,
+            subtitle:
+              portfolioPendingCount > 0
+                ? `${formatNumber(portfolioPendingCount, lang)} · ${t.portfolioLauncherSubtitle}`
+                : t.portfolioLauncherSubtitle,
+            badgeCount: portfolioUrgentCount,
+            icon: Landmark,
+            toneClass:
+              'border-[#7C3AED]/25 bg-[#EDE9FE] text-[#5B21B6] dark:border-[#A78BFA]/30 dark:bg-[#231942] dark:text-[#C4B5FD]',
+            onClick: () => onOpenPortfolio(false),
+          },
+        ]
+      : []),
     ...(onOpenShipments
       ? [
           {
@@ -211,11 +238,31 @@ export function LauncherHome({
     ? items.filter((item) => !item.sectionKey || visibleSections[item.sectionKey] !== false)
     : items;
 
+  const canSeePortfolio = !visibleSections || visibleSections.portfolio !== false;
+
   return (
     <section
       aria-label={t.launcherSectionTitle}
       className="mx-auto flex min-h-[calc(100dvh-110px)] max-w-5xl flex-col justify-center py-4 sm:py-8"
     >
+      {canSeePortfolio && onOpenPortfolio && portfolioUrgentCount > 0 && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs shadow-xs dark:border-amber-800/70 dark:bg-amber-950/35">
+          <div className="flex min-w-0 items-center gap-2.5 text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="font-semibold">
+              {formatNumber(portfolioUrgentCount, lang)} {t.portfolioNotificationsStartupAlert}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenPortfolio(true)}
+            className="min-h-[36px] shrink-0 rounded-xl bg-amber-600 px-3.5 text-xs font-bold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-[#0B1F16]"
+          >
+            {t.portfolioNotificationsOpenPortfolio}
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 sm:gap-x-6 sm:gap-y-8 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-4">
         {filteredItems.map((item) => {
           const Icon = item.icon;
@@ -228,9 +275,14 @@ export function LauncherHome({
               className="group flex flex-col items-center rounded-2xl p-2 text-center transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#115E3B] disabled:opacity-60"
             >
               <span
-                className={`flex h-16 w-16 items-center justify-center rounded-[22px] border shadow-xs transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-[74px] sm:w-[74px] sm:rounded-[24px] ${item.toneClass}`}
+                className={`relative flex h-16 w-16 items-center justify-center rounded-[22px] border shadow-xs transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-[74px] sm:w-[74px] sm:rounded-[24px] ${item.toneClass}`}
               >
                 <Icon className="h-7 w-7 sm:h-8 sm:w-8" strokeWidth={2} />
+                {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                  <span className="tabular-nums absolute -top-1.5 -right-1.5 flex h-6 min-w-[24px] items-center justify-center rounded-full border-2 border-white bg-red-600 px-1.5 text-[11px] font-extrabold text-white dark:border-[#08130E]">
+                    {item.badgeCount > 99 ? '99+' : formatNumber(item.badgeCount, lang)}
+                  </span>
+                )}
               </span>
 
               <span className="mt-2.5 line-clamp-2 max-w-[104px] text-xs font-semibold leading-snug text-[#0B1F16] sm:max-w-[128px] sm:text-sm dark:text-[#F2F9F5]">

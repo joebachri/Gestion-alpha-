@@ -72,6 +72,7 @@ const SECTION_LABEL_KEYS: Record<AppSectionKey, keyof (typeof translations)['fr'
   addProduct: 'permSecAddProduct',
   caisse: 'permSecCaisse',
   invoices: 'permSecInvoices',
+  portfolio: 'permSecPortfolio',
   shipments: 'permSecShipments',
   qrScanner: 'permSecQrScanner',
   customers: 'permSecCustomers',

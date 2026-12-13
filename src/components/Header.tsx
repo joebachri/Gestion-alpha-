@@ -1,16 +1,24 @@
-import { Building2, Camera, RefreshCw, Store, User } from 'lucide-react';
-import type { AuthSessionInfo, Language, SyncMode } from '../types';
-import { translations } from '../i18n';
+import { useEffect, useRef, useState } from 'react';
+import { Bell, Building2, Camera, CheckCheck, Landmark, RefreshCw, Store, User } from 'lucide-react';
+import type { AuthSessionInfo, Language, PaymentInstrument, SyncMode } from '../types';
+import { formatCurrency, formatNumber, translations } from '../i18n';
+import type { PortfolioAlertItem } from '../utils/portfolioNotifications';
 import { AppAntiqueLogo } from './AppLogo';
 
 interface HeaderProps {
   lang: Language;
+  currency?: string;
   customLogo: string;
   storeName?: string;
   authInfo?: AuthSessionInfo | null;
   syncMode?: SyncMode;
   syncing?: boolean;
   syncHasError?: boolean;
+  portfolioAlerts?: PortfolioAlertItem[];
+  portfolioUnreadCount?: number;
+  onOpenPortfolioAll?: () => void;
+  onOpenPortfolioAlert?: (instrument: PaymentInstrument) => void;
+  onMarkPortfolioAlertsSeen?: () => void;
   onGoHome: () => void;
   onOpenLogoSettings: () => void;
   onOpenUserSwitcher?: () => void;
@@ -19,18 +27,26 @@ interface HeaderProps {
 
 export function Header({
   lang,
+  currency = 'MAD',
   customLogo,
   storeName,
   authInfo,
   syncMode = 'off',
   syncing = false,
   syncHasError = false,
+  portfolioAlerts = [],
+  portfolioUnreadCount = 0,
+  onOpenPortfolioAll,
+  onOpenPortfolioAlert,
+  onMarkPortfolioAlertsSeen,
   onGoHome,
   onOpenLogoSettings,
   onOpenUserSwitcher,
   onOpenSyncModal,
 }: HeaderProps) {
   const t = translations[lang];
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const alertsRef = useRef<HTMLDivElement | null>(null);
   const cleanStoreName = (storeName || '').trim();
   const showOperatorBadge =
     Boolean(onOpenUserSwitcher) &&
@@ -41,6 +57,41 @@ export function Header({
           authInfo.adminConfigured ||
           authInfo.activeUser)
     );
+
+  useEffect(() => {
+    if (!alertsOpen) return;
+    const handlePointer = (e: MouseEvent) => {
+      if (alertsRef.current && !alertsRef.current.contains(e.target as Node)) {
+        setAlertsOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAlertsOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointer);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointer);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [alertsOpen]);
+
+  const severityLabel = (severity: PortfolioAlertItem['severity']) => {
+    if (severity === 'bounced') return t.portfolioNotificationsBounced;
+    if (severity === 'overdue') return t.portfolioNotificationsOverdue;
+    if (severity === 'today') return t.portfolioNotificationsDueToday;
+    return t.portfolioNotificationsDueSoon;
+  };
+
+  const severityClass = (severity: PortfolioAlertItem['severity']) => {
+    if (severity === 'bounced' || severity === 'overdue') {
+      return 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300';
+    }
+    if (severity === 'today') {
+      return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+    }
+    return 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300';
+  };
 
   return (
     <header
@@ -62,6 +113,127 @@ export function Header({
         </button>
 
         <div className="flex min-w-0 items-center gap-2">
+          {onOpenPortfolioAll && (
+            <div ref={alertsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAlertsOpen((v) => !v)}
+                aria-label={t.portfolioNotificationsBadgeLabel}
+                title={t.portfolioNotificationsTitle}
+                className={`relative flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border transition-colors ${
+                  portfolioUnreadCount > 0
+                    ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                    : 'border-[#DCE7E0] bg-[#F7FAF8] text-[#115E3B] hover:border-[#115E3B]/45 hover:bg-[#ECF7F1] dark:border-[#1E3A2D] dark:bg-[#0F2119] dark:text-[#34D399]'
+                }`}
+              >
+                <Bell className="h-4 w-4" />
+                {portfolioUnreadCount > 0 && (
+                  <span className="tabular-nums absolute -top-1.5 -right-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-extrabold text-white shadow-xs">
+                    {portfolioUnreadCount > 99 ? '99+' : formatNumber(portfolioUnreadCount, lang)}
+                  </span>
+                )}
+              </button>
+
+              {alertsOpen && (
+                <div
+                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                  className="absolute right-0 mt-2 w-[min(92vw,360px)] overflow-hidden rounded-2xl border border-[#DCE7E0] bg-white shadow-2xl dark:border-[#1E3A2D] dark:bg-[#0F2119]"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-[#DCE7E0] px-4 py-3 dark:border-[#1E3A2D]">
+                    <div className="flex items-center gap-2">
+                      <Landmark className="h-4 w-4 text-[#115E3B] dark:text-[#34D399]" />
+                      <h3 className="text-xs font-bold text-[#0B1F16] dark:text-[#F2F9F5]">
+                        {t.portfolioNotificationsTitle}
+                      </h3>
+                    </div>
+                    {portfolioUnreadCount > 0 && onMarkPortfolioAlertsSeen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMarkPortfolioAlertsSeen();
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#115E3B] hover:underline dark:text-[#34D399]"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        <span>{t.portfolioNotificationsMarkSeen}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 divide-y divide-[#DCE7E0] overflow-y-auto dark:divide-[#1E3A2D]">
+                    {portfolioAlerts.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-xs text-[#335947] dark:text-[#9EC0AE]">
+                        {t.portfolioNotificationsEmpty}
+                      </p>
+                    ) : (
+                      portfolioAlerts.slice(0, 12).map((alert) => {
+                        const inst = alert.instrument;
+                        const isOutgoing = inst.direction === 'outgoing';
+                        const counterparty = isOutgoing
+                          ? inst.supplierName || inst.holderName
+                          : inst.customerName || inst.holderName;
+                        const typeText =
+                          inst.instrumentType === 'bill_of_exchange'
+                            ? t.portfolioTypeBillOfExchange
+                            : inst.instrumentType === 'card'
+                            ? t.portfolioTypeCard
+                            : t.portfolioTypeCheck;
+                        return (
+                          <button
+                            key={inst.id}
+                            type="button"
+                            onClick={() => {
+                              setAlertsOpen(false);
+                              onOpenPortfolioAlert?.(inst);
+                            }}
+                            className="flex w-full flex-col gap-1 px-4 py-3 text-start transition-colors hover:bg-[#ECF7F1]/70 dark:hover:bg-[#132B20]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${severityClass(
+                                  alert.severity
+                                )}`}
+                              >
+                                {severityLabel(alert.severity)}
+                              </span>
+                              <span className="tabular-nums text-xs font-extrabold text-[#115E3B] dark:text-[#34D399]">
+                                {formatCurrency(inst.amount, currency, lang)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#0B1F16] dark:text-[#F2F9F5]">
+                              <span className="truncate">
+                                {typeText} #{inst.instrumentNumber || '—'} · {counterparty}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-[#335947] dark:text-[#9EC0AE]">
+                              <span className="truncate">{inst.bankName || '—'}</span>
+                              <span className="tabular-nums shrink-0 font-medium">
+                                {inst.dueDate || inst.receiptDate}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="border-t border-[#DCE7E0] bg-[#F7FAF8] p-2.5 dark:border-[#1E3A2D] dark:bg-[#091611]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAlertsOpen(false);
+                        onOpenPortfolioAll();
+                      }}
+                      className="min-h-[36px] w-full rounded-xl bg-[#115E3B] text-xs font-bold text-white hover:bg-[#0D4A2E] dark:bg-[#10B981] dark:text-[#052E1C]"
+                    >
+                      {t.portfolioNotificationsOpenPortfolio}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {onOpenSyncModal && (
             <button
               type="button"

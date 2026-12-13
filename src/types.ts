@@ -412,12 +412,26 @@ export interface TpeReaderDevice {
 export type PurchasePaymentMethod =
   | 'cash'
   | CashAgencyPaymentMethod
+  | 'check'
+  | 'bill_of_exchange'
   | 'card'
   | 'credit'
   | 'mixed'
   | 'other';
 
 export type PaymentInstrumentType = 'check' | 'bill_of_exchange' | 'card';
+
+export type PaymentInstrumentDirection = 'incoming' | 'outgoing';
+
+export type PaymentInstrumentPartyRole = 'client' | 'administration';
+
+export type PaymentInstrumentSourceType =
+  | 'sale'
+  | 'customer_purchase'
+  | 'customer_credit'
+  | 'supplier_purchase'
+  | 'purchase_order'
+  | 'manual';
 
 export type PaymentInstrumentStatus =
   | 'pending'
@@ -436,18 +450,26 @@ export interface PosSaleInstrumentInput {
   blNumber?: string;
   receiptDate: string;
   dueDate: string;
+  status?: PaymentInstrumentStatus;
   notes?: string;
 }
 
 export interface PaymentInstrument {
   id: string;
   instrumentType: PaymentInstrumentType;
+  direction?: PaymentInstrumentDirection;
+  partyRole?: PaymentInstrumentPartyRole;
+  sourceType?: PaymentInstrumentSourceType;
+  sourceId?: string;
   invoiceId: string;
   invoiceNumber: string;
   blNumber: string;
   customerId: string;
   customerName: string;
   customerPhone: string;
+  supplierId?: string;
+  supplierName?: string;
+  supplierPhone?: string;
   holderName: string;
   bankName: string;
   instrumentNumber: string;
@@ -466,12 +488,19 @@ export interface PaymentInstrument {
 
 export interface PaymentInstrumentPayload {
   instrumentType: PaymentInstrumentType;
+  direction?: PaymentInstrumentDirection;
+  partyRole?: PaymentInstrumentPartyRole;
+  sourceType?: PaymentInstrumentSourceType;
+  sourceId?: string;
   invoiceId?: string;
   invoiceNumber?: string;
   blNumber?: string;
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
+  supplierId?: string;
+  supplierName?: string;
+  supplierPhone?: string;
   holderName: string;
   bankName: string;
   instrumentNumber: string;
@@ -488,6 +517,14 @@ export interface PaymentPortfolioSummary {
   pendingAmountMad: number;
   dueSoonCount: number;
   dueSoonAmountMad: number;
+  overdueCount?: number;
+  overdueAmountMad?: number;
+  dueTodayCount?: number;
+  dueTodayAmountMad?: number;
+  incomingPendingCount?: number;
+  incomingPendingAmountMad?: number;
+  outgoingPendingCount?: number;
+  outgoingPendingAmountMad?: number;
   collectedCount: number;
   collectedAmountMad: number;
   bouncedCount: number;
@@ -533,6 +570,7 @@ export interface CustomerCreditTransactionPayload {
   amount: number;
   txDate?: string;
   paymentMethod?: PurchasePaymentMethod;
+  paymentInstruments?: PosSaleInstrumentInput[];
   reference?: string;
   notes?: string;
 }
@@ -551,6 +589,7 @@ export interface CustomerPurchase {
   paymentMethod: PurchasePaymentMethod;
   paymentDetails?: PaymentTransferDetails;
   cardDetails?: CardTerminalDetails;
+  paymentInstruments?: PosSaleInstrumentInput[];
   notes: string;
   createdAt: string;
   createdByUserId?: string;
@@ -629,6 +668,7 @@ export interface CustomerPurchasePayload {
   paymentMethod: PurchasePaymentMethod;
   paymentDetails?: PaymentTransferDetails;
   cardDetails?: CardTerminalDetails;
+  paymentInstruments?: PosSaleInstrumentInput[];
   notes: string;
 }
 
@@ -692,6 +732,7 @@ export interface SupplierPurchase {
   paymentMethod: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
+  paymentInstruments?: PosSaleInstrumentInput[];
   notes: string;
   createdAt: string;
   createdByUserId?: string;
@@ -749,6 +790,7 @@ export interface SupplierPurchasePayload {
   paymentMethod: PurchasePaymentMethod;
   paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
+  paymentInstruments?: PosSaleInstrumentInput[];
   notes: string;
 }
 
@@ -1258,6 +1300,7 @@ export type AppSectionKey =
   | 'addProduct'
   | 'caisse'
   | 'invoices'
+  | 'portfolio'
   | 'shipments'
   | 'qrScanner'
   | 'customers'
