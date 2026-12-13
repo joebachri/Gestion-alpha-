@@ -690,6 +690,7 @@ export interface SupplierPurchase {
   totalCost: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
   notes: string;
   createdAt: string;
@@ -746,6 +747,7 @@ export interface SupplierPurchasePayload {
   unitCost: number;
   purchaseDate: string;
   paymentMethod: PurchasePaymentMethod;
+  paymentBreakdown?: PosPaymentSplit[];
   paymentDetails?: PaymentTransferDetails;
   notes: string;
 }

@@ -2001,6 +2001,16 @@ export function buildSuppliersExcelBlob(
   const detailRows: Array<Array<string | number>> = [detailHeaders];
   for (const sup of suppliers) {
     for (const p of sup.purchases || []) {
+      const paymentText =
+        p.paymentBreakdown && p.paymentBreakdown.length > 0
+          ? `${getPaymentMethodExportLabel(p.paymentMethod, lang)} (${p.paymentBreakdown
+              .filter((b) => (Number(b.amount) || 0) > 0)
+              .map(
+                (b) =>
+                  `${getPaymentMethodExportLabel(b.method, lang)}: ${convertFromMad(b.amount, currency)} ${currency}`
+              )
+              .join(' + ')})`
+          : getPaymentMethodExportLabel(p.paymentMethod, lang);
       detailRows.push([
         sup.code,
         sup.name,
@@ -2012,7 +2022,7 @@ export function buildSuppliersExcelBlob(
         p.quantity,
         convertFromMad(p.unitCost, currency),
         convertFromMad(p.totalCost, currency),
-        getPaymentMethodExportLabel(p.paymentMethod, lang),
+        paymentText,
         p.notes || '',
       ]);
     }

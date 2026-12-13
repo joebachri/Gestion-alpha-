@@ -2902,6 +2902,23 @@ export async function localDeleteSupplier(id: string): Promise<void> {
   await deleteFromStore(db, STORE_SUPPLIERS, id);
 }
 
+function sanitizeLocalSupplierPaymentBreakdown(
+  raw: PosPaymentSplit[] | undefined
+): PosPaymentSplit[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cleaned = raw
+    .filter((entry) => entry && typeof entry.method === 'string' && Number(entry.amount) > 0)
+    .map((entry) => {
+      const td = sanitizePaymentTransferDetails(entry.transferDetails, entry.method);
+      return {
+        method: entry.method,
+        amount: Math.round(Number(entry.amount) * 100) / 100,
+        ...(td ? { transferDetails: td } : {}),
+      };
+    });
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export async function localAddSupplierPurchase(
   supplierId: string,
   payload: SupplierPurchasePayload
@@ -2913,6 +2930,11 @@ export async function localAddSupplierPurchase(
   const now = new Date().toISOString();
   const qty = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitCost = Math.max(0, Number(payload.unitCost) || 0);
+  const payMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
+  const cleanBreakdown = sanitizeLocalSupplierPaymentBreakdown(payload.paymentBreakdown);
+  const cleanDetails =
+    sanitizePaymentTransferDetails(payload.paymentDetails, payMethod) ||
+    cleanBreakdown?.find((b) => b.transferDetails)?.transferDetails;
   const purchase: SupplierPurchase = {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
     supplierId,
@@ -2926,8 +2948,9 @@ export async function localAddSupplierPurchase(
     unitCost,
     totalCost: Math.round(qty * unitCost * 100) / 100,
     purchaseDate: payload.purchaseDate || now.slice(0, 10),
-    paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
-    ...(payload.paymentDetails ? { paymentDetails: payload.paymentDetails } : {}),
+    paymentMethod: payMethod,
+    ...(cleanBreakdown ? { paymentBreakdown: cleanBreakdown } : {}),
+    ...(cleanDetails ? { paymentDetails: cleanDetails } : {}),
     notes: payload.notes.trim(),
     createdAt: now,
   };
@@ -2951,6 +2974,11 @@ export async function localUpdateSupplierPurchase(
   const now = new Date().toISOString();
   const qty = Math.max(1, Math.floor(Number(payload.quantity) || 1));
   const unitCost = Math.max(0, Number(payload.unitCost) || 0);
+  const payMethod = (payload.paymentMethod || 'cash') as PurchasePaymentMethod;
+  const cleanBreakdown = sanitizeLocalSupplierPaymentBreakdown(payload.paymentBreakdown);
+  const cleanDetails =
+    sanitizePaymentTransferDetails(payload.paymentDetails, payMethod) ||
+    cleanBreakdown?.find((b) => b.transferDetails)?.transferDetails;
   const purchases = (existing.purchases || []).map((p) =>
     p.id === purchaseId
       ? {
@@ -2965,8 +2993,9 @@ export async function localUpdateSupplierPurchase(
           unitCost,
           totalCost: Math.round(qty * unitCost * 100) / 100,
           purchaseDate: payload.purchaseDate || p.purchaseDate,
-          paymentMethod: (payload.paymentMethod || 'cash') as PurchasePaymentMethod,
-          paymentDetails: payload.paymentDetails,
+          paymentMethod: payMethod,
+          paymentBreakdown: cleanBreakdown,
+          paymentDetails: cleanDetails,
           notes: payload.notes.trim(),
         }
       : p

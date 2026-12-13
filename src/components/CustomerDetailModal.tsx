@@ -129,6 +129,7 @@ export function getPaymentMethodLabel(method: PurchasePaymentMethod, lang: Langu
   if (raw === 'bill_of_exchange') return t.paymentBillOfExchange;
   if (raw === 'card') return t.paymentCard;
   if (raw === 'credit') return t.paymentCredit;
+  if (raw === 'mixed') return t.posPaymentMixed;
   return t.paymentOther;
 }
 

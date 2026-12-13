@@ -456,6 +456,7 @@ interface SupplierPurchaseRow {
   total_cost: number;
   purchase_date: string;
   payment_method: string;
+  payment_breakdown_json?: string;
   payment_details_json?: string;
   notes: string;
   created_at: string;
@@ -835,6 +836,7 @@ db.exec(`
     total_cost REAL NOT NULL DEFAULT 0,
     purchase_date TEXT NOT NULL,
     payment_method TEXT NOT NULL DEFAULT 'cash',
+    payment_breakdown_json TEXT NOT NULL DEFAULT '[]',
     payment_details_json TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -1286,6 +1288,9 @@ const supplierPurchaseColumns = (
 ).map((col) => col.name);
 if (!supplierPurchaseColumns.includes('payment_details_json')) {
   db.exec("ALTER TABLE supplier_purchases ADD COLUMN payment_details_json TEXT NOT NULL DEFAULT ''");
+}
+if (!supplierPurchaseColumns.includes('payment_breakdown_json')) {
+  db.exec("ALTER TABLE supplier_purchases ADD COLUMN payment_breakdown_json TEXT NOT NULL DEFAULT '[]'");
 }
 
 const shipmentColumns = (
@@ -3090,6 +3095,7 @@ function mapSuppliersWithPurchases(rows: SupplierRow[]) {
       totalCost: p.total_cost,
       purchaseDate: p.purchase_date,
       paymentMethod: p.payment_method || 'cash',
+      paymentBreakdown: parsePaymentBreakdownJson(p.payment_breakdown_json),
       paymentDetails: parsePaymentDetailsJson(p.payment_details_json, p.payment_method),
       notes: p.notes || '',
       createdAt: p.created_at,
@@ -10448,8 +10454,8 @@ Fichiers generes :
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertSupplierPurchase = db.prepare(
-        `INSERT INTO supplier_purchases (id, supplier_id, product_id, product_code, product_name, category, warehouse_id, warehouse_name, quantity, unit_cost, total_cost, purchase_date, payment_method, payment_details_json, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO supplier_purchases (id, supplier_id, product_id, product_code, product_name, category, warehouse_id, warehouse_name, quantity, unit_cost, total_cost, purchase_date, payment_method, payment_breakdown_json, payment_details_json, notes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insertSupplierGallery = db.prepare(
         `INSERT INTO supplier_gallery (id, supplier_id, title, source, source_url, image_data, created_at)
@@ -10476,6 +10482,24 @@ Fichiers generes :
         );
         for (const sp of s.purchases || []) {
           if (!sp || typeof sp !== 'object') continue;
+          const spMethod = safeStr(sp.paymentMethod, 'cash') || 'cash';
+          const spBreakdownRaw = (sp as { paymentBreakdown?: unknown }).paymentBreakdown;
+          const spBreakdownClean = Array.isArray(spBreakdownRaw)
+            ? spBreakdownRaw
+                .filter((entry) => entry && typeof entry.method === 'string' && Number(entry.amount) > 0)
+                .map((entry) => {
+                  const m = String(entry.method);
+                  const td = sanitizeServerPaymentDetails(entry.transferDetails, m);
+                  return {
+                    method: m,
+                    amount: Math.round(Number(entry.amount) * 100) / 100,
+                    ...(td ? { transferDetails: td } : {}),
+                  };
+                })
+            : [];
+          const td =
+            sanitizeServerPaymentDetails((sp as { paymentDetails?: unknown }).paymentDetails, spMethod) ||
+            spBreakdownClean.find((b) => b.transferDetails)?.transferDetails;
           insertSupplierPurchase.run(
             ensureUnique(usedSupPurchaseIds, sp.id, 'sp'),
             sId,
@@ -10489,11 +10513,9 @@ Fichiers generes :
             safeNum(sp.unitCost, 0),
             safeNum(sp.totalCost, 0),
             safeStr(sp.purchaseDate, now.slice(0, 10)) || now.slice(0, 10),
-            safeStr(sp.paymentMethod, 'cash') || 'cash',
-            (() => {
-              const td = sanitizeServerPaymentDetails((sp as { paymentDetails?: unknown }).paymentDetails, safeStr(sp.paymentMethod, 'cash'));
-              return td ? JSON.stringify(td) : '';
-            })(),
+            spMethod,
+            JSON.stringify(spBreakdownClean),
+            td ? JSON.stringify(td) : '',
             safeStr(sp.notes),
             safeStr(sp.createdAt, now) || now
           );
@@ -14294,6 +14316,11 @@ Fichiers generes :
       unitCost?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentBreakdown?: Array<{
+        method?: string;
+        amount?: number;
+        transferDetails?: unknown;
+      }>;
       paymentDetails?: unknown;
       notes?: string;
     };
@@ -14321,21 +14348,46 @@ Fichiers generes :
       'baridcash',
       'damancash',
       'card',
+      'credit',
+      'mixed',
       'other',
     ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : 'cash';
-    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const cleanBreakdown = Array.isArray(body.paymentBreakdown)
+      ? body.paymentBreakdown
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry.method === 'string' &&
+              entry.method !== 'mixed' &&
+              validPayments.has(entry.method) &&
+              Number(entry.amount) > 0
+          )
+          .map((entry) => {
+            const m = String(entry.method);
+            const td = sanitizeServerPaymentDetails(entry.transferDetails, m);
+            return {
+              method: m,
+              amount: Math.round(Number(entry.amount) * 100) / 100,
+              ...(td ? { transferDetails: td } : {}),
+            };
+          })
+      : [];
+    const paymentDetails =
+      sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod) ||
+      cleanBreakdown.find((b) => b.transferDetails)?.transferDetails;
     const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
+    const paymentBreakdownJson = JSON.stringify(cleanBreakdown);
 
     db.prepare(
       `INSERT INTO supplier_purchases (
         id, supplier_id, product_id, product_code, product_name,
         category, warehouse_id, warehouse_name,
-        quantity, unit_cost, total_cost, purchase_date, payment_method, payment_details_json, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        quantity, unit_cost, total_cost, purchase_date, payment_method, payment_breakdown_json, payment_details_json, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
       supplier.id,
@@ -14350,6 +14402,7 @@ Fichiers generes :
       totalCost,
       purchaseDate,
       paymentMethod,
+      paymentBreakdownJson,
       paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       now
@@ -14384,6 +14437,11 @@ Fichiers generes :
       unitCost?: number;
       purchaseDate?: string;
       paymentMethod?: string;
+      paymentBreakdown?: Array<{
+        method?: string;
+        amount?: number;
+        transferDetails?: unknown;
+      }>;
       paymentDetails?: unknown;
       notes?: string;
     };
@@ -14409,14 +14467,39 @@ Fichiers generes :
       'baridcash',
       'damancash',
       'card',
+      'credit',
+      'mixed',
       'other',
     ]);
     const paymentMethod =
       typeof body.paymentMethod === 'string' && validPayments.has(body.paymentMethod)
         ? body.paymentMethod
         : existing.payment_method;
-    const paymentDetails = sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod);
+    const cleanBreakdown = Array.isArray(body.paymentBreakdown)
+      ? body.paymentBreakdown
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry.method === 'string' &&
+              entry.method !== 'mixed' &&
+              validPayments.has(entry.method) &&
+              Number(entry.amount) > 0
+          )
+          .map((entry) => {
+            const m = String(entry.method);
+            const td = sanitizeServerPaymentDetails(entry.transferDetails, m);
+            return {
+              method: m,
+              amount: Math.round(Number(entry.amount) * 100) / 100,
+              ...(td ? { transferDetails: td } : {}),
+            };
+          })
+      : [];
+    const paymentDetails =
+      sanitizeServerPaymentDetails(body.paymentDetails, paymentMethod) ||
+      cleanBreakdown.find((b) => b.transferDetails)?.transferDetails;
     const paymentDetailsJson = paymentDetails ? JSON.stringify(paymentDetails) : '';
+    const paymentBreakdownJson = JSON.stringify(cleanBreakdown);
     const now = new Date().toISOString();
 
     db.prepare(
@@ -14424,7 +14507,7 @@ Fichiers generes :
         product_id = ?, product_code = ?, product_name = ?,
         category = ?, warehouse_id = ?, warehouse_name = ?,
         quantity = ?, unit_cost = ?, total_cost = ?,
-        purchase_date = ?, payment_method = ?, payment_details_json = ?, notes = ?
+        purchase_date = ?, payment_method = ?, payment_breakdown_json = ?, payment_details_json = ?, notes = ?
        WHERE id = ? AND supplier_id = ?`
     ).run(
       typeof body.productId === 'string' ? body.productId.trim() : '',
@@ -14438,6 +14521,7 @@ Fichiers generes :
       totalCost,
       purchaseDate,
       paymentMethod,
+      paymentBreakdownJson,
       paymentDetailsJson,
       typeof body.notes === 'string' ? body.notes.trim() : '',
       req.params.purchaseId,
